@@ -1024,6 +1024,16 @@ mod tests {
         assert_eq!(report.messages.texts().collect::<Vec<_>>(), ["1 value isn't a date and was read as empty, in 'day'"]);
     }
 
+    #[test]
+    fn wkt_curves_in_a_workbook_are_read_as_segments_and_said() {
+        let rows: &[&[&str]] = &[&["name", "wkt"], &["a", "CIRCULARSTRING(1 0,2 1,3 0)"], &["b", "LINESTRING(0 0,1 1)"]];
+        let (ds, report) = read(&xlsx(&[("Lines", rows)]), "lines", None, &CsvOptions::default()).unwrap();
+        assert_eq!(ds.geometry_type, crate::GeometryType::Polyline);
+        assert!(matches!(ds.features.geometry(0).as_deref(), Some(crate::Geometry::Line(parts)) if parts[0].len() == 65));
+        let lost: Vec<_> = report.messages.iter().filter_map(|n| n.loss).collect();
+        assert_eq!(lost, [crate::loss::LossCode::ApproximatedCurve]);
+    }
+
     /// A rounded serial in the WKT column isn't WKT, so its row has no geometry, and the bad-WKT
     /// notice counts it.
     #[test]
@@ -1689,7 +1699,10 @@ mod tests {
         reversed[4..6].copy_from_slice(&1u16.to_le_bytes());
         refuses(&biff_book(&[], &[vec![(0x00bd, reversed)]]), "reversed MulRk columns");
         refuses(&biff_book(&[], &[vec![(0x00e5, vec![0xff, 0xff])]]), "merge count past its record");
-        for token in [0x3a, 0x3b, 0x3c, 0x3d, 0x18, 0x19, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x2a, 0x2b, 0x39] {
+        for token in [
+            0x3a, 0x3b, 0x3c, 0x3d, 0x18, 0x19, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x29, 0x2a, 0x2b, 0x2c,
+            0x2d, 0x39,
+        ] {
             let mut formula = vec![0; 22];
             formula[20..22].copy_from_slice(&1u16.to_le_bytes());
             formula.push(token);
@@ -1747,6 +1760,27 @@ mod tests {
         let (ds, report) = read(&book, "clean.xls", None, &CsvOptions::default()).unwrap();
         assert_eq!(ds.features.len(), 1);
         assert!(report.messages.is_empty());
+    }
+
+    /// A formula with a reference to the last row, alone or in a union (`PtgMemFunc`), is read.
+    #[test]
+    fn xls_formulas_may_refer_to_the_last_row() {
+        let mut header = vec![0; 6];
+        header.extend(7.0f64.to_le_bytes());
+        // PtgRef A65536; PtgRef3d A65536 on the first sheet; PtgMemFunc over (A65536,A1).
+        for tokens in
+            [&[0x44, 0xff, 0xff, 0, 0][..], &[0x3a, 0, 0, 0xff, 0xff, 0, 0], &[0x29, 11, 0, 0x24, 0xff, 0xff, 0, 0, 0x24, 0, 0, 0, 0, 0x10]]
+        {
+            let mut formula = vec![0; 22];
+            formula[..2].copy_from_slice(&1u16.to_le_bytes());
+            formula[6..14].copy_from_slice(&8.0f64.to_le_bytes());
+            formula[20..22].copy_from_slice(&(tokens.len() as u16).to_le_bytes());
+            formula.extend(tokens);
+            let book = biff_book(&[], &[vec![(0x0203, header.clone()), (0x0006, formula)]]);
+            let (ds, report) = read(&book, "last.xls", None, &CsvOptions::default()).unwrap();
+            assert_eq!(ds.features[0].attrs, [crate::Value::Int(8)], "{tokens:x?}");
+            assert!(report.messages.is_empty());
+        }
     }
 
     #[test]

@@ -2029,6 +2029,10 @@ impl<'a> Snapshot<'a> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "zonal_blocks.rs"]
+mod zonal_blocks;
+
 /// A tool's inputs on the active map.
 struct MapInputs<'a> {
     /// The session as the tool started: its active map and its standalone tables.
@@ -2071,6 +2075,8 @@ struct MapInputs<'a> {
     /// on the desktop's window thread, where a tool run by `gp.run` (the Assistant, MCP, a
     /// plugin, a shortcut) is refused instead (Never hold the window).
     waits: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    zonal: Option<zonal_blocks::Source>,
     /// Raster layers read in place from a file on this computer, read again from it for the run
     /// ([`tiled_inputs`]), by lowercase name.
     rasters: std::collections::HashMap<String, std::sync::Arc<rustgis_data::raster::Raster>>,
@@ -2152,6 +2158,12 @@ impl MapInputs<'_> {
             let (m, l) = ((*m).min(messages.len()), (*l).min(losses.len()));
             messages.splice(m..m, more);
             losses.splice(l..l, lost);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(source) = &self.zonal {
+            let (plain, lost) = tiled_read_said(&[source.note()], "the tool's");
+            messages.extend(plain);
+            losses.extend(lost);
         }
         (messages, losses)
     }
@@ -2417,6 +2429,17 @@ fn map_inputs<'a>(
         };
         refuse_bad_saves(s, named(FileMode::Save), &named(FileMode::Path).collect::<Vec<_>>())?;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if s.on_window_thread
+        && s.steps_running > 0
+        && tiled == Tiled::File
+        && spec.is_some_and(|t| t.id == "zonalStats")
+        && let Some(layer) = params.get("raster").and_then(Value::as_str).and_then(|name| s.map().layer_by_name(name))
+        && let Ok(input) = super::workflows::Input::of_layer(layer)
+        && let Some(reading) = super::in_blocks::project_candidate(&input)
+    {
+        reading.refused_in_script(s)?;
+    }
     inputs_of(Snapshot::of(s), spec, params, tiled).map(|inputs| MapInputs { waits: s.in_place_wait, ..inputs })
 }
 
@@ -2583,7 +2606,15 @@ fn inputs_of<'a>(
     #[cfg(not(target_arch = "wasm32"))]
     let mut held = Vec::new();
     #[cfg(not(target_arch = "wasm32"))]
-    let rasters = tiled_inputs(&snap.map, spec, params, tiled, &mut messages, &mut losses, &mut held)?;
+    let zonal_input = if tiled == Tiled::File && spec.is_some_and(|t| t.id == "zonalStats") {
+        params.get("raster").and_then(Value::as_str).and_then(|name| snap.map.layer_by_name(name))
+    } else {
+        None
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let (zonal, zonal_handled) = zonal_blocks::prepare(zonal_input, &mut messages, &mut losses)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let rasters = tiled_inputs(&snap.map, spec.filter(|_| !zonal_handled), params, tiled, &mut messages, &mut losses, &mut held)?;
     #[cfg(target_arch = "wasm32")]
     let (rasters, held) = (std::collections::HashMap::new(), Vec::new());
     Ok(MapInputs {
@@ -2602,6 +2633,8 @@ fn inputs_of<'a>(
         messages,
         losses,
         rasters,
+        #[cfg(not(target_arch = "wasm32"))]
+        zonal,
         _held: held,
         flat: std::cell::OnceCell::new(),
         view: std::cell::OnceCell::new(),
@@ -4825,6 +4858,12 @@ fn env_rows(
 }
 
 impl Inputs for MapInputs<'_> {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn zone_raster(&self, layer: &str) -> Option<&dyn rustgis_analysis::rasterops::ZoneRaster> {
+        let name = &self.snap.map.layer_by_name(layer)?.name;
+        self.zonal.as_ref().filter(|reader| reader.layer() == name).map(|reader| reader as &dyn rustgis_analysis::rasterops::ZoneRaster)
+    }
+
     fn table_names(&self) -> Vec<String> {
         self.snap.tables.iter().map(|t| t.dataset.name.clone()).collect()
     }

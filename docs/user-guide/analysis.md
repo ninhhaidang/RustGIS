@@ -2672,8 +2672,11 @@ on the primary raster (`layer`), whose grid sets the output grid:
   `nearest`, `bilinear`, `cubic`, `average`, or `mode`), with one
   [`approximated.resampled`](loss-codes.md#approximated.resampled) notice naming each resampled
   layer (for example, `"cover resampled onto dem's grid, nearest"`). Cells outside a resampled
-  layer are NoData. Resampled bands and the output must fit within this computer's `rasterSamples`
-  memory budget, and a `layer` too large to read whole at its full size is refused: clip it first.
+  layer are NoData. When an input is a linked local tiled GeoTIFF held at an overview, Band Math
+  reads blocks at full resolution and resamples the windows it needs. Small results stay in
+  memory. Large results go to a linked tiled GeoTIFF with overviews in the project's results
+  folder. If an input held at an overview is striped or remote, or the needed windows exceed
+  the memory budget, clip the input to a smaller extent first.
 
 **Function Chains** (`raster.functionChain`) run 1 to 20 raster function steps in order. By default,
 step 1 reads `layer` and each later step reads the previous step's output. Each step also accepts
@@ -3139,7 +3142,8 @@ commands described here aren't on the tab or part of the extension, and run whet
 - **Ortho Mapping** and **Reality Mapping** workspaces mosaic georeferenced images into an
   orthomosaic, or elevation rasters into a surface model that exports as a 3D mesh (OBJ).
   A workspace's mosaic is made in the projected coordinate system all its images are in, on cells
-  the size of the finest image's pixel, and the run says so. Set `crs` (`imagery.workspace`,
+  the size of the finest image's pixel, and the run says so. A see-through cell of an image with
+  alpha counts as no data, so the images below show there. Set `crs` (`imagery.workspace`,
   `imagery.workspaceOptions`) to make it in another projected system, or `"EPSG:4326"` for
   degrees; its `cellSize` is then in that system's units. Without a `crs`, a workspace stays in
   degrees, saying why, when its images are in different coordinate systems or when it has a cell
@@ -3176,9 +3180,10 @@ commands described here aren't on the tab or part of the extension, and run whet
   Each output cell is taken back through the fit, after reprojection, to the image and sampled there
   with `nearest`, `bilinear` (the default) or `cubic`; cells that fall outside the image are no
   data, or see-through for a colour image, which gains an alpha band for it (a grey byte image
-  becomes grey with alpha, and the added band uses 0–255). An image warped into a geographic
-  `crs` gets square cells in degrees, and one that would span more than 180° of longitude is
-  refused: give a projected `crs`. The cell is about the source pixel's size on the ground unless
+  becomes grey with alpha). The added band is opaque at the largest value of a whole-number pixel
+  type, 255 for bytes, and at 1 in a floating-point one. An image warped into a geographic `crs`
+  gets square cells in degrees, and one that would span more than 180° of longitude is refused:
+  give a projected `crs`. The cell is about the source pixel's size on the ground unless
   `cellSize` (output units) says otherwise. Without `cellSize`, a warped picture past this computer's
   limit for one raster is made with wider cells, and says so (`approximated.warp-grid`); with one, it
   is refused. The limit follows the free memory, counting a warp still under way, so a second warp may
@@ -3371,7 +3376,13 @@ commands described here aren't on the tab or part of the extension, and run whet
   halves away from zero, and said with a count; a raster resampled in RustGIS may hold decimals
   under such a type, so make it Float32 too to keep them. A see-through cell of an image with
   alpha counts as no data, and a value that comes out equal to the no-data value is said with a
-  count. Its section in the
+  count. When the first input is 8-bit with no no-data value, and every cell is a whole number from 0
+  to 255, the mosaic stays 8-bit: it has no no-data value without gaps, and marks them see-through
+  in a colour image (one without alpha gains it; joined again with three-band
+  images of its type, those count as opaque), or else with a number no cell holds. When none is
+  left it takes -3.4e38, as other types do, and says that its GeoTIFF is Float32. Its colour table is the first
+  input's with the colours of the values only later inputs hold; a value that two inputs hold in
+  different colours keeps the earlier one's, and that is said. Its section in the
   Workflows pane (Analyze › Workflows, or Command Search) lists them in that order: **Add** puts a
   raster layer at the end, **Add File…** a file read as the mosaic runs and not added to the map,
   and ↑ and ↓ move one. **Overlap** is the operator. **Name** is the new layer's (by default the first input's, with
@@ -3945,8 +3956,10 @@ Zonal Statistics uses the selected polygon features when the layer has a selecti
 original geometries and fields, and reports features with missing or rejected polygon parts.
 If any polygon part fails validation, the feature receives count 0 and null
 statistics. If a part subsequently fails projection onto the raster grid, it is omitted and reported;
-statistics cover the remaining valid parts. Large
-overlapping zones each require a separate pass over their raster window.
+statistics cover the remaining valid parts. On the desktop, Zonal Statistics reads a local tiled
+GeoTIFF held at an overview in bounded blocks at full resolution. Each zone reads its own raster
+window, so overlapping zones may read the same pixels. A striped TIFF uses the held overview and
+the result reports its resolution.
 
 **Process** (`raster.process`, Analyze › Raster) clips a raster to the view, to a box, or to a
 polygon layer's selected or all polygons, with the cells outside them no-data, or resamples it.
@@ -3968,7 +3981,12 @@ only when the chosen layer has a selection, and sends the choice explicitly. Cli
 Statistics share polygon transformation rules so a failed hole cannot silently enlarge the sampled
 area. A malformed ring or a failed projection rejects its complete polygon part in all raster masking
 operations. Clipping skips invalid features and reports their count in the command result;
-its output bounds cover the valid polygons only.
+its output bounds cover the valid polygons only. A clip of a local tiled GeoTIFF held at an
+overview reads the clipped window at full resolution. If it exceeds the memory budget for a
+single read, the clip streams to a tiled GeoTIFF in the project's results folder. A striped TIFF
+uses the held overview and the result reports its resolution. If a desktop script reaches
+these full-resolution reads on the window thread, run the clip or statistics on its own so it
+can run in the background.
 
 An empty band field or `bands: ""` selects band 1. The pane disables calculation when raster
 data is unavailable, shows the available band range for invalid band input, and indicates when

@@ -6,8 +6,6 @@ use std::collections::HashMap;
 
 use rustgis_analysis::{network, rasterops};
 use rustgis_data::error::{ErrorCode, Fail};
-#[cfg(not(target_arch = "wasm32"))]
-use rustgis_data::raster::pam;
 use rustgis_data::raster::{Crs, Raster};
 use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as Attr, ValueRef};
 use rustgis_geom::{Coord, Extent};
@@ -377,6 +375,33 @@ impl Input {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_guard(&self) -> &rustgis_data::open_guard::Kept {
         &self.open_guard
+    }
+
+    /// The local TIFF is already held at reduced resolution, outside the in-place reader.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn holds_local_tiff_overview(&self) -> bool {
+        self.file.is_none()
+            && self.held.overview.is_some()
+            && self
+                .held
+                .source
+                .as_deref()
+                .is_some_and(|source| std::path::Path::new(source).is_absolute() && rustgis_data::raster::is_tiff_name(source))
+    }
+
+    /// Uses the held overview when a file is striped and cannot use the tiled block path.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn use_held_overview(mut self) -> Result<Self, String> {
+        if let Some(path) = self.file.take() {
+            self.held.check_original_file(std::path::Path::new(&path)).map_err(|e| format!("{}: {e}", self.layer_name))?;
+        }
+        let note = super::gp::ReadNote::of(&self.layer_name, &self.held);
+        RUN_READS.with(|reads| {
+            if let Some(reads) = reads.borrow_mut().as_mut() {
+                reads.push(RunRead { path: None, kept: None, note });
+            }
+        });
+        Ok(self)
     }
 
     /// The raster the work reads: within a run ([`reading_files`]), a layer read in place from a
@@ -811,6 +836,17 @@ pub(crate) fn scaled_in_run(name: &str, counts: rustgis_data::raster::ScaleCount
     });
 }
 
+/// Adds `note`, of a file read a part at a time, to what the run says of the files it read
+/// ([`noting_reads`]). Nothing outside a run.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn note_in_run(note: super::gp::ReadNote) {
+    RUN_READS.with(|r| {
+        if let Some(read) = r.borrow_mut().as_mut() {
+            read.push(RunRead { path: None, kept: None, note });
+        }
+    });
+}
+
 /// A raster file read in place that a run read ([`RUN_READS`]): its path (`None` for a part of it,
 /// [`Input::read_part`], which no other input takes), the raster read and its count in
 /// [`rustgis_data::memory::held`], kept for the run's other inputs naming the file (not a part's),
@@ -1051,17 +1087,7 @@ pub(crate) fn add_made(s: &mut Session, m: Made) -> CmdResult {
             let with_said = |error: String| if said.is_empty() { error } else { format!("{error} ({})", said.join("; ")) };
             // Check again at installation because a companion can appear after staging.
             #[cfg(not(target_arch = "wasm32"))]
-            {
-                let revision = pam::Revision::of(&dest).map_err(|e| {
-                    let error = super::exports::io_error(&e, &path);
-                    with_said(format!("{error}; could not check for an .aux.xml sidecar. Choose another output name and retry"))
-                })?;
-                if revision != pam::Revision::embedded_only() {
-                    return Err(with_said(format!(
-                        "{path}: an .aux.xml sidecar appeared during writing. Move it aside or choose another output name and retry"
-                    )));
-                }
-            }
+            super::exports::refuse_sidecar(&dest, true).map_err(with_said)?;
             file.commit().map_err(|e| with_said(super::exports::io_error(&e, &path)))?;
             #[cfg(not(target_arch = "wasm32"))]
             let layer = installed(layer, &dest);
@@ -3332,6 +3358,12 @@ pub(crate) fn resampled_note(layer: &str, primary: &str, method: &str) -> String
     format!("{layer} resampled onto {primary}'s grid, {method}")
 }
 
+fn band_math_method(method: Option<rustgis_analysis::warp::Method>, source: &Raster) -> rustgis_analysis::warp::Method {
+    use rustgis_analysis::warp::{Method, Resampling};
+    let default = if source.data_type.starts_with("Float") { Resampling::Bilinear } else { Resampling::Nearest };
+    method.unwrap_or(Method::Sample(default)).used_on(source)
+}
+
 /// Takes band `band` out of `projected` (made by `warp::project_values` onto `Grid::of(primary)`,
 /// so north-up), turned in place to `primary`'s row and column order when it isn't north-up: no
 /// second buffer is held.
@@ -3342,8 +3374,13 @@ fn take_projected_band(projected: &mut Raster, band: usize, flip_x: bool, flip_y
         .get_mut(band)
         .map(|b| std::mem::take(&mut b.data))
         .ok_or_else(|| format!("{} has no band {}", projected.name, band + 1))?;
+    orient_projected_band(&mut data, w, flip_x, flip_y);
+    Ok(data)
+}
+
+fn orient_projected_band(data: &mut [f32], w: usize, flip_x: bool, flip_y: bool) {
     if w == 0 {
-        return Ok(data);
+        return;
     }
     // Reversing every cell turns both ways; reversing each row back leaves only the rows turned.
     if flip_y {
@@ -3354,7 +3391,6 @@ fn take_projected_band(projected: &mut Raster, band: usize, flip_x: bool, flip_y
             row.reverse();
         }
     }
-    Ok(data)
 }
 
 /// Source raster for one extra `bandMath` input: either a map layer (`Read`) or an earlier step's
@@ -3536,15 +3572,9 @@ fn load_band_math_extras(
             }
             continue;
         }
-        let default_method = if !source.data_type.starts_with("Float") {
-            rustgis_analysis::warp::Method::Sample(rustgis_analysis::warp::Resampling::Nearest)
-        } else {
-            rustgis_analysis::warp::Method::Sample(rustgis_analysis::warp::Resampling::Bilinear)
-        };
-        let method = plan.resampling.unwrap_or(default_method);
-        let used = method.used_on(&source);
+        let used = band_math_method(plan.resampling, &source);
         // NaN wherever the layer has no value (outside it, or in that band alone), whatever its type.
-        let mut projected = rustgis_analysis::warp::project_values_on(workers, &source, &grid, method, layer_name.clone())?;
+        let mut projected = rustgis_analysis::warp::project_values_on(workers, &source, &grid, used, layer_name.clone())?;
         let mut kept = Vec::with_capacity(bands.len());
         for b in bands {
             let data = take_projected_band(&mut projected, b, flip_x, flip_y)?;
@@ -3615,6 +3645,9 @@ fn require_full_resolution(layer: &Input, needed_by: &str) -> Result<(), String>
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) mod band_math_blocks;
+
 /// What a raster function reads of the session, and the work that applies it.
 fn function_work(s: &Session, p: &Value) -> Result<Work, String> {
     let bound_targets = s.bound_chain_targets();
@@ -3626,11 +3659,16 @@ fn function_work(s: &Session, p: &Value) -> Result<Work, String> {
         terrain_method(p)?;
     }
     let bm_plan = band_math_plan(s, p, BandMathPrimary::Layer { src: &src, legacy_held: None }, &[], 0, false, bound_targets.as_ref())?;
-    // Band math that reads other layers (and resampling onto a target layer) reads every
-    // referenced layer whole at full size, never a block at a time or from an overview: refuse any
-    // layer too large to read whole or holding a non-local overview (such as a remote COG opened
-    // in place).
     let has_extras = bm_plan.as_ref().is_some_and(|plan| !plan.extras.is_empty());
+    #[cfg(not(target_arch = "wasm32"))]
+    if has_extras
+        && (src.held().overview.is_some()
+            || bm_plan.as_ref().is_some_and(|plan| plan.extras.iter().any(|l| l.input.held().overview.is_some())))
+        && let Some(plan) = bm_plan
+    {
+        let name = out_name(p, format!("{}_bandMath", src.layer_name))?;
+        return band_math_blocks::work(s, src, plan, p.clone(), name);
+    }
     if let Some(plan) = &bm_plan
         && !plan.extras.is_empty()
     {
@@ -3652,8 +3690,7 @@ fn function_work(s: &Session, p: &Value) -> Result<Work, String> {
         _ => {}
     }
     // A file too large to read whole at its full size: a block at a time, with the cells around
-    // each that a function over a cell's neighbours reads (#2865). Multi-raster bandMath reads
-    // whole layers instead so extra layers can align to the primary grid.
+    // each that a function over a cell's neighbours reads (#2865).
     #[cfg(not(target_arch = "wasm32"))]
     if bm_plan.as_ref().is_none_or(|plan| plan.extras.is_empty())
         && let Some(halo) = ps(&p, "function").and_then(super::in_blocks::function_halo)

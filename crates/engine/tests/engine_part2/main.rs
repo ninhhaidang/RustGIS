@@ -3,12 +3,22 @@
 
 #[path = "../common/mod.rs"]
 mod common;
+#[cfg(not(target_arch = "wasm32"))]
+mod data_interop;
+#[cfg(not(target_arch = "wasm32"))]
+mod geopackage_edits;
+mod raster_grid_tools;
+mod source_read_ahead;
 use common::*;
 use rustgis_engine::{Project, Session, sample};
 use serde_json::{Value, json};
 
 mod arc_grid;
 mod arcgis_pro;
+mod block_cell;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../../../../tests/support/busy_server.rs"]
+mod busy_server;
 mod city_model_group;
 mod elevation_tiles;
 #[cfg(not(target_arch = "wasm32"))]
@@ -52,6 +62,8 @@ mod scene_losses;
 mod service_discovery;
 mod service_feature_reads;
 #[cfg(not(target_arch = "wasm32"))]
+mod service_waits;
+#[cfg(not(target_arch = "wasm32"))]
 mod sources_own;
 #[path = "../common/symbology_dem.rs"]
 mod symbology_dem;
@@ -60,6 +72,8 @@ mod tile_fetch_error;
 mod tile_json_zoom;
 mod transparent_export;
 mod unplaced_read_coded;
+#[cfg(not(target_arch = "wasm32"))]
+mod web_map_page;
 #[cfg(not(target_arch = "wasm32"))]
 mod wfs_cut_answers;
 mod zip_geotiff;

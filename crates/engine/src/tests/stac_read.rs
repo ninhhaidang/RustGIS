@@ -77,6 +77,10 @@ fn a_long_stac_listing_is_parsed_on_its_thread_with_cancel() {
     let pad = "x".repeat(100);
     let collections: Vec<_> = (0..2500).map(|i| json!({"id": format!("c{i}"), "title": "T", "description": pad})).collect();
     let links: Vec<_> = (0..2500).map(|i| json!({"rel": "child", "href": format!("./{i}/catalog.json"), "description": pad})).collect();
+    let few = json!({"collections": collections[..2000]}).to_string();
+    let paged = json!({"collections": collections[..10], "numberMatched": 443}).to_string();
+    let next = json!([{"rel": "next", "href": "https://x.org/collections?page=2"}]);
+    let uncounted = json!({"collections": collections[..10], "links": next}).to_string();
     let api = json!({"collections": collections}).to_string();
     let catalog = json!({"type": "Catalog", "id": "c", "links": links}).to_string();
     let pieces = (api.len().min(catalog.len()) / PIECE) as u64;
@@ -89,15 +93,30 @@ fn a_long_stac_listing_is_parsed_on_its_thread_with_cancel() {
     let scan = (late.len() / PIECE) as u64 + 20;
     let cut = api[..api.len() - 1].to_string();
     let base = serve_routes(
-        vec![("/v1/collections", api), ("/c/catalog.json", catalog), ("/late/catalog.json", late), ("/cut/collections", cut)],
+        vec![
+            ("/few/collections", few),
+            ("/paged/collections", paged),
+            ("/uncounted/collections", uncounted),
+            ("/v1/collections", api),
+            ("/c/catalog.json", catalog),
+            ("/late/catalog.json", late),
+            ("/cut/collections", cut),
+        ],
         100_000,
     );
-    for (path, count, notes, looks_for) in [("v1", 2000, 0, pieces), ("c/catalog.json", 2000, 1, pieces), ("late/catalog.json", 1, 1, scan)]
-    {
+    for (path, count, notes, looks_for) in [
+        ("few", 2000, 0, 4),
+        ("paged", 10, 1, 1),
+        ("uncounted", 10, 1, 1),
+        ("v1", 2000, 1, pieces),
+        ("c/catalog.json", 2000, 1, pieces),
+        ("late/catalog.json", 1, 1, scan),
+    ] {
         let q = json!({"url": format!("{base}/{path}")});
         let mut here = Session::new(Project::default());
         let answer = here.run("stac.collections", &q).unwrap();
         assert_eq!((&answer["count"], here.notices.len()), (&json!(count), notes), "{path}: {:?}", said(&here));
+        assert_eq!(answer["truncated"] == true, notes > 0, "{path}");
 
         let mut s = Session::new(Project::default());
         let all = Control::cancelled_at_look(u64::MAX);

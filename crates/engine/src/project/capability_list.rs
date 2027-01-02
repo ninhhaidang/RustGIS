@@ -1008,6 +1008,16 @@ doesn't need this one, as those readers keep the text and say that they don't dr
 "#,
     ),
     capability(
+        "layout-legend-class-fields",
+        r#"
+A saved `layout.addElement` or `layout.update` whose `classDetails` read a layer's details from fields
+(`{"<layer>": {"title": "<field>"}}`, #5196), as readers of the class by class form refuse it. It requires
+this one instead of `layout-legend-class-titles` and `layout-legend-class-texts`, unless another layer's
+details are given by class. The legend it makes holds the values it read in that form, and doesn't require
+this one.
+"#,
+    ),
+    capability(
         "layout-legend-patches",
         r#"
 Projects with a legend that gives a layer or class a patch of its own (`patches` on a legend element) require

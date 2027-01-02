@@ -97,24 +97,11 @@ pub(crate) fn chain_halo(steps: &[Value], primary: &str, legacy_raster_name: Opt
 
 /// Whether command `id` with `params` over `input` works in blocks over a large file, and makes
 /// one band: Indices, Classification Tools, and Raster Functions and the Function Editor whose
-/// functions do ([`function_halo`], [`chain_halo`]), excluding multi-raster `bandMath` and
-/// multi-input chains.
+/// functions do ([`function_halo`], [`chain_halo`]), excluding multi-input chains.
 fn in_blocks(id: &str, params: &Value, input: &Input) -> bool {
     match id {
         "raster.index" | "raster.classifySupervised" => true,
-        "raster.function" => {
-            if params.get("function").and_then(Value::as_str).and_then(function_halo).is_none() {
-                return false;
-            }
-            // Band math that reads another layer reads its own whole, never in blocks; a quote of
-            // its own layer is compared by the name the layer resolves to, as the run does.
-            !(params.get("function").and_then(Value::as_str) == Some("bandMath")
-                && params
-                    .get("expression")
-                    .and_then(Value::as_str)
-                    .and_then(|expr| rustgis_analysis::rasterops::band_math_refs(expr).ok())
-                    .is_some_and(|refs| refs.iter().any(|r| !r.layer.eq_ignore_ascii_case(input.layer_name()))))
-        }
+        "raster.function" => params.get("function").and_then(Value::as_str).and_then(function_halo).is_some(),
         "raster.functionChain" => params
             .get("steps")
             .and_then(Value::as_array)
@@ -228,7 +215,9 @@ fn written(full: (u32, u32)) -> bool {
 /// as before, and the check has asked for more than the run needed.
 pub(crate) fn writes_file(context: &impl super::InputSource, id: &str, params: &Value) -> bool {
     let resample = id == "raster.process" && params.get("operation").and_then(Value::as_str) == Some("resample");
-    if !resample
+    let clip = id == "raster.process" && params.get("operation").and_then(Value::as_str) == Some("clip");
+    if !clip
+        && !resample
         && !matches!(id, "raster.project" | "raster.index" | "raster.classifySupervised" | "raster.function" | "raster.functionChain")
     {
         return false;
@@ -236,9 +225,18 @@ pub(crate) fn writes_file(context: &impl super::InputSource, id: &str, params: &
     // The layer as the run finds it: by its name, its id, or its id as text.
     let Ok(name) = super::imagery::raster_name(context.input_context().map(), params) else { return false };
     let Ok(input) = Input::of(context, name) else { return false };
+    if clip {
+        return project_candidate(&input).is_some_and(|reading| super::imagery::clip_may_write(&reading, params));
+    }
     if id == "raster.project" {
         // The source can change between permission planning and execution.
         return project_candidate(&input).is_some();
+    }
+    if id == "raster.function"
+        && params.get("function").and_then(Value::as_str) == Some("bandMath")
+        && super::workflows::band_math_blocks::may_write(context, &input, params)
+    {
+        return true;
     }
     if !resample && !in_blocks(id, params, &input) {
         return false;
@@ -344,13 +342,18 @@ pub(crate) fn project_read(reading: &Reading) -> Result<Option<(u32, u32)>, Stri
 /// ([`rustgis_data::memory::share`], with what RustGIS holds and the computer has free), or, where
 /// that isn't known, within the floor's worth of samples.
 pub(crate) fn affordable(need: u64) -> bool {
+    need <= available()
+}
+
+/// The capacity of a block job before it reserves its output and working buffers.
+pub(crate) fn available() -> u64 {
     use rustgis_data::memory;
     #[cfg(test)]
     if let Some(max) = AFFORDS.with(std::cell::Cell::get) {
-        return need <= max;
+        return max;
     }
-    let budget = memory::share(memory::physical(), memory::held(), memory::available());
-    need <= budget.unwrap_or((rustgis_data::raster::samples_floor() as u64).saturating_mul(4))
+    memory::share(memory::physical(), memory::held(), memory::available())
+        .unwrap_or((rustgis_data::raster::samples_floor() as u64).saturating_mul(4))
 }
 
 #[cfg(test)]
@@ -398,6 +401,13 @@ impl Reading {
         Ok(())
     }
 
+    /// Check the layer's kept guard and revision before a block reader inspects its header.
+    pub(crate) fn check_original(&self) -> Result<(), String> {
+        let path = Path::new(&self.path);
+        self.input.open_guard().check(path).map_err(|e| format!("{}: {e}", self.layer))?;
+        self.held().check_original_file(path).map_err(|e| format!("{}: {e}", self.layer))
+    }
+
     /// The file's full columns and rows.
     pub(crate) fn full(&self) -> (u32, u32) {
         self.full
@@ -420,7 +430,10 @@ impl Reading {
         };
         let wide: u64 = if wide_held || wide_stored() { 2 } else { 1 };
         let samples = u64::from(cols).saturating_mul(u64::from(rows)).saturating_mul(held.band_count().max(1) as u64).saturating_mul(wide);
-        samples <= rustgis_data::raster::max_samples() as u64
+        let limit = rustgis_data::raster::max_samples();
+        #[cfg(test)]
+        let limit = super::gp::PART_SAMPLES.with(std::cell::Cell::get).unwrap_or(limit);
+        samples <= limit as u64
     }
 
     /// The columns and rows of its file's tiles (a strip's: the image's width), which a block
@@ -445,10 +458,32 @@ impl Reading {
         Ok(source.block((0, 1), (0, 1))?.0.grid.0)
     }
 
+    /// The full-resolution grid from metadata alone, before a sweep reads its first tile.
+    pub(crate) fn window_grid(&self) -> Result<rustgis_data::raster::GeoTransform, String> {
+        self.input
+            .open_guard()
+            .with(|| {
+                let path = Path::new(&self.path);
+                let file = rustgis_data::provenance::open(path).map_err(|e| e.to_string())?;
+                let (grid, width, height) = self.held().read_original_window_grid(&file, path)?;
+                if (width, height) != self.full {
+                    return Err("The TIFF dimensions changed. Use Reload Data and retry.".into());
+                }
+                Ok(grid)
+            })
+            .map_err(|e: String| format!("{}: {e}", self.layer))
+    }
+
     /// One full-resolution window with its position and memory holding.
     pub(crate) fn window(&self, [x0, y0, x1, y1]: [u32; 4]) -> Result<super::gp::TiledPart, String> {
         let source = Source { input: &self.input, layer: &self.layer, path: &self.path, full: self.full, nodata: &self.nodata };
-        source.read_block((x0, x1), (y0, y1))
+        source.read_block((x0, x1), (y0, y1), true)
+    }
+
+    /// A temporary window whose consumers only use its pixels and metadata.
+    pub(crate) fn unmeasured_window(&self, [x0, y0, x1, y1]: [u32; 4]) -> Result<super::gp::TiledPart, String> {
+        let source = Source { input: &self.input, layer: &self.layer, path: &self.path, full: self.full, nodata: &self.nodata };
+        source.read_block((x0, x1), (y0, y1), false)
     }
 
     /// Reads the blocks of columns `cols` and rows `rows` (half-open, at the full size), each of
@@ -603,6 +638,11 @@ impl Blocks {
                 need >> 20
             ));
         }
+        // A taller strip shares the source tile rows at the halo boundary. Limit the extra
+        // output storage to 64 MiB and keep the ordinary strip when it would be too expensive.
+        let taller = need.saturating_add(row_bytes);
+        let use_taller = halo == 1 && input.held().band_count() == 1 && fh > tile && row_bytes <= 64 << 20 && affordable(taller);
+        let (strip_rows, need) = if use_taller { (tile * 2, taller) } else { (tile, need) };
         let _held = rustgis_data::memory::Holding::of(need);
         let blocks = Source { input: &input, layer: &layer, path: &path, full, nodata: &first };
         // The kept cells whose values pass a float's range (none for most functions): counted in
@@ -621,7 +661,7 @@ impl Blocks {
         let Some(folder) = folder else {
             // A result that fits: held whole, made a block at a time.
             let mut whole = rustgis_analysis::rasterops::new_band(fw as usize, fh as usize, nodata)?;
-            let (grid, crs, rounded) = blocks.each_row::<String>(&cells, halo, |r0, rows, _| {
+            let (grid, crs, rounded) = blocks.each_row::<String>(&cells, halo, strip_rows, |r0, rows, _| {
                 count(rows);
                 let at = r0 as usize * fw as usize;
                 if let Some(d) = whole.get_mut(at..at + rows.len()) {
@@ -644,7 +684,7 @@ impl Blocks {
         let (dest, staged, (info, overview, rounded)) = write_new(&folder, &out, |w| {
             let (mut sink, mut stream) = (Some(w), None);
             let (_, _, rounded) = blocks
-                .each_row::<BlockError>(&cells, halo, |_, rows, (grid, crs)| {
+                .each_row::<BlockError>(&cells, halo, strip_rows, |_, rows, (grid, crs)| {
                     count(rows);
                     // Placed on the file's full grid, as a read of all of it places it.
                     if stream.is_none() {
@@ -816,13 +856,16 @@ impl Source<'_> {
     /// `part` of the file, read at its full size, holding all of columns `cols` and rows `rows`,
     /// with where it lies on the full grid, and its count in [`rustgis_data::memory::held`].
     fn block(&self, cols: (u32, u32), rows: (u32, u32)) -> Result<super::gp::TiledPart, String> {
-        let (read, count, lost) = self.read_block(cols, rows)?;
+        let (read, count, lost) = self.read_block(cols, rows, true)?;
         super::workflows::scaled_in_run(self.layer, lost, read.raster.rounded_some.contains(&true));
         Ok((read, count, lost))
     }
 
-    fn read_block(&self, cols: (u32, u32), rows: (u32, u32)) -> Result<super::gp::TiledPart, String> {
-        let part = Part::pixels(cols, rows, self.full).ok_or_else(|| format!("{}: a block of no pixels", self.layer))?;
+    fn read_block(&self, cols: (u32, u32), rows: (u32, u32), measure: bool) -> Result<super::gp::TiledPart, String> {
+        let mut part = Part::pixels(cols, rows, self.full).ok_or_else(|| format!("{}: a block of no pixels", self.layer))?;
+        if !measure {
+            part = part.without_statistics();
+        }
         let (read, count, lost) = super::gp::read_tiled_part(self.layer, self.path, part, 1, self.input.held(), self.input.open_guard())?
             .ok_or_else(|| {
             format!("{}: its file can't be read in blocks: it isn't the file the layer was read from any more (Reload Data)", self.layer)
@@ -850,15 +893,16 @@ impl Source<'_> {
         &self,
         cells: &impl Fn(&Raster, &rustgis_geom::Extent, [usize; 4]) -> Result<Vec<f32>, String>,
         halo: u32,
+        strip_rows: u32,
         mut row: impl FnMut(u32, &[f32], (rustgis_data::raster::GeoTransform, rustgis_data::raster::Crs)) -> Result<(), E>,
     ) -> Result<(rustgis_data::raster::GeoTransform, rustgis_data::raster::Crs, u64), E> {
         let (fw, fh) = self.full;
-        let tile = cogwrite::TILE;
-        let (across, down) = (fw.div_ceil(BLOCK_COLUMNS), fh.div_ceil(tile));
+        let (across, down) = (fw.div_ceil(BLOCK_COLUMNS), fh.div_ceil(strip_rows));
         rustgis_data::progress::begin((across as usize).saturating_mul(down as usize));
         let (mut rounded, mut placed) = (0u64, None);
         for by in 0..down {
-            let (r0, r1) = (by * tile, ((by + 1) * tile).min(fh));
+            let r0 = by * strip_rows;
+            let r1 = r0.saturating_add(strip_rows).min(fh);
             let mut rows = rustgis_analysis::rasterops::new_band(fw as usize, (r1 - r0) as usize, NODATA)?;
             for bx in 0..across {
                 let (c0, c1) = (bx * BLOCK_COLUMNS, ((bx + 1) * BLOCK_COLUMNS).min(fw));
@@ -900,6 +944,127 @@ impl Source<'_> {
     }
 }
 
+/// A full-resolution window and the bounded reads that visit its blocks left to right in each strip.
+pub(crate) struct WindowBlocks {
+    pub(crate) cols: std::ops::Range<u32>,
+    pub(crate) rows: std::ops::Range<u32>,
+    columns: WindowAxis,
+    strips: WindowAxis,
+}
+
+/// A step along one axis, with the first step shortened to reach a tile boundary.
+struct WindowAxis {
+    first: u32,
+    step: u32,
+}
+
+impl WindowAxis {
+    fn new(range: &std::ops::Range<u32>, step: u32, tile: u32, aligned: bool) -> Self {
+        let first = if aligned && step >= tile { step - range.start % tile } else { step };
+        Self { first, step }
+    }
+
+    fn ranges(&self, range: &std::ops::Range<u32>) -> impl Iterator<Item = std::ops::Range<u32>> {
+        let first_end = range.start.saturating_add(self.first).min(range.end);
+        let end = range.end;
+        let step = self.step;
+        std::iter::once(range.start..first_end)
+            .chain((first_end..end).step_by(step as usize).map(move |start| start..start.saturating_add(step).min(end)))
+    }
+
+    fn count(&self, len: usize) -> usize {
+        1 + len.saturating_sub(self.first as usize).div_ceil(self.step as usize)
+    }
+
+    fn decoded(&self, range: &std::ops::Range<u32>, tile: u32, aligned: bool) -> u64 {
+        let tile = u64::from(tile);
+        let len = u64::from(range.end - range.start);
+        let cells = u64::from(self.step).min(len);
+        let offset = if aligned && u64::from(self.step) >= tile {
+            return u64::from(self.step);
+        } else if len <= u64::from(self.first) {
+            u64::from(range.start) % tile
+        } else {
+            tile - 1
+        };
+        (cells + offset).div_ceil(tile) * tile
+    }
+}
+
+impl WindowBlocks {
+    pub(crate) fn new(
+        reading: &Reading,
+        chunk: (u32, u32),
+        cols: std::ops::Range<u32>,
+        rows: std::ops::Range<u32>,
+        max_rows: u32,
+        reserved: u64,
+    ) -> Result<Self, String> {
+        use rustgis_data::memory;
+        let budget = (memory::planned(rustgis_data::raster::samples_floor().saturating_mul(4), usize::MAX, 1) as u64)
+            .saturating_sub(reserved)
+            .min(memory::thread_scratch() as u64);
+        let bands = reading.held().band_count() as u64;
+        let (cw, ch) = chunk;
+        if cw == 0 || ch == 0 || cols.is_empty() || rows.is_empty() || max_rows == 0 {
+            return Err("the TIFF window or tile has no pixels".into());
+        }
+        let (w, h) = (cols.end - cols.start, rows.end - rows.start);
+        let fits = |width, height, split_cols| {
+            let columns = WindowAxis::new(&cols, width, cw, split_cols);
+            let strips = WindowAxis::new(&rows, height, ch, true);
+            let cells = u64::from(width.min(w)) * u64::from(height.min(h));
+            let need = columns
+                .decoded(&cols, cw, split_cols)
+                .saturating_mul(strips.decoded(&rows, ch, true))
+                .saturating_mul(bands)
+                .saturating_mul(16)
+                .saturating_add(cells);
+            (need <= budget && affordable(need) && reading.part_fits(width.min(w), height.min(h))).then_some((columns, strips))
+        };
+        let mut height = if max_rows >= ch { h.div_ceil(ch).min(max_rows / ch) * ch } else { h.min(max_rows) };
+        // Keep full-width strips if they fit with at least one TIFF tile row per read.
+        while height > ch && fits(w, height, false).is_none() {
+            height = (height / ch).div_ceil(2) * ch;
+        }
+
+        let mut width = w;
+        let mut split_cols = false;
+        loop {
+            if let Some((columns, strips)) = fits(width, height, split_cols) {
+                return Ok(Self { cols, rows, columns, strips });
+            }
+            // Split at tile columns before splitting a tile row. Adjacent blocks can then
+            // decode disjoint tiles, even if the requested window starts inside a tile.
+            if !split_cols || width > cw {
+                let tiles = if split_cols { width / cw } else { width.div_ceil(cw) };
+                width = tiles.div_ceil(2).saturating_mul(cw);
+                split_cols = true;
+            } else if height > 1 {
+                height = height.div_ceil(2);
+            } else if width > 1 {
+                width = width.div_ceil(2);
+            } else {
+                return Err(rustgis_data::error::ErrorCode::MemoryBudgetExceeded.message(
+                    "A full-resolution TIFF block exceeds the memory budget. Retile the source with smaller tiles or use a smaller area.",
+                ));
+            }
+        }
+    }
+
+    pub(crate) fn strips(&self) -> impl Iterator<Item = std::ops::Range<u32>> {
+        self.strips.ranges(&self.rows)
+    }
+
+    pub(crate) fn columns(&self) -> impl Iterator<Item = std::ops::Range<u32>> {
+        self.columns.ranges(&self.cols)
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        self.columns.count(self.cols.len()).saturating_mul(self.strips.count(self.rows.len()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -910,7 +1075,42 @@ mod tests {
     use crate::cmd::workflows::Input;
 
     #[test]
-    fn in_blocks_excludes_multi_input_chains_and_multi_raster_band_math() {
+    fn wide_tiff_windows_split_columns_without_revisiting_tiles() {
+        use super::{AFFORDS, Reading, WindowBlocks};
+        use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        use std::collections::HashSet;
+
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let r = Raster::new("rgb", 1, 1, vec![vec![0.0]; 3], gt, Crs::LonLat, None, ColorHint::Rgb { alpha: false }, "UInt8").unwrap();
+        let mut s = Session::new(Project::default());
+        s.map_mut().add_raster("rgb", rustgis_map::raster::RasterLayer::from_path(r, "rgb.tif"));
+        let input = Input::of(&s, "rgb").unwrap();
+        let reading = Reading::of(&input, "rgb", "rgb.tif", (16_384, 16_384));
+        let tile = 512;
+        let old = AFFORDS.with(|limit| limit.replace(Some(256 << 20)));
+        let plan = WindowBlocks::new(&reading, (tile, tile), 11..16_380, 17..16_379, tile, 0);
+        AFFORDS.with(|limit| limit.set(old));
+        let plan = plan.unwrap();
+        assert!(plan.columns().count() > 1);
+        assert!(plan.strips().skip(1).take(30).all(|rows| rows.len() == tile as usize));
+        let mut seen = HashSet::new();
+        let mut blocks = 0;
+        for rows in plan.strips() {
+            for cols in plan.columns() {
+                blocks += 1;
+                for y in rows.start / tile..rows.end.div_ceil(tile) {
+                    for x in cols.start / tile..cols.end.div_ceil(tile) {
+                        assert!(seen.insert((x, y)), "tile ({x}, {y}) was decoded twice");
+                    }
+                }
+            }
+        }
+        assert_eq!(seen.len(), 32 * 32);
+        assert_eq!(plan.count(), blocks);
+    }
+
+    #[test]
+    fn in_blocks_includes_multi_raster_band_math_but_excludes_multi_input_chains() {
         use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
 
         let gt = GeoTransform { origin_x: 0.0, origin_y: 2.0, pixel_width: 1.0, pixel_height: -1.0 };
@@ -931,7 +1131,7 @@ mod tests {
         assert!(in_blocks("raster.function", &single_fn, &input));
 
         let multi_fn = json!({"layer": "checks", "function": "bandMath", "expression": "b1 + 'other'"});
-        assert!(!in_blocks("raster.function", &multi_fn, &input));
+        assert!(in_blocks("raster.function", &multi_fn, &input));
     }
 
     #[test]

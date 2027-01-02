@@ -1486,7 +1486,9 @@ fn geoparquet_refuses_invalid_column_ranges() {
         for kind in 0..5 {
             let bytes = parquet_with_bad_chunk(&original, col, kind);
             let error = open_bytes("bad.parquet", bytes.clone(), None).err().unwrap().to_string();
-            assert!(error.contains("column chunk"), "{col}/{kind}: {error}");
+            // `parquet` refuses a negative offset or size itself; RustGIS refuses the other bad ranges.
+            let said = if kind < 3 { "must not be negative" } else { "column chunk" };
+            assert!(error.contains(said), "{col}/{kind}: {error}");
             assert!(crate::io::read_layers("bad.parquet", &bytes).is_err());
             std::fs::write(&path, &bytes).unwrap();
             assert!(matches!(open_path(&path, None), Err(DataError::Format(_))));

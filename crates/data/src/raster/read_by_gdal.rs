@@ -240,6 +240,34 @@ fn gdal_reads_a_float_alpha_written_as_bytes_as_opaque() {
     }
 }
 
+/// An 8- or 16-bit raster that holds fractions (#6505) is written as floats: GDAL reads every
+/// 10.5, and the opaque 255 of the alpha as the 1 a float file has.
+#[test]
+fn gdal_reads_the_fractions_of_a_whole_number_raster() {
+    if !super::gdal::test_runs().unwrap() {
+        return;
+    }
+    let utm = SYSTEMS[1];
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fractions.tif");
+    for data_type in [PixelType::UInt8, PixelType::UInt16] {
+        for (bands, color) in [(1, ColorHint::Gray), (3, ColorHint::Rgb { alpha: false }), (4, ColorHint::Rgb { alpha: true })] {
+            let of = |opaque: f32, data_type| {
+                let mut cells = vec![vec![10.5, 20.0], vec![40.0; 2], vec![50.0; 2], vec![opaque, 0.0]];
+                cells.truncate(bands);
+                raster((2, 1), cells, utm, None, color.clone(), data_type)
+            };
+            let opaque = if data_type == PixelType::UInt16 { 65_535.0 } else { 255.0 };
+            let (r, written) = (of(opaque, data_type), (0..bands).collect::<Vec<usize>>());
+            for file in [geotiff::write(&r, 0).unwrap(), cogwrite::write(&r, 0).unwrap()] {
+                std::fs::write(&path, file).unwrap();
+                let found = differences(&path, &of(1.0, PixelType::Float32), utm.1, &written, PixelType::Float32, None);
+                assert_eq!(found, Vec::<String>::new(), "{data_type:?} {bands}");
+            }
+        }
+    }
+}
+
 /// A raster file copied a row of tiles at a time keeps its pixel type, colours and no-data value.
 #[test]
 fn gdal_reads_a_stream_in_the_source_pixel_type() {
@@ -267,6 +295,27 @@ fn gdal_reads_a_stream_in_the_source_pixel_type() {
         let written: Vec<usize> = (0..r.bands.len()).collect();
         assert_eq!(differences(&path, &r, utm.1, &written, data_type, nodata), Vec::<String>::new(), "case {i}");
     }
+}
+
+/// Three Float32 tiles across, including a padded edge, written on several threads.
+#[test]
+fn gdal_reads_the_parallel_float_stream() {
+    if !super::gdal::test_runs().unwrap() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stream.tif");
+    let (w, h) = (1025, 3);
+    let data: Vec<f32> = (0..w * h).map(|i| if i % 19 == 0 { -9999.0 } else { i as f32 / 8.0 }).collect();
+    let utm = SYSTEMS[1];
+    let r = raster((w, h), vec![data], utm, Some(-9999.0), ColorHint::Gray, PixelType::Float32);
+    crate::threads::within_share(4, usize::MAX, || {
+        let mut file = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+        let mut stream = cogwrite::TileStream::new(&r, w, h, cogwrite::Samples::Source, &mut file).unwrap();
+        stream.put(&r.bands[0].data).unwrap();
+        stream.finish().unwrap();
+    });
+    assert_eq!(differences(&path, &r, utm.1, &[0], PixelType::Float32, Some(-9999.0)), Vec::<String>::new());
 }
 
 /// Compare every pixel with GDAL, then give the in-place decoder only the metadata and one chunk

@@ -26,7 +26,7 @@ pub(super) struct Full {
 
 /// `rl`'s file, when it is one read again at full size where the layer holds only an overview of
 /// it: a GeoTIFF on this computer that was given no system, place, turn or fit of its own.
-pub(super) fn file_of(rl: &RasterLayer) -> Option<&str> {
+pub(in crate::cmd) fn file_of(rl: &RasterLayer) -> Option<&str> {
     let path = rl.path.as_deref().filter(|p| !p.contains("://"))?;
     let tiff = Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff"));
     let as_filed = rl.subdataset.is_none() && rl.crs.is_none() && rl.placement.is_none() && rl.turn.is_none() && rl.georef.is_none();

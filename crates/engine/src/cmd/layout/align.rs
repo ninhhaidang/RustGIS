@@ -65,8 +65,9 @@ fn along(l: &Layout, id: u32, vertical: bool) -> (f64, f64) {
     if vertical { (y, h) } else { (x, w) }
 }
 
-// On the UI thread with no Cancel check: the work grows with the layout's element count (each name costs one scan of
-// them; saving and loading keep 500), never with data.
+// On the UI thread with no Cancel check: the move grows with the layout's element count (each name costs one scan of
+// them; saving and loading keep 500). The texts it moves are then measured as `layout.update` measures the one it
+// moves, which reads a layer only for a text that prints a figure of it.
 /// Moves each element by its (id, shift) along the axis, puts profiles back beside their frames,
 /// and says the elements left out and the ones that now run off the page. Nothing moved is no step
 /// to undo.
@@ -110,6 +111,9 @@ fn apply(s: &mut Session, li: usize, command: &str, vertical: bool, shifts: &[(u
         .filter(|(e, at)| (e.x, e.y) != (at.0, at.1))
         .map(|(e, _)| json!({"element": e.id, "x": e.x, "y": e.y}))
         .collect();
+    // The elements now drawn elsewhere: those, but an anchored one only when its frame is among them.
+    let went: BTreeSet<u32> = l.elements.iter().zip(&before).filter(|(e, at)| (e.x, e.y) != (at.0, at.1)).map(|(e, _)| e.id).collect();
+    let redrawn: Vec<u32> = l.elements.iter().filter(|e| went.contains(&e.anchor.map_or(e.id, |a| a.frame))).map(|e| e.id).collect();
     // What runs off the page now and didn't, or ran off differently, before (#3389, #4013), as `layout.update` says it.
     let off: Vec<_> = rustgis_render::layout::elements_off_page_placed(l, maps)
         .into_iter()
@@ -124,6 +128,8 @@ fn apply(s: &mut Session, li: usize, command: &str, vertical: bool, shifts: &[(u
         s.warn(format!("{command}: {} element(s) not moved on their own: {}{more}", kept.len(), names.join(", ")));
     }
     say_off_pages(s, &off);
+    // A text, a legend or a scale bar is measured by its ink, which can cross the edge where its box doesn't (#2703).
+    say_text_fits(s, li, &redrawn, false);
     // Not while a raster waits to give the project its system: the next command that changes the project takes it
     // inside its own step, so this one keeps its step to hold it, as `layout.update` does.
     if moved.is_empty() && s.project.first_layer.pending.is_empty() {

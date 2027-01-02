@@ -85,3 +85,56 @@ pub fn las_bytes(points: &[(f64, f64, f64, u8)]) -> Vec<u8> {
     }
     b
 }
+
+/// A tile-less PMTiles archive (an empty root directory) whose header gives these bounds
+/// (west, south, east, north).
+pub fn empty_pmtiles(bounds: [f64; 4]) -> Vec<u8> {
+    let mut h = b"PMTiles".to_vec();
+    h.push(3);
+    // Root directory (one byte: no entries), no metadata, leaves or tiles.
+    for v in [127u64, 1, 128, 0, 128, 0, 128, 0, 0, 0, 0] {
+        h.extend_from_slice(&v.to_le_bytes());
+    }
+    h.extend_from_slice(&[1, 1, 1, 1, 0, 6]); // clustered, no compression, vector tiles, zooms 0–6
+    for v in bounds {
+        h.extend_from_slice(&((v * 1e7) as i32).to_le_bytes());
+    }
+    h.extend_from_slice(&[0u8; 9]);
+    h.push(0);
+    h
+}
+
+pub fn area_review_fixture() -> (Session, u32) {
+    use rustgis_data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value};
+    let c = Coord::new;
+    let mut data = Dataset::new("Area review", GeometryType::Polygon, vec![Field::new("n", FieldType::Double)]);
+    for (n, ring) in [
+        (1.0, vec![c(0.0, 0.0), c(1.0, 0.0), c(1.0, 1.0), c(0.0, 0.0)]),
+        (2.0, vec![c(-180.0, 90.0), c(180.0, 90.0), c(-90.0, -90.0), c(90.0, -80.0)]),
+    ] {
+        data.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![Value::Float(n)]);
+    }
+    let mut session = super::new_session(super::Project::default());
+    let id = session.map_mut().add_dataset(data);
+    (session, id)
+}
+
+/// A layer on a linked file whose fields `KEEP` and `keep` differ only by case (#3560).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn case_folded_fixture(dir: &std::path::Path, keep_upper: rustgis_data::FieldType) -> (Session, u32, rustgis_data::Dataset) {
+    use rustgis_data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value};
+    let mut data = Dataset::new("Folded", GeometryType::Point, vec![Field::new("KEEP", keep_upper), Field::new("keep", FieldType::Text)]);
+    let number = |n: i64| if keep_upper == FieldType::Text { Value::Text(n.to_string()) } else { Value::Int(n) };
+    data.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![number(0), Value::Text("1".into())]);
+    data.push(Some(Geometry::Point(Coord::new(1.0, 1.0))), vec![number(1), Value::Text("0".into())]);
+    let mut session = super::new_session(super::Project::default());
+    let id = session.map_mut().add_dataset(data.clone());
+    let layer = session.map_mut().layer_mut(id).unwrap();
+    layer.labels.default.field.clear();
+    std::fs::create_dir_all(dir).unwrap();
+    let old = dir.join("old.fgb");
+    std::fs::write(&old, rustgis_data::source::fgb::write(&layer.dataset).unwrap()).unwrap();
+    let handle = rustgis_data::source::open_path(&old, None).unwrap();
+    layer.source = Some(rustgis_map::source::SourceLayer::from_path(old.display().to_string(), None, handle));
+    (session, id, data)
+}

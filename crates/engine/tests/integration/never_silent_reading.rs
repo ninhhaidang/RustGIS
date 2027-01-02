@@ -366,6 +366,20 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
         ),
         // CSV.
         case(
+            "CSV: WKT curves",
+            "a.csv",
+            "wkt,id\n\"LINESTRING(1 0,2 1,3 0)\",1\n",
+            "wkt,id\n\"CIRCULARSTRING(1 0,2 1,3 0)\",1\n",
+            Expect::Classified(LossCode::ApproximatedCurve, "had curves"),
+        ),
+        case(
+            "CSV: no readable WKT",
+            "a.csv",
+            "wkt,id\nPOINT(1 2),1\n",
+            "wkt,id\nPOINT(1,1\n",
+            Expect::Classified(LossCode::DroppedGeometry, "isn't readable WKT"),
+        ),
+        case(
             "CSV: unreadable WKT",
             "a.csv",
             "wkt,id\n\"POINT(1 2)\",1\n\"POINT(3 4)\",2\n",

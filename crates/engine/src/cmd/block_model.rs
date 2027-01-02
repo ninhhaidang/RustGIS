@@ -9,6 +9,7 @@ use rustgis_geom::Coord;
 use rustgis_render::terrain::{self, Ground};
 use serde_json::{Value, json};
 
+use super::block_ground::{self, Coarser, Grid};
 use super::{f, ps};
 use crate::Session;
 use crate::notice_text::NoticeText;
@@ -19,6 +20,11 @@ const TEXTURE_RANGE: (f64, f64) = (256.0, rustgis_render::MAX_SIDE as f64);
 
 /// How long elevation tiles are waited for before the model is written with what has come.
 const TILE_WAIT: web_time::Duration = web_time::Duration::from_secs(60);
+#[cfg(test)]
+thread_local! {
+    /// [`TILE_WAIT`] in a test whose tiles never come.
+    pub(crate) static TILE_WAIT_IN_TEST: std::cell::Cell<Option<web_time::Duration>> = const { std::cell::Cell::new(None) };
+}
 
 /// A mesh of the model: positions, normals, texture coordinates (the ground's), triangles.
 #[derive(Default)]
@@ -208,6 +214,10 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
             .filter(|t| (TEXTURE_RANGE.0..=TEXTURE_RANGE.1).contains(t))
             .ok_or(format!("texture is pixels on the block's longer side, {} to {}", TEXTURE_RANGE.0, TEXTURE_RANGE.1))?,
     };
+    let cell = match p.get("cell") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(f(p, "cell").filter(|c| *c > 0.0).ok_or("cell is the ground's spacing in metres, above 0")?),
+    };
     let (mut map, view_size) = (s.map().detached(), s.view_size);
     let listed = Listed::of(&map, p)?;
     if let Some(name) = listed.as_ref().and_then(|l| l.missing.first()) {
@@ -225,6 +235,14 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
     } else {
         ("round", "round blocks")
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    if cell.is_some()
+        && let rustgis_map::view::TerrainSource::Layer(name) = &t.source
+        && let Some(input) = map.layer_by_name(name).and_then(block_ground::dem_file)
+        && let Some(reading) = super::in_blocks::plan_read(&input)
+    {
+        reading.refused_in_script(s)?;
+    }
     // What the heights are stretched by, which the model's `extras` say.
     let exaggeration = rustgis_map::view::drawn_exaggeration(t.exaggeration);
     Ok(Box::new(move || {
@@ -234,11 +252,80 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
         // interface can show in its language.
         let mut said: Vec<(Option<rustgis_data::loss::LossCode>, NoticeText)> = Vec::new();
         let written = (|| {
+            let mut spacing = None;
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
             if round {
                 as_box(&mut map)?;
             }
-            let (ground, block, model) = read_ground(&map, texture)?;
+            let (ground, block, model) = match cell {
+                None => read_ground(&map, texture)?,
+                Some(cell) => {
+                    let (ground, block, model, laid) = read_ground_at(&map, cell, exaggeration)?;
+                    let path = || ("path", path.clone().into());
+                    if let Some(most) = laid.grid.capped {
+                        said.push((
+                            Some(rustgis_data::loss::LossCode::ApproximatedResolution),
+                            NoticeText::format(
+                                "{path}: points every {asked} m over this block are finer than a model's {most} points of ground allow, so they are every {cell} m",
+                                [
+                                    path(),
+                                    ("asked", metres(cell).into()),
+                                    ("most", most.to_string().into()),
+                                    ("cell", metres(laid.grid.cell).into()),
+                                ],
+                            ),
+                        ));
+                    }
+                    if let Some(Coarser { layer, held: (w, h), full: (fw, fh), why }) = laid.coarser {
+                        said.push((
+                            Some(rustgis_data::loss::LossCode::ApproximatedOverview),
+                            NoticeText::format(
+                                "{path}: the ground's heights are from a {w} × {h} overview of '{layer}', not its full {fw} × {fh} cells: {why}",
+                                [
+                                    path(),
+                                    ("w", w.to_string().into()),
+                                    ("h", h.to_string().into()),
+                                    ("layer", layer.into()),
+                                    ("fw", fw.to_string().into()),
+                                    ("fh", fh.to_string().into()),
+                                    ("why", why.into()),
+                                ],
+                            ),
+                        ));
+                    }
+                    if let Some((zoom, pixel)) = laid.tiles {
+                        said.push((
+                            Some(rustgis_data::loss::LossCode::ApproximatedResolution),
+                            NoticeText::format(
+                                "{path}: points every {cell} m are finer than the elevation tiles: zoom {zoom}, the deepest read, has a height every {pixel} m here, so those between are interpolated",
+                                [
+                                    path(),
+                                    ("cell", metres(laid.grid.cell).into()),
+                                    ("zoom", zoom.to_string().into()),
+                                    ("pixel", metres(pixel).into()),
+                                ],
+                            ),
+                        ));
+                    }
+                    if let Some((failed, asked, zoom)) = ground.tiles_failed() {
+                        said.push((
+                            Some(rustgis_data::loss::LossCode::ApproximatedTerrainTiles),
+                            NoticeText::format(
+                                "{path}: {failed} of {asked} elevation tiles at zoom {zoom} couldn't be read, so the ground there is from coarser tiles, or at 0 without one: a larger cell reads a lower zoom",
+                                [
+                                    path(),
+                                    ("failed", failed.to_string().into()),
+                                    ("asked", asked.to_string().into()),
+                                    ("zoom", zoom.to_string().into()),
+                                ],
+                            ),
+                        ));
+                    }
+                    draw_notes.extend(laid.notes);
+                    spacing = Some(laid.grid.cell);
+                    (ground, block, model)
+                }
+            };
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
             let terrain::Block { x0, y0, x1, y1, .. } = block;
             // The map drawn top down over the box without the terrain (its light, water glint and
@@ -347,13 +434,22 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
                 ));
             }
             if missing > 0 {
-                notes.push((
-                    warn,
-                    format!("{path}: {} point(s) of the ground have no height and stand at 0, as the map draws them", missing),
+                said.push((
+                    Some(rustgis_data::loss::LossCode::ApproximatedBlockGround),
+                    NoticeText::format(
+                        "{path}: {missing} point(s) of the ground have no height and stand at 0, as the map draws them",
+                        [("path", path.clone().into()), ("missing", missing.to_string().into())],
+                    ),
                 ));
             }
             if pending {
-                notes.push((warn, format!("{path}: elevation tiles were still on their way, so part of the ground is coarser or at 0: export again once the map has drawn them")));
+                said.push((
+                    Some(rustgis_data::loss::LossCode::ApproximatedBlockGround),
+                    NoticeText::format(
+                        "{path}: elevation tiles were still on their way, so part of the ground is coarser or at 0: export again once the map has drawn them",
+                        [("path", path.clone().into())],
+                    ),
+                ));
             }
             if night {
                 said.push((
@@ -382,7 +478,12 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
                 ),
             ));
             let triangles: usize = [&ground_mesh, &base].into_iter().chain(&walls).map(|m| m.tris.len() / 3).sum();
-            Ok(json!({"path": path, "bytes": bytes.len(), "texture": [tw as u32, th as u32], "grid": [nx, ny], "triangles": triangles}))
+            let mut answer =
+                json!({"path": path, "bytes": bytes.len(), "texture": [tw as u32, th as u32], "grid": [nx, ny], "triangles": triangles});
+            if let Some(cell) = spacing {
+                answer["cell"] = json!(cell);
+            }
+            Ok(answer)
         })();
         if written.is_err() {
             notes.clear();
@@ -426,9 +527,8 @@ struct Model {
 /// the model has it (neither is in it yet): its base then goes below the lowest ground of all of
 /// that box, which the model's walls go down from, not of the circle's only.
 fn as_box(map: &mut rustgis_map::Map) -> Result<(), String> {
-    let ground = Ground::of(map, &map.camera)
-        .ok_or("the block can't be read: the map's terrain needs a Web Mercator map and its DEM layer loaded")?;
-    let b = ground.block(map).ok_or("the block's box can't be read (over elevation tiles it needs an extent)")?;
+    let ground = Ground::of(map, &map.camera).ok_or(NO_GROUND)?;
+    let b = ground.block(map).ok_or(NO_BOX)?;
     if let Some(block) = map.view.terrain.as_mut().and_then(|t| t.block.as_mut()) {
         block.shape = rustgis_map::view::BlockShape::Box;
         block.extent = Some([b.x0, b.y0, b.x1, b.y1]);
@@ -436,53 +536,150 @@ fn as_box(map: &mut rustgis_map::Map) -> Result<(), String> {
     Ok(())
 }
 
-/// The map's ground and block, and the model built from them, elevation tiles waited for (as an
-/// export waits for its tiles) until none is on its way, or for [`TILE_WAIT`].
+const NO_GROUND: &str = "the block can't be read: the map's terrain needs a Web Mercator map and its DEM layer loaded";
+const NO_BOX: &str = "the block's box can't be read (over elevation tiles it needs an extent)";
+
+/// The map's ground and block, and the model built from them on the settled view's grid, a texture
+/// of `texture` pixels draped over it.
 fn read_ground(map: &rustgis_map::Map, texture: f64) -> Result<(Ground, terrain::Block, Model), String> {
+    let (ground, (block, model)) = once_read(|| {
+        let ground = Ground::of(map, &map.camera).ok_or(NO_GROUND)?;
+        let block = ground.block(map).ok_or(NO_BOX)?;
+        let grid = view_grid(&ground, &block, texture);
+        let model = build(&ground, &block, grid, |_, m| ground.height(m))?;
+        Ok((ground, (block, model)))
+    })?;
+    let pending = ground.pending();
+    Ok((ground, block, Model { pending, ..model }))
+}
+
+/// How a ground was laid out at a spacing ([`read_ground_at`]), and what to say of it.
+struct Laid {
+    grid: Grid,
+    coarser: Option<Coarser>,
+    /// The zoom of the elevation tiles read and their pixels' size in metres, where the spacing is
+    /// finer than the deepest one read.
+    tiles: Option<(u8, f64)>,
+    notes: Vec<rustgis_data::loss::Note>,
+}
+
+/// [`read_ground`] with the ground's points `cell` metres apart (#3895), each at the mean of the
+/// elevation over the cell round it, a water body's at the level the map draws it at; the base as far
+/// below the lowest of them as the block asks.
+fn read_ground_at(map: &rustgis_map::Map, cell: f64, exaggeration: f64) -> Result<(Ground, terrain::Block, Model, Laid), String> {
+    let (ground, (mut block, grid, tiles)) = once_read(|| {
+        let ground = Ground::of(map, &map.camera).ok_or(NO_GROUND)?;
+        let block = ground.block(map).ok_or(NO_BOX)?;
+        let (w, h) = (block.x1 - block.x0, block.y1 - block.y0);
+        let k = ground.per_unit(Coord::new((block.x0 + block.x1) / 2.0, (block.y0 + block.y1) / 2.0));
+        let grid = Grid::of(&block, k, cell);
+        let (dx, dy) = (w / grid.nx as f64, h / grid.ny as f64);
+        let ground = Ground::at_spacing(map, &map.camera, dx.max(dy)).ok_or(NO_GROUND)?;
+        let tiles = ground.coarser_than(dx.max(dy)).map(|(zoom, pixel)| (zoom, pixel * k));
+        ground.ask_for([block.x0 - dx / 2.0, block.y0 - dy / 2.0, block.x1 + dx / 2.0, block.y1 + dy / 2.0]);
+        let block = ground.block(map).ok_or(NO_BOX)?;
+        Ok((ground, (block, grid, tiles)))
+    })?;
+    let terrain = map.view.terrain.as_ref().ok_or(NO_GROUND)?;
+    let (heights, notes, coarser) = match &terrain.source {
+        rustgis_map::view::TerrainSource::Layer(name) => block_ground::over_dem(map, name, &block, grid)?,
+        rustgis_map::view::TerrainSource::Tiles { .. } => (block_ground::over_tiles(&ground, &block, grid)?, Vec::new(), None),
+    };
+    let cells = (grid.nx, grid.ny);
+    let (points, missing) = points(&ground, &block, cells, |i, m| {
+        let bare = || heights.get(i).map(|h| f64::from(*h) * exaggeration).filter(|h| h.is_finite());
+        ground.water_height(m).or_else(bare)
+    })?;
+    drop(heights);
+    // The base was read from fewer points, which can miss the lowest of these.
+    let depth = terrain.block.as_ref().and_then(|b| b.depth).unwrap_or(rustgis_map::view::BLOCK_MIN_DEPTH) * exaggeration;
+    let lowest = points.pos.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+    block.base = block.base.min(f64::from(lowest) - depth);
+    let model = meshed(&ground, &block, cells, points, missing)?;
+    let pending = ground.pending();
+    Ok((ground, block, Model { pending, ..model }, Laid { grid, coarser, tiles, notes }))
+}
+
+/// A length in metres as a notice says it.
+fn metres(m: f64) -> String {
+    match m {
+        m if m < 0.1 => m.to_string(),
+        m if m < 10.0 => format!("{m:.2}"),
+        m => format!("{m:.1}"),
+    }
+}
+
+/// What `read` makes of the map's ground, made again as elevation tiles come (as an export waits
+/// for its tiles) until none is on its way, or for [`TILE_WAIT`].
+fn once_read<T>(read: impl Fn() -> Result<(Ground, T), String>) -> Result<(Ground, T), String> {
     let start = web_time::Instant::now();
+    let wait = TILE_WAIT;
+    #[cfg(test)]
+    let wait = TILE_WAIT_IN_TEST.with(std::cell::Cell::get).unwrap_or(wait);
     loop {
         let drawn_at = rustgis_render::rustgis_tiles::cache::generation();
-        let ground = Ground::of(map, &map.camera)
-            .ok_or("the block can't be read: the map's terrain needs a Web Mercator map and its DEM layer loaded")?;
-        let block = ground.block(map).ok_or("the block's box can't be read (over elevation tiles it needs an extent)")?;
-        let model = build(&ground, &block, texture);
-        let left = TILE_WAIT.saturating_sub(start.elapsed());
+        let (ground, made) = read()?;
+        let left = wait.saturating_sub(start.elapsed());
         let cancelled = || rustgis_data::progress::check().is_err();
         if !ground.pending() || left.is_zero() || cfg!(target_arch = "wasm32") {
-            let pending = ground.pending();
-            return Ok((ground, block, Model { pending, ..model }));
+            return Ok((ground, made));
         }
-        // Built again only once a tile has come: news of none (the wait ran out) waits on.
-        while rustgis_render::rustgis_tiles::cache::generation() == drawn_at && !TILE_WAIT.saturating_sub(start.elapsed()).is_zero() {
-            let left = TILE_WAIT.saturating_sub(start.elapsed());
-            rustgis_render::rustgis_tiles::cache::wait_for_news_unless(drawn_at, left.min(web_time::Duration::from_secs(30)), cancelled);
+        // Built again once a tile has come, or after a moment with none on its way: a lake whose
+        // shore was read before its tiles came is read again a second later, with no other news.
+        let built = web_time::Instant::now();
+        while rustgis_render::rustgis_tiles::cache::generation() == drawn_at {
+            // The wait is for any tile of the app's, so it ends with the second.
+            let moment = web_time::Duration::from_millis(1100).saturating_sub(built.elapsed());
+            let left = wait.saturating_sub(start.elapsed()).min(moment);
+            if left.is_zero() {
+                break;
+            }
+            rustgis_render::rustgis_tiles::cache::wait_for_news_unless(drawn_at, left, cancelled);
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
+            std::thread::sleep(web_time::Duration::from_millis(15));
         }
     }
 }
 
-/// The ground over the block's box on the settled view's grid (#2017, #2084), metres east, up
-/// and south of the box's south-west corner (scaled as at its centre), texture coordinates from
-/// its north-west corner, its cells as a picture `texture` pixels on the longer side lays them
-/// out; the walls along its four sides from the ground's edge down to the base, a mesh a side
-/// with texture coordinates on its picture (`rustgis_render::flat_walls`); the base.
-fn build(ground: &Ground, b: &terrain::Block, texture: f64) -> Model {
+/// The cells across and down block `b`'s ground on the settled view's grid (#2017, #2084), as a
+/// picture `texture` pixels on the longer side lays them out.
+fn view_grid(ground: &Ground, b: &terrain::Block, texture: f64) -> (usize, usize) {
     let (bw, bh) = (b.x1 - b.x0, b.y1 - b.y0);
-    let k = ground.per_unit(Coord::new((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0));
     let long = texture.round();
     let short = |a: f64, b: f64| (long * a / b).round().max(1.0) as u32;
     let picture = if bw >= bh { (long as u32, short(bh, bw)) } else { (short(bw, bh), long as u32) };
     let corners = [Coord::new(b.x0, b.y1), Coord::new(b.x1, b.y1), Coord::new(b.x0, b.y0), Coord::new(b.x1, b.y0)];
     let cells = ground.cells_along(&corners);
-    let (nx, ny) = terrain::settled_grid(picture, (cells.map(|c| c.0), cells.map(|c| c.1)));
-    let (cols, rows) = (nx + 1, ny + 1);
+    terrain::settled_grid(picture, (cells.map(|c| c.0), cells.map(|c| c.1)))
+}
+
+/// Looks at Cancel before row `row` of a ground `cols` points wide, every 65,536 points or so.
+fn check_at(row: usize, cols: usize) -> Result<(), String> {
+    if row.is_multiple_of((65_536 / cols).max(1)) { rustgis_data::progress::check().map_err(|e| e.to_string()) } else { Ok(()) }
+}
+
+/// The points of a ground over block `b` of `nx` × `ny` cells at the heights `height` gives each
+/// (its number, row by row from the north-west corner, and where it is), and how many it gives
+/// none, which stand at 0: metres east, up and south of the box's south-west corner (scaled as at
+/// its centre), with texture coordinates from its north-west corner.
+fn points(
+    ground: &Ground,
+    b: &terrain::Block,
+    (nx, ny): (usize, usize),
+    height: impl Fn(usize, Coord) -> Option<f64>,
+) -> Result<(Mesh, usize), String> {
+    let (bw, bh) = (b.x1 - b.x0, b.y1 - b.y0);
+    let k = ground.per_unit(Coord::new((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0));
     let mut g = Mesh::default();
+    g.pos.reserve_exact((nx + 1) * (ny + 1));
+    g.uv.reserve_exact((nx + 1) * (ny + 1));
     let mut missing = 0;
-    for j in 0..rows {
-        for i in 0..cols {
+    for j in 0..=ny {
+        check_at(j, nx + 1)?;
+        for i in 0..=nx {
             let (u, v) = (i as f64 / nx as f64, j as f64 / ny as f64);
             let m = Coord::new(b.x0 + bw * u, b.y1 - bh * v);
-            let h = ground.height(m).unwrap_or_else(|| {
+            let h = height(g.pos.len(), m).unwrap_or_else(|| {
                 missing += 1;
                 0.0
             });
@@ -490,8 +687,28 @@ fn build(ground: &Ground, b: &terrain::Block, texture: f64) -> Model {
             g.uv.push([u as f32, v as f32]);
         }
     }
+    Ok((g, missing))
+}
+
+/// The model of block `b` whose ground has the heights `height` gives its [`points`]: see
+/// [`meshed`].
+fn build(ground: &Ground, b: &terrain::Block, grid: (usize, usize), height: impl Fn(usize, Coord) -> Option<f64>) -> Result<Model, String> {
+    let (g, missing) = points(ground, b, grid, height)?;
+    meshed(ground, b, grid, g, missing)
+}
+
+/// The model over the ground's points `g`: its cells as triangles; the walls along the box's four
+/// sides from the ground's edge down to the base, a mesh a side with texture coordinates on its
+/// picture (`rustgis_render::flat_walls`); the base.
+fn meshed(ground: &Ground, b: &terrain::Block, (nx, ny): (usize, usize), mut g: Mesh, missing: usize) -> Result<Model, String> {
+    let (bw, bh) = (b.x1 - b.x0, b.y1 - b.y0);
+    let k = ground.per_unit(Coord::new((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0));
+    let (cols, rows) = (nx + 1, ny + 1);
+    g.normal.reserve_exact(cols * rows);
+    g.tris.reserve_exact(6 * nx * ny);
     let at = |i: usize, j: usize| g.pos[j * cols + i];
     for j in 0..rows {
+        check_at(j, cols)?;
         for i in 0..cols {
             // Central differences (one-sided at the edges): along x and along z (south).
             let tx = sub(at((i + 1).min(nx), j), at(i.saturating_sub(1), j));
@@ -502,6 +719,7 @@ fn build(ground: &Ground, b: &terrain::Block, texture: f64) -> Model {
         }
     }
     for j in 0..ny {
+        check_at(j, cols)?;
         for i in 0..nx {
             let a = (j * cols + i) as u32;
             let (bb, c) = (a + 1, a + cols as u32);
@@ -538,7 +756,7 @@ fn build(ground: &Ground, b: &terrain::Block, texture: f64) -> Model {
     let (wx, wz) = ((bw * k) as f32, (-bh * k) as f32);
     let mut floor = Mesh::default();
     floor.quad([[0.0, base, 0.0], [wx, base, 0.0], [wx, base, wz], [0.0, base, wz]], [0.0, -1.0, 0.0], None);
-    Model { ground: g, walls, base: floor, tops, grid: (nx, ny), missing, pending: false }
+    Ok(Model { ground: g, walls, base: floor, tops, grid: (nx, ny), missing, pending: false })
 }
 
 /// A material's unlit-looking PBR settings (no metal, fully rough) with `look`'s colour or texture.

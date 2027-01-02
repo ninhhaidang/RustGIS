@@ -95,8 +95,8 @@ pub fn parse_item_links_noted(bytes: &[u8], origin: &crate::address::Origin) -> 
     parse_links_noted(bytes, origin, "item")
 }
 
-/// How many of a document's links are passed over between two looks at Cancel.
-const LOOK_EVERY: usize = 1024;
+/// How many of a document's links or collections are passed over between two looks at Cancel.
+pub(super) const LOOK_EVERY: usize = 1024;
 
 /// Inspects bounded input, counts every refusal within that bound, and caps only unique accepted links.
 /// Every link is passed over once, to count the relation's, with looks at Cancel.

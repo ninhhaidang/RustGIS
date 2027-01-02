@@ -3950,8 +3950,15 @@ fn import_style(s: &mut Session, p: &Value) -> CmdResult {
         Some(_) => return Err("the layer was renamed while its style was read: import it again".into()),
         None => read_style_file_with(p, &name, embedded_only)?,
     };
+    let binned = |s: &Session| s.map().layer(id).is_some_and(rustgis_map::Layer::bins_points);
+    let before = binned(s);
     apply_style(s, id, &name, &style, &mut report)?;
     notify_report(s, &report);
+    // A style that turns the points into a heat map hides what legends keep for the classes, as
+    // `layer.aggregation` does (#6580).
+    if !before {
+        super::layout::bar_settings_notice(s, id);
+    }
     Ok(json!({"notes": report.notes.iter().map(note_json).collect::<Vec<_>>()}))
 }
 

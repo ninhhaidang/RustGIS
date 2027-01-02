@@ -15005,6 +15005,7 @@ fn zonal_stats_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<
     }
     let r_input = inp.raster(r_name).ok_or_else(|| format!("no raster layer named '{r_name}'"))?;
     let r = r_input.raster;
+    let blocked = inp.zone_raster(r_name);
     r.require_coordinates_coded()?;
 
     let poly_param = "polygons";
@@ -15066,7 +15067,7 @@ fn zonal_stats_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<
     // a feature's mask, up to the raster's size, and briefly its trimmed copy too, so their memory
     // bounds the threads too.
     let mask_bytes = (r.width as usize).saturating_mul(r.height as usize).saturating_mul(2);
-    let threads = threads.unwrap_or_else(|| crate::parallel::threads_for_scratch(target_rows.len(), PARALLEL_FEATURES, mask_bytes));
+    let zone_threads = threads.unwrap_or_else(|| crate::parallel::threads_for_scratch(target_rows.len(), PARALLEL_FEATURES, mask_bytes));
     // The polygons are in the run's system: their own projected one, converted to the raster's
     // (none of it when that is the raster's too), else longitude/latitude.
     let own = (inp.work_crs() != Crs::LonLat).then(|| ToGrid::new(inp.work_crs(), r.crs)).transpose()?;
@@ -15074,31 +15075,58 @@ fn zonal_stats_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<
     crate::control::begin(target_rows.len());
     // A feature's statistics by band, whether its geometry was read, its parts that couldn't be
     // projected and what went wrong.
-    let worked = crate::parallel::try_map_on(
-        &target_rows,
-        threads,
-        || (),
-        |_, _, &r_idx| {
-            let none = || vec![crate::rasterops::ZoneStats::default(); bands.len()];
-            let Some(f) = poly_ds.features.row(r_idx) else { return Ok((none(), false, 0, None)) };
-            Ok::<_, String>(match f.geometry().as_deref() {
-                Some(Geometry::Polygon(polys)) if !polys.is_empty() => {
-                    // Checked and taken apart into rings, in the run's system as they are.
-                    match crate::rasterops::validated_polygon_parts(polys) {
-                        Ok(rings) => {
-                            let mut failed_parts = Vec::new();
-                            let st = crate::rasterops::zonal_statistics_from(r, to, &bands, &rings, &mut failed_parts)?;
-                            let detail = (!failed_parts.is_empty())
-                                .then(|| format!("feature {}: raster projection failed for polygon part(s) {failed_parts:?}", f.id()));
-                            (st, true, failed_parts.len(), detail)
-                        }
-                        Err(e) => (none(), false, 0, Some(format!("feature {}: {e}", f.id()))),
-                    }
+    let block_grid = blocked.map(crate::rasterops::ZoneRaster::grid);
+    let work = |r_idx: usize| {
+        let none = || vec![crate::rasterops::ZoneStats::default(); bands.len()];
+        let mut placed = None;
+        let Some(f) = poly_ds.features.row(r_idx) else { return Ok(((none(), false, 0, None), placed)) };
+        let report = match f.geometry().as_deref() {
+            Some(Geometry::Polygon(polys)) if !polys.is_empty() => match crate::rasterops::validated_polygon_parts(polys) {
+                Ok(rings) => {
+                    let mut failed_parts = Vec::new();
+                    let st = if let Some((transform, size)) = block_grid {
+                        placed = crate::rasterops::Placed::new(to, &transform, size, &rings, &mut failed_parts)?;
+                        Vec::new()
+                    } else {
+                        crate::rasterops::zonal_statistics_from(r, to, &bands, &rings, &mut failed_parts)?
+                    };
+                    let detail = (!failed_parts.is_empty())
+                        .then(|| format!("feature {}: raster projection failed for polygon part(s) {failed_parts:?}", f.id()));
+                    (st, true, failed_parts.len(), detail)
                 }
-                _ => (none(), false, 0, Some(format!("feature {}: missing or empty geometry", f.id()))),
-            })
-        },
-    )?;
+                Err(e) => (none(), false, 0, Some(format!("feature {}: {e}", f.id()))),
+            },
+            _ => (none(), false, 0, Some(format!("feature {}: missing or empty geometry", f.id()))),
+        };
+        Ok::<_, String>((report, placed))
+    };
+    let worked = if let Some(source) = blocked {
+        let budget = rustgis_data::memory::Kept::new();
+        let way_out = "The projected zones exceed the memory budget. Run Zonal Statistics on fewer zones at a time.";
+        let mut placed = Vec::new();
+        let mut worked = Vec::new();
+        budget.reserve(&mut placed, target_rows.len(), way_out)?;
+        budget.reserve(&mut worked, target_rows.len(), way_out)?;
+        // In addition to the rings, count bounding boxes, index candidates and per-band statistics.
+        budget.charge(target_rows.len().saturating_mul(256 + bands.len().saturating_mul(192)), way_out)?;
+        for &row in &target_rows {
+            crate::control::check()?;
+            let (report, zone) = work(row)?;
+            if let Some(zone) = &zone {
+                budget.charge(zone.storage_bytes(), way_out)?;
+            }
+            placed.push(zone);
+            worked.push(report);
+            crate::control::advance(1);
+        }
+        let _holding = rustgis_data::memory::Holding::of(budget.held() as u64);
+        for (report, st) in worked.iter_mut().zip(crate::rasterops::zonal_statistics_blocks(source, &bands, &placed, threads)?) {
+            report.0 = st;
+        }
+        worked
+    } else {
+        crate::parallel::try_map_on(&target_rows, zone_threads, || (), |_, _, &row| work(row).map(|(report, _)| report))?
+    };
     let mut skipped_features = 0usize;
     let mut without_polygon = 0usize;
     let mut skipped_parts = 0usize;

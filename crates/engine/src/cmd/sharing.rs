@@ -1834,10 +1834,22 @@ cv.onwheel=e=>{{e.preventDefault();zoom(e.deltaY<0?0.8:1.25,e.clientX,e.clientY)
 document.getElementById('in').onclick=()=>zoom(0.8,cv.width/2,cv.height/2);
 document.getElementById('out').onclick=()=>zoom(1.25,cv.width/2,cv.height/2);
 function inside(pt,r){{let c=false;for(let i=0,j=r.length-1;i<r.length;j=i++){{const a=merc(...r[i]),b=merc(...r[j]);if((a[1]>pt[1])!==(b[1]>pt[1])&&pt[0]<(b[0]-a[0])*(pt[1]-a[1])/(b[1]-a[1])+a[0])c=!c}}return c}}
+// A geometry's rings, lines or points, as lists of positions.
+const parts=G=>{{const t=G.type,c=G.coordinates;return t==='Point'?[[c]]:t==='MultiPoint'||t==='LineString'?[c]:t==='MultiPolygon'?c.flat():c}};
+// A feature's box in Mercator [west, south, east, north], kept from its first use. Flat loops: a walk by recursion took 30 times as long.
+function box(f){{if(!f.box){{let w=Infinity,s=Infinity,e=-Infinity,n=-Infinity;for(const part of parts(f.geometry))for(const p of part){{w=Math.min(w,p[0]);e=Math.max(e,p[0]);s=Math.min(s,p[1]);n=Math.max(n,p[1])}}
+f.box=[...merc(w,s),...merc(e,n)]}}return f.box}}
+// How far in pixels `pt` is from a feature as drawn: 0 inside a polygon (not in its holes), Infinity past the reach of a click.
+function away(pt,f){{const t=f.geometry.type,area=t.endsWith('Polygon'),line=t.endsWith('LineString'),reach=area?0:Math.max(8,(line?f.style.width:f.style.size)/2),b=box(f),m=reach*res;
+if(pt[0]<b[0]-m||pt[1]<b[1]-m||pt[0]>b[2]+m||pt[1]>b[3]+m)return Infinity;
+if(area)return parts(f.geometry).filter(r=>inside(pt,r)).length%2?0:Infinity;
+let d=Infinity;for(const part of parts(f.geometry)){{let a=null;for(const p of part){{const q=merc(p[0],p[1]),b=[(q[0]-pt[0])/res,(q[1]-pt[1])/res];if(!line)d=Math.min(d,Math.hypot(...b));
+else if(a){{const u=b[0]-a[0],v=b[1]-a[1],n=u*u+v*v;if(n){{const k=Math.max(0,Math.min(1,-(a[0]*u+a[1]*v)/n));d=Math.min(d,Math.hypot(a[0]+k*u,a[1]+k*v))}}}}a=b}}}}
+return d<reach?d:Infinity}}
+// The top layer with a feature in reach answers: its nearest one, or the last drawn of several as near.
 function pick(e){{const pt=[(e.clientX-cv.width/2)*res+cx,cy-(e.clientY-cv.height/2)*res],pop=document.getElementById('pop');
-for(let k=L.length-1;k>=0;k--){{if(!on[k]||!L[k].features)continue;for(const f of L[k].features){{const G=f.geometry,t=G.type,c=G.coordinates;let hit=false;
-if(t==='Polygon')hit=inside(pt,c[0]);else if(t==='MultiPolygon')hit=c.some(p=>inside(pt,p[0]));else if(t==='Point'){{const q=merc(c[0],c[1]);hit=Math.hypot(q[0]-pt[0],q[1]-pt[1])<8*res}}
-if(hit){{pop.innerHTML='<b>'+esc(L[k].name)+'</b><br>'+Object.entries(f.properties).map(([a,b])=>esc(a)+': '+esc(b)).join('<br>');pop.style.left=e.clientX+8+'px';pop.style.top=e.clientY+8+'px';pop.style.display='block';return}}}}}}pop.style.display='none'}}
+for(let k=L.length-1;k>=0;k--){{if(!on[k]||!L[k].features)continue;let f=null,best=Infinity;for(const o of L[k].features){{const d=away(pt,o);if(d<Infinity&&d<=best+1e-6){{f=o;best=d}}}}
+if(f){{pop.innerHTML='<b>'+esc(L[k].name)+'</b><br>'+Object.entries(f.properties).map(([a,b])=>esc(a)+': '+esc(b)).join('<br>');pop.style.left=e.clientX+8+'px';pop.style.top=e.clientY+8+'px';pop.style.display='block';return}}}}pop.style.display='none'}}
 onresize=draw;draw();
 </script></body></html>
 "#,

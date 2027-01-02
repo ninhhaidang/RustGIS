@@ -8,6 +8,7 @@ use rustgis_geom::Coord;
 
 use crate::capped::write_pieces;
 use crate::io::{Row, Walk};
+use crate::wkb::{Vertex, arc};
 use crate::{Dataset, Geometry, Shape, Zm};
 
 /// Refuses text XML can't hold: it is kept exactly or refused, never cleaned without reporting its
@@ -645,6 +646,7 @@ pub(crate) struct WktRead {
     pub(crate) shape: Option<Shape>,
     pub(crate) srid: Option<u32>,
     pub(crate) losses: WktLosses,
+    pub(crate) curved: bool,
     pub(crate) ordinates_by_kind: [bool; 3],
     pub(crate) additional: Vec<Shape>,
 }
@@ -698,6 +700,7 @@ fn parse_wkt_mode(text: &str, mode: WktMode, check: impl Fn(usize) -> crate::Res
         discarding: false,
         current_infinite: false,
         losses: WktLosses::default(),
+        curved: false,
         ordinates_by_kind: [false; 3],
         groups: matches!(mode, WktMode::SplitByKind).then(Default::default),
         workspace,
@@ -732,7 +735,14 @@ fn parse_wkt_mode(text: &str, mode: WktMode, check: impl Fn(usize) -> crate::Res
                     }
                 }
             }
-            return Ok(WktRead { shape: first, srid, losses: p.losses, ordinates_by_kind: p.ordinates_by_kind, additional: others });
+            return Ok(WktRead {
+                shape: first,
+                srid,
+                curved: p.curved,
+                losses: p.losses,
+                ordinates_by_kind: p.ordinates_by_kind,
+                additional: others,
+            });
         }
         Ok(_) => WktError::from("text after the geometry"),
         Err(error) => error,
@@ -895,6 +905,7 @@ struct WktParser<'a> {
     /// Whether the geometry currently being parsed had an infinite Z or M ordinate.
     current_infinite: bool,
     losses: WktLosses,
+    curved: bool,
     ordinates_by_kind: [bool; 3],
     /// Members grouped by kind for a tabular import.
     groups: Option<[Vec<Shape>; 3]>,
@@ -916,7 +927,7 @@ impl<'a> WktParser<'a> {
     }
 
     /// `x y [z [m]]`.
-    fn coord(&mut self) -> Result<Coord, WktError> {
+    fn vertex(&mut self) -> Result<Vertex, WktError> {
         const BAD_COORD: &str = "a coordinate needs two to four numbers";
         let Some(WktTok::Num(x)) = self.next() else { return Err(BAD_COORD.into()) };
         let Some(WktTok::Num(y)) = self.next() else { return Err(BAD_COORD.into()) };
@@ -933,16 +944,29 @@ impl<'a> WktParser<'a> {
         if matches!(self.lookahead, Some(WktTok::Num(_))) || !x.is_finite() || !y.is_finite() {
             return Err(BAD_COORD.into());
         }
-        self.coords += 1;
-        if self.coords > MAX_WKT_COORDS {
-            return Err("too many coordinates".into());
-        }
         let (z, m) = match self.dim {
             WktDimension::M if fourth.is_none() => (None, third),
             WktDimension::Z if fourth.is_none() => (third, None),
             WktDimension::M | WktDimension::Z => return Err("too many ordinates for the geometry's dimension".into()),
             WktDimension::Zm | WktDimension::Inferred => (third, fourth),
         };
+        Ok(Vertex { at: Coord::new(x, y), z, m })
+    }
+
+    fn coord(&mut self) -> Result<Coord, WktError> {
+        let vertex = self.vertex()?;
+        self.count_and_store_vertex(vertex)
+    }
+
+    // Count the generated vertices too, before growing any of the ordinate arrays.
+    fn count_and_store_vertex(&mut self, Vertex { at, z, m }: Vertex) -> Result<Coord, WktError> {
+        self.coords += 1;
+        if self.coords > MAX_WKT_COORDS {
+            return Err("too many coordinates".into());
+        }
+        if self.coords.is_multiple_of(4096) {
+            crate::progress::check().map_err(WktError::Workspace)?;
+        }
         if self.discarding {
             self.losses.ordinates |= z.is_some_and(|v| !v.is_nan()) || m.is_some_and(|v| !v.is_nan());
         } else {
@@ -953,7 +977,7 @@ impl<'a> WktParser<'a> {
             Self::save_ordinate(&mut self.workspace, &mut self.m, self.retained, m)?;
             self.retained += 1;
         }
-        Ok(Coord::new(x, y))
+        Ok(at)
     }
 
     fn save_ordinate(
@@ -1051,6 +1075,14 @@ impl<'a> WktParser<'a> {
         if depth > 8 {
             return Err("geometry collections nested too deep".into());
         }
+        let inherited = self.dim;
+        let kind = self.kind()?;
+        let result = self.geometry_body(kind, depth);
+        self.dim = inherited;
+        result
+    }
+
+    fn kind(&mut self) -> Result<&'a str, WktError> {
         let Some(WktTok::Word(kind)) = self.next() else { return Err("expected a geometry type".into()) };
         let (kind, suffix) = if let Some(base) = kind.strip_suffix(['M', 'm']) {
             match base.strip_suffix(['Z', 'z']) {
@@ -1067,11 +1099,96 @@ impl<'a> WktParser<'a> {
         if tag.is_some() {
             self.advance();
         }
+        self.dim = tag.or(suffix).unwrap_or(self.dim);
+        Ok(kind)
+    }
+
+    /// A named member can override its parent's dimension. Bare lists inherit it.
+    fn member<T>(&mut self, bare: &str, read: impl FnOnce(&mut Self, &str) -> Result<T, WktError>) -> Result<T, WktError> {
         let inherited = self.dim;
-        self.dim = tag.or(suffix).unwrap_or(inherited);
-        let result = self.geometry_body(kind, depth);
+        let kind = if self.lookahead == Some(WktTok::Open) { bare } else { self.kind()? };
+        let value = read(self, kind)?;
         self.dim = inherited;
-        result
+        Ok(value)
+    }
+
+    fn push_vertex(&mut self, line: &mut Vec<Coord>, vertex: Vertex) -> Result<(), WktError> {
+        if !vertex.at.x.is_finite() || !vertex.at.y.is_finite() {
+            return Err("invalid point on a curve".into());
+        }
+        let point = self.count_and_store_vertex(vertex)?;
+        self.workspace.reserve_one(line, 4)?;
+        line.push(point);
+        Ok(())
+    }
+
+    /// Append one line or circular string directly to its compound curve. As in WKB, an
+    /// arc shares its last point with the next, and a join can carry two different heights.
+    fn segment(&mut self, kind: &str, line: &mut Vec<Coord>, last: Option<Vertex>) -> Result<Vertex, WktError> {
+        let circular = kind.eq_ignore_ascii_case("CIRCULARSTRING");
+        if !circular && !kind.eq_ignore_ascii_case("LINESTRING") {
+            return Err("expected a line or circular string".into());
+        }
+        self.expect(WktTok::Open)?;
+        let mut from = self.vertex()?;
+        if from.starts_part(last).ok_or("disconnected compound curve")? {
+            self.push_vertex(line, from)?;
+        }
+        loop {
+            self.expect(WktTok::Comma)?;
+            let next = self.vertex()?;
+            if circular {
+                self.expect(WktTok::Comma)?;
+                let to = self.vertex()?;
+                for part in arc(from, next, to).ok_or("invalid circular arc")? {
+                    self.curved |= part.sweep != 0.0;
+                    for vertex in part.vertices() {
+                        self.push_vertex(line, vertex)?;
+                    }
+                }
+                from = to;
+            } else {
+                self.push_vertex(line, next)?;
+                from = next;
+            }
+            if self.lookahead == Some(WktTok::Close) {
+                self.advance();
+                return Ok(from);
+            }
+        }
+    }
+
+    fn curve(&mut self, kind: &str) -> Result<Vec<Coord>, WktError> {
+        let mut line = Vec::new();
+        if kind.eq_ignore_ascii_case("COMPOUNDCURVE") {
+            self.expect(WktTok::Open)?;
+            let mut last = None;
+            loop {
+                last = Some(self.member("LINESTRING", |p, k| p.segment(k, &mut line, last))?);
+                match self.next() {
+                    Some(WktTok::Close) => break,
+                    Some(WktTok::Comma) => {}
+                    _ => return Err("expected ',' or ')'".into()),
+                }
+            }
+        } else {
+            self.segment(kind, &mut line, None)?;
+        }
+        Ok(line)
+    }
+
+    fn curves(&mut self) -> Result<Vec<Vec<Coord>>, WktError> {
+        self.list(|p| p.member("LINESTRING", Self::curve))
+    }
+
+    fn surface(&mut self, kind: &str) -> Result<Vec<Vec<Coord>>, WktError> {
+        if kind.eq_ignore_ascii_case("CURVEPOLYGON") {
+            self.curves()
+        } else if kind.eq_ignore_ascii_case("POLYGON") {
+            self.rings()
+        } else {
+            Err("expected a polygon or curve polygon".into())
+        }
     }
 
     fn geometry_body(&mut self, kind: &str, depth: usize) -> Result<Option<Geometry>, WktError> {
@@ -1106,6 +1223,21 @@ impl<'a> WktParser<'a> {
                 Geometry::Polygon(self.singleton(rings)?)
             }
             kind if kind.eq_ignore_ascii_case("MULTIPOLYGON") => Geometry::Polygon(self.list(Self::rings)?),
+            // Only tabular imports report the approximation to the reader.
+            kind if self.groups.is_some()
+                && (kind.eq_ignore_ascii_case("CIRCULARSTRING") || kind.eq_ignore_ascii_case("COMPOUNDCURVE")) =>
+            {
+                let line = self.curve(kind)?;
+                Geometry::Line(self.singleton(line)?)
+            }
+            kind if self.groups.is_some() && kind.eq_ignore_ascii_case("MULTICURVE") => Geometry::Line(self.curves()?),
+            kind if self.groups.is_some() && kind.eq_ignore_ascii_case("CURVEPOLYGON") => {
+                let rings = self.curves()?;
+                Geometry::Polygon(self.singleton(rings)?)
+            }
+            kind if self.groups.is_some() && kind.eq_ignore_ascii_case("MULTISURFACE") => {
+                Geometry::Polygon(self.list(|p| p.member("POLYGON", Self::surface))?)
+            }
             kind if kind.eq_ignore_ascii_case("GEOMETRYCOLLECTION") => {
                 self.expect(WktTok::Open)?;
                 let mut first = None;
@@ -1252,7 +1384,7 @@ mod tests {
         };
         let parsed = parse_wkt_checked(&text, check);
         assert!(
-            matches!(parsed, Ok(WktRead { shape: Some(shape), srid: None, losses: WktLosses { ordinates: false, collection_members: 0 }, ordinates_by_kind: [false, false, false], additional })
+            matches!(parsed, Ok(WktRead { shape: Some(shape), srid: None, curved: false, losses: WktLosses { ordinates: false, collection_members: 0 }, ordinates_by_kind: [false, false, false], additional })
             if additional.is_empty() && matches!(shape.geometry(), Geometry::Line(parts)
                 if parts.len() == 1 && parts[0].len() == 128 && parts[0][127] == Coord::new(127.0, 0.0)))
         );
@@ -1301,6 +1433,7 @@ mod tests {
         let Ok(WktRead {
             shape: Some(shape),
             srid: Some(4326),
+            curved: false,
             losses: WktLosses { ordinates: false, collection_members: 0 },
             ordinates_by_kind: [false, false, false],
             additional: others,

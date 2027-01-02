@@ -219,3 +219,80 @@ fn distribute_is_one_undo_step() {
     assert_eq!(*lay(&s), before);
     assert!(s.run("layout.distribute", &json!({"elements": id, "axis": "horizontal", "by": true})).is_err());
 }
+
+#[test]
+fn a_text_whose_ink_the_move_takes_past_the_page_is_said() {
+    let mut s = world();
+    let id = boxes(&mut s, &[(10.0, 10.0, 20.0, 10.0), (50.0, 40.0, 20.0, 10.0)]);
+    let text = |s: &mut Session, text: &str| {
+        let at = json!({"kind": "text", "text": text, "size": 12, "x": 10, "y": 60, "w": 20, "h": 10});
+        s.run("layout.addElement", &at).unwrap()["element"].as_u64().unwrap()
+    };
+    // Its line is far wider than its box, so at the page's right edge the box fits and the ink doesn't.
+    let (long, short) = (text(&mut s, "A line much wider than its box"), text(&mut s, "i"));
+    let told = |s: &Session, mark| s.notices_since(mark).iter().filter(|n| n.text.contains("runs off the page")).count();
+    let mark = s.notice_mark();
+    s.run("layout.align", &json!({"elements": [short], "to": "right", "relativeTo": "page"})).unwrap();
+    assert_eq!(told(&s, mark), 0, "{:?}", s.notices);
+    let mark = s.notice_mark();
+    s.run("layout.align", &json!({"elements": [long], "to": "right", "relativeTo": "page"})).unwrap();
+    assert_eq!(told(&s, mark), 1, "{:?}", s.notices);
+    // One that stays says nothing again, whatever else the call moves.
+    let mark = s.notice_mark();
+    let r = s.run("layout.align", &json!({"elements": [long, id[0]], "to": "right"})).unwrap();
+    assert_eq!((r["moved"].as_array().unwrap().len(), &r["moved"][0]["element"]), (1, &json!(id[0])));
+    assert_eq!(told(&s, mark), 0, "{:?}", s.notices);
+}
+
+#[test]
+fn a_text_anchored_to_a_moved_frame_is_measured_where_it_is_drawn() {
+    let mut s = world();
+    boxes(&mut s, &[]);
+    let frame = s.run("layout.addFrame", &json!({"x": 10, "y": 100, "w": 50, "h": 50})).unwrap()["element"].clone();
+    let words = json!({"kind": "text", "text": "A line much wider than its box, drawn from the frame's middle", "size": 12, "x": 10, "y": 60, "w": 20, "h": 10});
+    let text = s.run("layout.addElement", &words).unwrap()["element"].clone();
+    let centre = match &lay(&s).element(u32::try_from(frame.as_u64().unwrap()).unwrap()).unwrap().kind {
+        rustgis_engine::map::layout::ElementKind::MapFrame { center, .. } => *center,
+        _ => unreachable!(),
+    };
+    s.run("layout.update", &json!({"element": text, "anchor": {"frame": frame, "lon": centre.x, "lat": centre.y}})).unwrap();
+    let mark = s.notice_mark();
+    s.run("layout.align", &json!({"elements": [frame], "to": "right", "relativeTo": "page"})).unwrap();
+    assert!(s.notices_since(mark).iter().any(|n| n.text.contains("runs off the page")), "{:?}", s.notices);
+}
+
+#[test]
+fn a_turned_element_lines_up_by_the_box_its_turn_takes_up() {
+    let mut s = world();
+    let id = boxes(&mut s, &[(50.0, 50.0, 40.0, 10.0), (100.0, 80.0, 10.0, 10.0)]);
+    s.run("layout.update", &json!({"element": id[0], "rotation": 90})).unwrap();
+    s.run("layout.align", &json!({"elements": [id[0]], "to": "left", "relativeTo": "page"})).unwrap();
+    // A quarter turn stands the 40 x 10 box up, 10 wide about the same centre: its own x is 15 mm left of that.
+    assert!((xy(&s, id[0]).0 + 15.0).abs() < 1e-9, "{:?}", xy(&s, id[0]));
+    assert!(lay(&s).element(u32::try_from(id[0]).unwrap()).unwrap().bounds().0.abs() < 1e-9);
+}
+
+#[test]
+fn a_profile_beside_its_frame_goes_with_it_and_is_listed() {
+    use rustgis_engine::map::layout::{ElementKind, Profile, ProfileSide};
+    let mut s = world();
+    let id = boxes(&mut s, &[(100.0, 10.0, 20.0, 10.0)]);
+    let frame = s.run("layout.addFrame", &json!({"x": 20, "y": 40, "w": 60, "h": 40})).unwrap()["element"].as_u64().unwrap();
+    let li = s.active_layout.unwrap();
+    let l = &mut s.project.layouts[li];
+    let p = Profile::new(u32::try_from(frame).unwrap(), "A".into(), "DEM".into(), ProfileSide::Bottom);
+    let profile = u64::from(l.add("Profile", p.rect((20.0, 40.0, 60.0, 40.0)), ElementKind::Profile(p)));
+    let (at, steps) = (xy(&s, profile), s.undo_depth());
+    // On its own it stays where its frame puts it, and doesn't mark the edge.
+    let mark = s.notice_mark();
+    let r = s.run("layout.align", &json!({"elements": [profile, id[0]], "to": "left"})).unwrap();
+    assert!(r["moved"].as_array().unwrap().is_empty() && s.undo_depth() == steps, "{r}");
+    assert!(s.notices_since(mark).iter().any(|n| n.text.contains("placed by its frame")));
+    // Its frame moved takes it along, and the answer lists both.
+    let r = s.run("layout.align", &json!({"elements": [frame], "to": "left", "relativeTo": "page"})).unwrap();
+    let moved: Vec<u64> = r["moved"].as_array().unwrap().iter().map(|m| m["element"].as_u64().unwrap()).collect();
+    assert_eq!(moved, [frame, profile]);
+    assert_eq!(xy(&s, profile), (at.0 - 20.0, at.1));
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert_eq!(xy(&s, profile), at, "one step takes both back");
+}

@@ -1661,6 +1661,27 @@ pub fn tables(conn: &Conn) -> Result<Vec<Table>> {
     Ok(out)
 }
 
+/// How many tables and views [`tables`] has nothing of, as they have no geometry or geography
+/// column: those the user may read, without the system's, an extension's (as `spatial_ref_sys`) and
+/// the partitions of a table the user may read, which is counted itself. `None` when the catalog takes too long to say.
+pub fn non_spatial(conn: &Conn) -> Result<Option<usize>> {
+    let sql = "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+               WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') \
+               AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' \
+               AND has_schema_privilege(n.oid, 'USAGE') AND has_table_privilege(c.oid, 'SELECT') \
+               AND NOT (c.relispartition AND EXISTS (SELECT 1 FROM pg_inherits i JOIN pg_class p ON p.oid = i.inhparent \
+               WHERE i.inhrelid = c.oid AND has_schema_privilege(p.relnamespace, 'USAGE') AND has_table_privilege(p.oid, 'SELECT'))) \
+               AND NOT EXISTS (SELECT 1 FROM pg_depend d \
+               WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e') \
+               AND NOT EXISTS (SELECT 1 FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid \
+               WHERE a.attrelid = c.oid AND NOT a.attisdropped AND t.typname IN ('geometry', 'geography'))";
+    let count: Option<i64> = conn.snapshot(Some(PROBE_TIMEOUT), |c| match c.query_typed_one(sql, &[]) {
+        Err(e) if e.code() == Some(&postgres::error::SqlState::QUERY_CANCELED) => Ok(None),
+        r => r?.try_get(0).map(Some),
+    })?;
+    Ok(count.and_then(|n| usize::try_from(n).ok()))
+}
+
 /// The table named `name` (`table`, `schema.table`, `…:column`).
 pub fn find_table(conn: &Conn, name: &str) -> Result<Table> {
     let all = tables(conn)?;

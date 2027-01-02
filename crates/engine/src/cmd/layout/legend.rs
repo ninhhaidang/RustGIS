@@ -1,7 +1,9 @@
 //! Legends and colorbars.
 
 use super::*;
+use crate::notice_text::NoticeText;
 use rustgis_map::layout::LEGEND_LEVEL_SIZE;
+use std::collections::HashSet;
 
 pub(in crate::cmd::layout) const ONLY_LEGEND_COLUMNS: &str = "only legends have columns";
 /// A legend's layer names given to another element.
@@ -1040,6 +1042,78 @@ pub(in crate::cmd::layout) fn legend_map<'m>(input: &'m impl crate::cmd::InputSo
     s.project.maps.iter().find(|m| m.is_called(map_name)).ok_or_else(|| format!("no map '{map_name}'"))
 }
 
+/// Says how many layouts' legends keep settings for the classes or patches of a layer now drawn as
+/// a heat map or bins, which its colour bar has no place for (#6580). They stay in the project and apply
+/// again once the points are drawn. Called as `layer.aggregation` or `style.importQgis` stops drawing the
+/// points: `layout.update` refuses these settings for a layer listed by a bar. A layer added with a QGIS
+/// style beside its file has none yet: legends forget a layer's settings as it is removed.
+pub(in crate::cmd) fn bar_settings_notice(s: &mut Session, id: u32) {
+    let text = s.map().layer(id).filter(|l| l.bins_points()).and_then(|l| {
+        let keeps = |layout: &Layout, kind: &ElementKind| {
+            let ElementKind::Legend { frame, hide_other, show_no_data, .. } = kind else { return false };
+            let frames = matches!(layout.element(*frame).map(|e| &e.kind), Some(ElementKind::MapFrame { map: of, .. }) if s.map().is_called(of));
+            // Most legends keep nothing for the layer, whatever its classes.
+            if !frames || !keeps_class_settings(kind, &l.name, &|_| true, true) {
+                return false;
+            }
+            // A theme the frame follows may hide the layer, or one of its name.
+            let Some(map) = layout.frame_shows(&s.project.maps, *frame) else { return false };
+            let Some(l) = map.layer(id).filter(|l| map.shows(l) && l.bins_points()) else { return false };
+            let labels = |l: &rustgis_map::Layer| crate::render::layout::class_row_labels_of_points(l, *hide_other, *show_no_data);
+            let mut classes: HashSet<String> = labels(l).into_iter().collect();
+            // A setting another layer of the name takes still shows there.
+            let mut alone = true;
+            for other in map.layers.iter().filter(|o| {
+                o.id != id && o.name.eq_ignore_ascii_case(&l.name) && map.shows(o) && !o.bins_points() && crate::render::layout::legend_lists(o)
+            }) {
+                alone = false;
+                for class in labels(other) {
+                    classes.remove(&class);
+                }
+            }
+            keeps_class_settings(kind, &l.name, &|class| classes.contains(class), alone)
+        };
+        let legends = s.project.layouts.iter().flat_map(|layout| layout.elements.iter().filter(|e| keeps(layout, &e.kind))).count();
+        let text = match legends {
+            0 => return None,
+            1 => {
+                "Layer '{layer}': a layout legend keeps settings for its classes or patches, which don't show while its points are {drawn}; they apply again once the points are drawn"
+            }
+            _ => {
+                "Layer '{layer}': {count} layout legends keep settings for its classes or patches, which don't show while its points are {drawn}; they apply again once the points are drawn"
+            }
+        };
+        Some(NoticeText::format(
+            text,
+            [
+                ("layer", crate::project::short_name(&l.name).to_string().into()),
+                ("count", legends.to_string().into()),
+                ("drawn", NoticeText::term(crate::cmd::diagram::aggregated_as(l))),
+            ],
+        ))
+    });
+    if let Some(text) = text {
+        s.notify_text(text, false);
+    }
+}
+
+/// Whether a legend that lists the layer named `name` has a setting that changes one of its class
+/// rows, those `lists` says it has, or with `patch` its own patch. A setting for a class the layer
+/// doesn't list changes none.
+fn keeps_class_settings(kind: &ElementKind, name: &str, lists: &dyn Fn(&str) -> bool, patch: bool) -> bool {
+    let ElementKind::Legend { exclude, class_labels, hidden_classes, headings, class_details, patches, .. } = kind else { return false };
+    let named = |n: &String| n.eq_ignore_ascii_case(name);
+    !exclude.iter().any(named)
+        && (class_labels.of(name).is_some_and(|c| c.iter().any(|(class, text)| lists(class) && !text.trim().is_empty()))
+            || hidden_classes.of(name).is_some_and(|c| c.iter().any(|class| lists(class)))
+            || headings.list.iter().any(|h| h.classes.iter().any(|(n, c)| named(n) && c.iter().any(|class| lists(class))))
+            || class_details.of(name).is_some_and(|c| c.iter().any(|(class, d)| lists(class) && !d.is_blank()))
+            || patches.of(name).is_some_and(|p| match p {
+                LayerPatches::Layer(p) => patch && !p.is_empty(),
+                LayerPatches::Classes(c) => c.iter().any(|(class, p)| lists(class) && !p.is_empty()),
+            }))
+}
+
 /// The name of the layer `n` (any case) of a legend's `map`, as the map spells it: one of its
 /// layers, or a WMS or WMTS layer's (whose legend is its service's picture). `n` is looked up as
 /// given first, as a layer's name may begin or end with a space, then with its ends trimmed. One
@@ -1122,7 +1196,7 @@ pub(in crate::cmd::layout) const CLASS_LABELS_SHAPE: &str =
     r#"classLabels is an object of layer names and their classes' labels: {"<layer>": {"<class label>": "<text>" | null} | null}"#;
 
 /// The most class names a refusal lists.
-const CLASSES_SAID: usize = 10;
+pub(in crate::cmd::layout) const CLASSES_SAID: usize = 10;
 
 /// What a legend is given for its layers' classes: each layer, as the map spells it, with each class
 /// and what it gets (`None`: what the legend holds for it goes), or `None` for all of the layer's.
@@ -1147,9 +1221,9 @@ pub(in crate::cmd::layout) struct GivenDetail {
 }
 
 /// How a key that gives something to a legend's classes by name is refused.
-struct ByClass {
+pub(in crate::cmd::layout) struct ByClass {
     key: &'static str,
-    shape: &'static str,
+    pub(in crate::cmd::layout) shape: &'static str,
     /// Of more classes than a legend holds.
     too_many: &'static str,
     /// Of a layer without classes, after its name.
@@ -1163,9 +1237,9 @@ const CLASS_LABELS: ByClass = ByClass {
     no_classes: "has no classes to rename; give its name in labels",
 };
 
-const CLASS_DETAILS: ByClass = ByClass {
+pub(in crate::cmd::layout) const CLASS_DETAILS: ByClass = ByClass {
     key: "classDetails",
-    shape: r#"classDetails is an object of layer names and their classes' details: {"<layer>": {"<class label>": {"code"?: "<text>", "title"?: "<text>", "text"?: "<text>"} | null} | null}"#,
+    shape: r#"classDetails is an object of layer names and their classes' details: {"<layer>": {"<class label>": {"code"?: "<text>", "title"?: "<text>", "text"?: "<text>"} | null} | null}, or of the fields to read them from: {"<layer>": {"code"?: "<field>", "title"?: "<field>", "text"?: "<field>"}}"#,
     too_many: "a legend can give details to at most",
     no_classes: "has no classes to give details",
 };
@@ -1197,7 +1271,8 @@ pub(in crate::cmd::layout) fn legend_class_labels(
 
 /// A legend's `classDetails` from `p` (#5196), as [`given_by_class`] reads them: a class's code,
 /// title and text, each within its limit; a blank or `null` one clears that one alone, while `{}` or
-/// `null` takes off all the class holds; another key is an error.
+/// `null` takes off all the class holds; another key is an error. Those a command reads from fields
+/// are put in `p` first ([`read_class_details`]).
 pub(in crate::cmd::layout) fn legend_class_details(
     input: &impl crate::cmd::InputSource,
     (l, frame): (&Layout, u32),
@@ -1297,7 +1372,7 @@ fn given_by_class<T>(
 }
 
 /// The labels of the class rows the layers named `name` (any case) give a legend.
-fn class_rows(map: &Map, name: &str) -> Vec<String> {
+pub(in crate::cmd::layout) fn class_rows(map: &Map, name: &str) -> Vec<String> {
     map.layers.iter().filter(|l| l.name.eq_ignore_ascii_case(name)).flat_map(crate::render::layout::class_row_labels).collect()
 }
 

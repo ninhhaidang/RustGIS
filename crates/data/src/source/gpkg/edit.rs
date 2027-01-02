@@ -2603,6 +2603,66 @@ mod tests {
         }
     }
 
+    /// Cancel stops the browser's scan for an extent at the row it comes at, whatever rows follow.
+    #[test]
+    fn cancel_ends_the_scan_for_an_extent() {
+        use crate::progress::{install, tests::Counted};
+        let (_dir, path) = fixture();
+        let conn = Connection::open(&path).unwrap();
+        let blob = [&b"GP\0\x01"[..], &4326i32.to_le_bytes(), &circles(0.0, 3_000)[40..]].concat();
+        for _ in 0..20 {
+            conn.execute("INSERT INTO roads (geom) VALUES (?1)", [&blob]).unwrap();
+        }
+        conn.execute("UPDATE gpkg_contents SET min_x = NULL", []).unwrap();
+        let bytes = Arc::new(std::fs::read(&path).unwrap());
+        // How often an opening looks at Cancel, which comes at its look `stop`.
+        let open = |stop| {
+            let probe = Arc::new(Counted { after_checks: stop, ..Default::default() });
+            let run = install(Some(probe.clone()));
+            let opened = crate::source::gpkg_mem::GpkgMemSource::open_shared(crate::source::Shared(bytes.clone()), None).map(|_| ());
+            drop(run);
+            (opened, probe.checks.load(Ordering::Relaxed))
+        };
+        let (opened, whole) = open(None);
+        opened.unwrap();
+        // Each of the 20 curves, and each of the 21 rows.
+        assert!(whole >= 41, "{whole}");
+        for stop in 0..whole {
+            let (opened, looks) = open(Some(stop));
+            assert!(matches!(opened, Err(DataError::Cancelled)), "look {stop}");
+            // Within a curve it is seen once more, at the next row.
+            assert!(looks <= stop + 2, "look {stop}: {looks}");
+        }
+    }
+
+    /// An opening that Cancel reaches while it looks for the type of a table declared as plain `GEOMETRY`
+    /// says so, rather than giving a source without one.
+    #[test]
+    fn cancel_ends_an_opening_that_looks_for_the_type() {
+        use crate::progress::{install, tests::Counted};
+        use crate::source::{FeatureSource, Shared, gpkg::GpkgSource, gpkg_mem::GpkgMemSource};
+        let (_dir, path) = fixture();
+        let conn = Connection::open(&path).unwrap();
+        conn.execute("UPDATE gpkg_geometry_columns SET geometry_type_name = 'GEOMETRY'", []).unwrap();
+        conn.execute("UPDATE roads SET geom = ?1", [circles(0.0, 3_000)]).unwrap();
+        let bytes = Arc::new(std::fs::read(&path).unwrap());
+        let desktop = || GpkgSource::open(&path, None).map(|s| s.info().geometry_type);
+        let browser = || GpkgMemSource::open_shared(Shared(bytes.clone()), None).map(|s| s.info().geometry_type);
+        for (reader, open) in [("desktop", &desktop as &dyn Fn() -> Result<crate::GeometryType>), ("browser", &browser)] {
+            let mut stop = 0;
+            let kind = loop {
+                let _run = install(Some(Arc::new(Counted { after_checks: Some(stop), ..Default::default() })));
+                match open() {
+                    Ok(kind) => break kind,
+                    Err(e) => assert!(matches!(e, DataError::Cancelled), "{reader}, look {stop}: {e}"),
+                }
+                stop += 1;
+            };
+            assert_eq!(kind, crate::GeometryType::Polyline, "{reader}, look {stop}");
+            assert!(stop >= 2, "{reader}: {stop}");
+        }
+    }
+
     /// The bounds the file gives the table.
     fn contents_bounds(conn: &Connection) -> Extent {
         conn.query_row("SELECT min_x, min_y, max_x, max_y FROM gpkg_contents", [], |r| {

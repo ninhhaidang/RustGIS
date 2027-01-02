@@ -72,3 +72,32 @@ pub fn grib1_message(a: u16, b: u16) -> Vec<u8> {
     m.extend(b"7777");
     m
 }
+
+/// A three-band raster: water-like pixels on the left half, field-like on the right.
+pub fn two_class_b64() -> String {
+    use base64::Engine;
+    use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster, geotiff};
+    let gt = GeoTransform { origin_x: 10.0, origin_y: 45.04, pixel_width: 0.001, pixel_height: -0.001 };
+    let band = |water: f32, field: f32| -> Vec<f32> {
+        (0..1600).map(|i| if i % 40 < 20 { water + (i % 7) as f32 } else { field + (i % 5) as f32 }).collect()
+    };
+    let r = Raster::new(
+        "scene",
+        40,
+        40,
+        vec![band(20.0, 120.0), band(80.0, 30.0), band(140.0, 60.0)],
+        gt,
+        Crs::LonLat,
+        None,
+        ColorHint::Rgb { alpha: false },
+        "UInt8",
+    )
+    .unwrap();
+    base64::engine::general_purpose::STANDARD.encode(geotiff::write(&r, 0).unwrap())
+}
+
+/// Returns the raster reported by a command run in an already-isolated session.
+pub fn out_raster(s: &super::Session, v: &serde_json::Value) -> std::sync::Arc<rustgis_data::raster::Raster> {
+    let id = v["layer"].as_u64().unwrap() as u32;
+    s.map().layer(id).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap()
+}

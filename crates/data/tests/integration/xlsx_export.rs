@@ -2,7 +2,7 @@
 //! stays text, what a sheet can't hold is said, and a sheet past Excel's limits is refused (#6396).
 
 use rustgis_data::capped::Limit;
-use rustgis_data::io::{export_losses_notes, write_bytes, write_bytes_noted_within, write_path};
+use rustgis_data::io::{PlacedSheet, export_losses_notes, write_bytes, write_bytes_noted_within, write_path};
 use rustgis_data::loss::LossCode;
 use rustgis_data::raster::Crs;
 use rustgis_data::{Coord, Dataset, Date, DateTime, Field, FieldType, Geometry, GeometryType, Value, sheets, zip};
@@ -160,4 +160,108 @@ fn xlsx_export_words_its_counts_by_number() {
         points.push_next(Some(Geometry::Point(Coord::new(x, 0.0))), vec![Value::Text("a".into())]);
     }
     assert_eq!(texts(&points), ["out.xlsx: the geometry of 2 features isn't written to an Excel file, only their attributes"]);
+}
+
+/// The sheet of `ds` with its places, read back, and what its export says.
+fn placed(ds: &Dataset) -> (Dataset, Vec<(Option<LossCode>, String)>) {
+    let sheet = PlacedSheet::of(ds).unwrap();
+    let back = sheets::read(&sheet.bytes(&Limit::none()).unwrap(), "out", None, &Default::default()).unwrap().0;
+    let notes = sheet.notes("out.xlsx").unwrap().0;
+    (back, notes.into_iter().map(|n| (n.loss, n.text)).collect())
+}
+
+/// Row `row`'s numbers in the first two columns; `None` for an empty cell.
+fn place(back: &Dataset, row: usize) -> [Option<f64>; 2] {
+    [0, 1].map(|c| match back.value(row, c).to_value() {
+        Value::Float(v) => Some(v),
+        Value::Int(v) => Some(v as f64),
+        Value::Null => None,
+        other => panic!("{other:?}"),
+    })
+}
+
+/// Each point's longitude and latitude in two columns before the attributes, whatever system the
+/// layer is in, and what two columns can't hold said.
+#[test]
+fn xlsx_places_are_longitude_and_latitude() {
+    let mut ds = Dataset::new("wells", GeometryType::Point, vec![Field::new("code", FieldType::Text)]);
+    ds.crs = Crs::from_epsg(32632);
+    ds.held_in = Crs::from_epsg(32632).unwrap();
+    let at = |x: f64, y: f64| Coord::new(x, y);
+    // The central meridian of UTM 32 N is 9° E, and its northing 0 the equator.
+    for (shape, code) in [
+        (Some(Geometry::Point(at(500_000.0, 0.0))), "0123"),
+        (Some(Geometry::MultiPoint(vec![at(500_000.0, 0.0), at(600_000.0, 0.0)])), "two"),
+        (Some(Geometry::MultiPoint(vec![at(500_000.0, 0.0)])), "one"),
+        (Some(Geometry::MultiPoint(Vec::new())), "empty"),
+        // Both said: the point that can't be written, and the one that isn't.
+        (Some(Geometry::MultiPoint(vec![at(f64::NAN, 0.0), at(600_000.0, 0.0)])), "first missing"),
+        (None, "none"),
+    ] {
+        ds.push_next(shape, vec![Value::Text(code.into())]);
+    }
+    let (back, said) = placed(&ds);
+    assert_eq!(back.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["longitude", "latitude", "code"]);
+    for (row, written) in [true, true, true, false, false, false].into_iter().enumerate() {
+        match place(&back, row) {
+            [Some(x), Some(y)] if written => assert!((x - 9.0).abs() < 1e-9 && y.abs() < 1e-9, "row {row}: {x}, {y}"),
+            got => assert!(!written && got == [None, None], "row {row}: {got:?}"),
+        }
+    }
+    assert_eq!(back.value(0, 2).to_value(), Value::Text("0123".into()));
+    let lost = |text: &str| (Some(LossCode::DroppedGeometry), format!("out.xlsx: {text}"));
+    assert_eq!(
+        said,
+        [
+            lost("2 features have more than one point: a row holds one, so the others aren't written"),
+            lost("2 features have a geometry with no point to write, so the longitude and latitude are empty"),
+        ]
+    );
+    // The box is of the places written.
+    let extent = PlacedSheet::of(&ds).unwrap().notes("out.xlsx").unwrap().1;
+    assert!((extent.min_x - 9.0).abs() < 1e-9 && (extent.max_x - 9.0).abs() < 1e-9, "{extent:?}");
+}
+
+#[test]
+fn xlsx_places_leave_a_field_of_their_name_alone() {
+    let mut ds = Dataset::new("wells", GeometryType::Point, vec![Field::new("Longitude", FieldType::Text)]);
+    ds.push_next(Some(Geometry::Point(Coord::new(1.5, 2.5))), vec![Value::Text("east".into())]);
+    // A record with a place and no value isn't an empty row.
+    ds.push_next(Some(Geometry::Point(Coord::new(3.5, 4.5))), vec![Value::Null]);
+    let (back, said) = placed(&ds);
+    assert_eq!(back.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["lon", "latitude", "Longitude"]);
+    assert_eq!([place(&back, 0), place(&back, 1)], [[Some(1.5), Some(2.5)], [Some(3.5), Some(4.5)]]);
+    assert_eq!(back.value(0, 2).to_value(), Value::Text("east".into()));
+    assert!(said.len() == 1 && said[0].1.contains("'lon' and 'latitude'"), "{said:?}");
+    let lines = Dataset::new("roads", GeometryType::Polyline, Vec::new());
+    assert!(PlacedSheet::of(&lines).err().unwrap().to_string().contains("point layer"));
+}
+
+/// A place nearer to 0° than Excel can tell is written as 0, and said; one farther isn't.
+#[test]
+fn xlsx_places_too_small_for_excel_are_said() {
+    let said_of = |places: &[(f64, f64)]| {
+        let mut ds = Dataset::new("wells", GeometryType::Point, vec![Field::new("code", FieldType::Integer)]);
+        for (x, y) in places {
+            ds.push_next(Some(Geometry::Point(Coord::new(*x, *y))), vec![Value::Int(1)]);
+        }
+        placed(&ds)
+    };
+    let (back, said) = said_of(&[(1e-310, 0.0)]);
+    assert_eq!(place(&back, 0), [Some(0.0), Some(0.0)]);
+    let text = |what: &str| (Some(LossCode::ChangedRounded), format!("out.xlsx: {what} written as 0, as Excel would read it"));
+    assert_eq!(said, [text("1 coordinate too small for Excel was")]);
+    assert_eq!(said_of(&[(1e-310, -1e-310), (1.0, 2.0)]).1, [text("2 coordinates too small for Excel were")]);
+    assert_eq!(said_of(&[(1e-300, 0.0)]).1, []);
+}
+
+/// A download's limit holds the sheet with its places too.
+#[test]
+fn xlsx_places_keep_to_a_limit() {
+    let mut ds = Dataset::new("wells", GeometryType::Point, Vec::new());
+    for x in 0..1_000 {
+        ds.push_next(Some(Geometry::Point(Coord::new(f64::from(x) / 10.0, 1.0))), Vec::new());
+    }
+    let limit = Limit::new(20_000);
+    assert!(PlacedSheet::of(&ds).unwrap().bytes(&limit).is_err() && limit.passed());
 }

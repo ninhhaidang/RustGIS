@@ -122,7 +122,7 @@ pub fn commands() -> Vec<C> {
         C::new("raster.mosaic", "Mosaic Rasters", "Analyze › Raster", raster_mosaic).inputs(mosaic_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).stays_in_project(mosaic_stays_in_project)
             .raster("Mosaic Rasters", mosaic_rasters_work)
             .params(
-            r#"{"inputs": [raster layer or file path, …] (two or more, in one coordinate system and cell size), "operator"?: "first"|"last"|"mean"|"min"|"max" (where they overlap, what a cell takes of the inputs with data there, band by band: the first input's value, the default, the last one's, or their mean (refused for a colour table or class names), least or greatest; with alpha, a see-through cell counts as data only with first; an operator but first takes inputs of one pixel type, and rounds to whole numbers in an integer one, saying how many), "name"?: output, "path"?: GeoTIFF to write the mosaic to, "ran"?: (internal: a raster the app has worked out)}"#,
+            r#"{"inputs": [raster layer or file path, …] (two or more, in one coordinate system and cell size), "operator"?: "first"|"last"|"mean"|"min"|"max" (where they overlap, what a cell takes of the inputs with data there, band by band: the first input's value, the default, the last one's, or their mean (refused for a colour table or class names), least or greatest; with alpha, a see-through cell counts as no data, and a three-band colour input beside ones with alpha is opaque; an operator but first takes inputs of one pixel type, and rounds to whole numbers in an integer one, saying how many), "name"?: output, "path"?: GeoTIFF to write the mosaic to, "ran"?: (internal: a raster the app has worked out)}"#,
         ),
         C::new("raster.editPixels", "Pixel Editor", "Imagery › Imagery Tools", edit_pixels).inputs(raster_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
             .params(r#"{"layer": raster name|id, "polygon": [[lon, lat], …], "value"?: number (no-data when omitted), "band"?: 1-based (all when omitted)}"#),
@@ -1215,6 +1215,7 @@ fn warp_plan(
     // What the session reads is never what is written: the layer's own file (the warp reads it, and a fit made again would read
     // the warp), another layer's or table's source, the open project. Said before anything is warped, ahead and here alike.
     super::exports::not_own_source(s, path.as_deref())?;
+    super::exports::no_old_sidecar(path.as_deref())?;
     Ok((plan, path, new_layer, notes))
 }
 
@@ -1309,20 +1310,8 @@ pub(crate) fn georeference_ahead(s: &mut Session, p: &Value) -> Result<Option<su
                 warped.crs_used = rustgis_data::raster::crs::take_used();
                 warped.crs_converted = rustgis_data::raster::crs::take_approximated();
                 if let (Some(path), WarpOut::Raster(out)) = (&path, &warped.out) {
-                    let mut all_band_type = None;
-                    let written = if cog {
-                        super::raster::write_cog_staged(out, 0, path, super::raster::RESULT_BAND)
-                    } else {
-                        super::raster::plain_bytes(out, path, super::raster::plain_room()).and_then(|(bytes, kind)| {
-                            all_band_type = kind;
-                            super::raster::write_plain_staged(out, 0, kind.is_some(), path, super::raster::RESULT_BAND, Some(&bytes))
-                        })
-                    };
-                    match written {
-                        Ok((wrote, file)) => {
-                            let cog = wrote.answer.get("cog").cloned().unwrap_or(Value::Null);
-                            warped.written = Some(Staged { file, notes: wrote.notes, cog, all_band_type });
-                        }
+                    match stage_warp(out, path, cog) {
+                        Ok(file) => warped.written = Some(file),
                         Err(e) => done = Err(e),
                     }
                 }
@@ -1371,6 +1360,21 @@ fn refuse_fitted(s: &Session, p: &Value, layer: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Writes a warp's file beside its place, on the thread it was made on: [`warp_to_fit`] puts it there.
+fn stage_warp(out: &Raster, path: &str, cog: bool) -> Result<Staged, String> {
+    use super::raster::{RESULT_BAND, plain_bytes, plain_room, write_cog_staged, write_plain_staged};
+    let mut all_band_type = None;
+    let (wrote, file) = if cog {
+        write_cog_staged(out, 0, path, RESULT_BAND)?
+    } else {
+        let (bytes, kind) = plain_bytes(out, path, plain_room())?;
+        all_band_type = kind;
+        write_plain_staged(out, 0, kind.is_some(), path, RESULT_BAND, Some(&bytes))?
+    };
+    let cog = wrote.answer.get("cog").cloned().unwrap_or(Value::Null);
+    Ok(Staged { file, notes: wrote.notes, cog, all_band_type })
 }
 
 /// `raster.georeference` with a transform: fits the control points and warps the raster onto a
@@ -1431,22 +1435,21 @@ fn warp_to_fit(s: &mut Session, p: &Value, layer: &str, r: &Arc<Raster>) -> CmdR
         // The plan makes no layer for a kept scan.
         (WarpOut::Layer(_), None) if keep => return Err("the warp was made for a layer; ask again".into()),
         (WarpOut::Raster(out), Some(path)) => {
-            let (details, all_band_type) = match written {
-                // A warp made ahead wrote its file beside its place: put there now, the source being the one it was made from.
-                // As the inline write does: the file renamed into place, with what its writer said joined to a failure.
-                Some(Staged { file, notes, cog, all_band_type }) => {
-                    let said: Vec<String> = notes.texts().map(str::to_string).collect();
-                    file.commit().map_err(|e| {
-                        let error = super::exports::io_error(&e, path);
-                        if said.is_empty() { error } else { format!("{error} ({})", said.join("; ")) }
-                    })?;
-                    for note in notes {
-                        s.say_written(note);
-                    }
-                    (cog, all_band_type)
-                }
-                None => super::raster::write_and_report(s, &out, path, cog)?,
+            // A warp made ahead wrote its file beside its place, the source being the one it was made from; one made here
+            // writes it now. Either is put in place the same way, with what its writer said joined to a failure.
+            let Staged { file, notes, cog: details, all_band_type } = match written {
+                Some(staged) => staged,
+                None => stage_warp(&out, path, cog)?,
             };
+            let said: Vec<String> = notes.texts().map(str::to_string).collect();
+            let with_said = |error: String| if said.is_empty() { error } else { format!("{error} ({})", said.join("; ")) };
+            // Again now that it is written: a sidecar can appear while the warp runs.
+            #[cfg(not(target_arch = "wasm32"))]
+            super::exports::refuse_sidecar(file.destination(), true).map_err(with_said)?;
+            file.commit().map_err(|e| with_said(super::exports::io_error(&e, path)))?;
+            for note in notes {
+                s.say_written(note);
+            }
             info["cog"] = details;
             if all_band_type == Some(raster::PixelType::Float32) && out.data_type != "Float32" {
                 report_float_warp(s, path, &out);
@@ -1501,6 +1504,7 @@ pub(crate) fn project_work(s: &Session, p: &Value) -> Result<super::workflows::W
     // Before the grid, which has notices to give.
     let path = tif_path(p)?;
     super::exports::not_own_source(s, path.as_deref())?;
+    super::exports::no_old_sidecar(path.as_deref())?;
     let out_name = name(p, format!("{} projected", r.name))?;
     let (spec, notes) = grid_spec(s, p, r.crs)?;
     #[cfg(not(target_arch = "wasm32"))]
@@ -1707,6 +1711,7 @@ pub(crate) fn rasterize_work(s: &Session, p: &Value) -> Result<super::workflows:
     };
     let path = tif_path(p)?;
     super::exports::not_own_source(s, path.as_deref())?;
+    super::exports::no_old_sidecar(path.as_deref())?;
     let out_name = name(p, format!("{ln} raster"))?;
     let selection = l.selection.clone();
     let query = l.definition_query.clone();
@@ -3469,10 +3474,40 @@ fn process(s: &mut Session, p: &Value) -> CmdResult {
     super::workflows::made_or_ran(s, p, "raster.process")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "clip_blocks.rs"]
+mod clip_blocks;
+
+/// Whether an extent clip may need a results file. Planning uses the displayed grid alone
+/// and pads the window before scaling it to the full grid. Execution checks the admitted
+/// effect before writing, in case the exact window or available memory differs.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn clip_may_write(reading: &super::in_blocks::Reading, p: &Value) -> bool {
+    if clip_polygon(p).is_some() {
+        return true;
+    }
+    let Some(extent) = p.get("extent").and_then(Value::as_array) else { return true };
+    let bounds: Vec<_> = extent.iter().filter_map(Value::as_f64).collect();
+    let [x0, y0, x1, y1] = bounds.as_slice() else { return true };
+    let r = reading.held();
+    let Ok((cols, rows)) = extent_window(r, &Extent::new(*x0, *y0, *x1, *y1)) else { return true };
+    let (w, h) = reading.full();
+    let scale = |size: usize, held: u32, full: u32| {
+        (size as u64 + 2).saturating_mul(u64::from(full)).div_ceil(u64::from(held.max(1))).min(u64::from(full))
+    };
+    let samples = scale(cols.len(), r.width, w).saturating_mul(scale(rows.len(), r.height, h)).saturating_mul(r.band_count() as u64);
+    let limit = rustgis_data::raster::max_samples();
+    #[cfg(test)]
+    let limit = super::gp::PART_SAMPLES.with(std::cell::Cell::get).unwrap_or(limit);
+    samples.saturating_mul(2) > limit as u64 || !super::in_blocks::affordable(samples.saturating_mul(12))
+}
+
 /// What a clip or resample reads of the session (the raster, and the polygons or extent it is
 /// clipped to), and the work that makes it.
 pub(crate) fn process_work(s: &Session, p: &Value) -> Result<super::workflows::Work, String> {
     let r = input(s, p)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let tiled_clip = (ps(p, "operation") == Some("clip")).then(|| clip_blocks::Clip::plan(s, &r)).flatten();
     match ps(p, "operation").ok_or("operation is required")? {
         "clip" if p.get("polygon").is_some_and(|v| !v.is_null()) => {
             // Before the mask, which places the polygons on the raster's coordinates.
@@ -3556,6 +3591,23 @@ pub(crate) fn process_work(s: &Session, p: &Value) -> Result<super::workflows::W
                     log::warn!("{pl}: {} feature(s) failed polygon validation during clipping", failed_features.len());
                 }
                 let skipped = failed_features.len();
+                #[cfg(not(target_arch = "wasm32"))]
+                let (r, source) = clip_source(r, tiled_clip)?;
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(source) = source {
+                    let mut failed = Vec::new();
+                    let placed = source.polygon(held, &polygons, &mut failed).map_err(|e| format!("{pl}: {e}"))?;
+                    let Some(placed) = placed else {
+                        return Err(no_clip_cells(r.held(), &pl, failed.len()));
+                    };
+                    source.check_scan(placed.window())?;
+                    let window = placed.covered_window()?.ok_or_else(|| no_clip_cells(r.held(), &pl, failed.len()))?;
+                    let (extra, then) = clip_notes(&pl, skipped, failed.len(), query_notice);
+                    return match source.read_clip(&r, &window, Some(&placed), &out)? {
+                        Some(clipped) => super::workflows::made_then(clipped, extra, then),
+                        None => source.write(out, window, Some(&placed), extra, then),
+                    };
+                }
                 // Only the part of a file read in place under the polygons is read (#2865).
                 let mut input = match polygon_part(&r, held, &polygons).map_err(|e| format!("{pl}: {e}"))? {
                     Some((part, share)) => r.read_part(part, share)?,
@@ -3571,11 +3623,7 @@ pub(crate) fn process_work(s: &Session, p: &Value) -> Result<super::workflows::W
                     found = polygon_window(&input, held, &polygons, &mut failed_parts).map_err(|e| format!("{pl}: {e}"))?;
                 }
                 let Some((Some((cols, rows, corner)), mask)) = found else {
-                    return Err(format!(
-                        "no cell of {} falls inside {pl} ({} polygon part(s) failed raster projection)",
-                        input.name,
-                        failed_parts.len()
-                    ));
+                    return Err(no_clip_cells(&input, &pl, failed_parts.len()));
                 };
                 input.used();
                 let clipped = clip_window(&input, cols, rows, Some(&mask), corner, out)?;
@@ -3583,35 +3631,7 @@ pub(crate) fn process_work(s: &Session, p: &Value) -> Result<super::workflows::W
                 drop(input);
                 // Each a loss with its code: said as a notice once the clip is added, and kept in the
                 // answer's `messages` for a script.
-                let mut notes = Vec::new();
-                if skipped > 0 {
-                    notes.push(rustgis_data::loss::Note::loss(
-                        rustgis_data::loss::LossCode::DroppedFeature,
-                        format!("{pl}: skipped {skipped} feature(s) with invalid polygon geometry"),
-                    ));
-                }
-                if !failed_parts.is_empty() {
-                    notes.push(rustgis_data::loss::Note::loss(
-                        rustgis_data::loss::LossCode::DroppedGeometry,
-                        format!(
-                            "{pl}: skipped {} polygon part(s) that could not be projected onto the raster grid; valid parts were retained",
-                            failed_parts.len()
-                        ),
-                    ));
-                }
-                let messages: Vec<String> =
-                    query_notice.iter().map(crate::notice_text::NoticeText::english).chain(notes.iter().map(|n| n.text.clone())).collect();
-                let extra = (!messages.is_empty()).then(|| json!({"messages": messages}));
-                let then: Option<super::workflows::Then> = extra.is_some().then(|| {
-                    Box::new(move |s: &mut Session, _: &mut Value| {
-                        if let Some(notice) = query_notice {
-                            s.notify_loss(rustgis_data::loss::LossCode::AssumedNoQuery, notice);
-                        }
-                        for note in notes {
-                            s.say(note);
-                        }
-                    }) as super::workflows::Then
-                });
+                let (extra, then) = clip_notes(&pl, skipped, failed_parts.len(), query_notice);
                 super::workflows::made_then(clipped, extra, then)
             }))
         }
@@ -3643,6 +3663,16 @@ pub(crate) fn process_work(s: &Session, p: &Value) -> Result<super::workflows::W
             let part = extent_part(r.held(), &e);
             let out = name(p, format!("{}_clip", r.held().name))?;
             Ok(Box::new(move || {
+                #[cfg(not(target_arch = "wasm32"))]
+                let (r, source) = clip_source(r, tiled_clip)?;
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(source) = source {
+                    let window = source.extent(&e)?;
+                    return match source.read_clip(&r, &window, None, &out)? {
+                        Some(clipped) => super::workflows::made(clipped, None),
+                        None => source.write(out, window, None, None, None),
+                    };
+                }
                 // A third of what a run holds: the part, its clip, and the clip's file at once.
                 let input = match part {
                     Some(part) => r.read_part(part, 3)?,
@@ -4359,6 +4389,18 @@ impl Tiles {
             return Err(other_way_round((first, 1), (&r, self.rs.len() + 1)));
         }
         mosaic_matches(first, &r)?;
+        // Once one brings an alpha band the first lacks, every other has to be opaque beside it: a
+        // later one is held to it, and so are those taken before it.
+        let opaque = |r: &Raster| r.color == ColorHint::Rgb { alpha: false } && r.data_type == first.data_type;
+        let mut all = self.rs.iter().chain(std::iter::once(&r));
+        if let Some(clear) = all.clone().find(|r| r.band_count() > first.band_count())
+            && let Some(odd) = all.find(|r| r.band_count() == first.band_count() && !opaque(r))
+        {
+            return Err(format!(
+                "{} has a transparency band and {} can't be opaque beside it, as it isn't an RGB image of {}'s pixel type ({}): mosaic it apart",
+                clear.name, odd.name, first.name, first.data_type
+            ));
+        }
         // Decimals, a value out of the first type's range or alpha on another scale have no place
         // in it.
         let whole = |r: &Raster| raster::whole_number_type(&r.data_type);
@@ -4388,11 +4430,11 @@ impl Tiles {
         self.to = (self.to.0.max(pc + i64::from(r.width)), self.to.1.max(pr + i64::from(r.height)));
         let (w, h) = (self.to.0 - self.from.0, self.to.1 - self.from.1);
         let max = self.max;
-        let samples = w.saturating_mul(h).saturating_mul(r.band_count().max(1) as i64);
+        let bands = self.rs.iter().map(|r| r.band_count()).fold(r.band_count(), usize::max);
+        let samples = w.saturating_mul(h).saturating_mul(bands.max(1) as i64);
         if samples > max || w > i64::from(u32::MAX) || h > i64::from(u32::MAX) {
             let detail = format!(
-                "the mosaic would be {w} × {h} cells × {} bands, more than the {max} values that fit in memory: clip the tiles or mosaic fewer at a time",
-                r.band_count()
+                "the mosaic would be {w} × {h} cells × {bands} bands, more than the {max} values that fit in memory: clip the tiles or mosaic fewer at a time"
             );
             return Err(if samples > max {
                 rustgis_data::error::ErrorCode::MemoryBudgetExceeded.message(format!(
@@ -4419,38 +4461,73 @@ impl Tiles {
             return Err("the mosaic would be empty".into());
         }
         let (w, h) = (w as u32, h as u32);
-        let nodata = first.nodata.or(Some(NODATA as f64));
-        let fill = nodata.map(|v| v as f32).unwrap_or(NODATA);
         let name = if given.is_empty() { format!("{}_mosaic", first.name) } else { given };
         let at: Vec<(usize, usize)> = places.iter().map(|(pc, pr)| ((pc - c0) as usize, (pr - r0) as usize)).collect();
         let size = (w as usize, h as usize);
-        let (bands, lost) = match overlap {
-            None => first_wins(&rs, &at, size, fill)?,
+        // Three-band colour images and ones with alpha make a mosaic with alpha.
+        let with_alpha = rs.iter().find(|r| r.band_count() > first.band_count());
+        let band_count = with_alpha.map_or(first.band_count(), |r| r.band_count());
+        let mut bands = match overlap {
+            None => first_wins(&rs, &at, size, band_count)?,
             Some(overlap) => {
                 let placed: Vec<(&Raster, (usize, usize))> = rs.iter().map(|r| &**r).zip(at).collect();
-                let rasterops::Aligned { bands, rounded, lost } =
-                    rasterops::mosaic_aligned(&placed, size, first.band_count(), overlap, fill)?;
+                let rasterops::Aligned { bands, rounded } = rasterops::mosaic_aligned(&placed, size, band_count, overlap)?;
                 if rounded > 0 {
                     let text = format!("{name}: {rounded} value(s) rounded to whole numbers, which is what {} holds", first.data_type);
                     losses.push(rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::ChangedRounded, text));
                 }
-                (bands, lost)
+                bands
             }
         };
+        let Gaps { nodata, lost, added_alpha, unmarked } =
+            fill_gaps(&mut bands, first, with_alpha.map_or(&first.color, |r| &r.color), size, self.max)?;
         if lost > 0 {
-            let text = format!("{name}: {lost} value(s) equal {fill}, the mosaic's no-data value ({}'s), and read as no-data", first.name);
+            let fill = nodata.unwrap_or_default() as f32;
+            let whose = if first.nodata.is_some() { format!(" ({}'s)", first.name) } else { String::new() };
+            let text = format!("{name}: {lost} value(s) equal {fill}, the mosaic's no-data value{whose}, and read as no-data");
             losses.push(rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedValue, text));
         }
+        if unmarked > 0 {
+            let note = format!(
+                "{name}: {unmarked} value(s) are missing, in cells no input covers or has data for, and the inputs leave no number from 0 to 255 to mark them, so a GeoTIFF of it is Float32"
+            );
+            notes.push((note.into(), false));
+        }
+        let mut bare: Vec<&str> = Vec::new();
+        for r in rs.iter().filter(|r| matches!(first.color, ColorHint::Palette(_)) && !matches!(r.color, ColorHint::Palette(_))) {
+            if holds_values(r)? {
+                bare.push(&r.name);
+            }
+        }
+        if !bare.is_empty() {
+            // Their values are kept, so nothing is lost, but they may not be the table's classes.
+            let note = format!(
+                "{name}: some inputs have no colour table, so their values are drawn in the mosaic's colours: {}",
+                first_few(&bare)
+            );
+            notes.push((note.into(), false));
+        }
+        let (color, clash) = mosaic_colours(&rs)?;
+        if let Some(clash) = clash {
+            let text = format!("{name}: {clash}");
+            losses.push(rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedColorTable, text));
+        }
+        let color = if added_alpha || with_alpha.is_some() { ColorHint::Rgb { alpha: true } } else { color };
         let o = first.transform.to_world(c0 as f64, r0 as f64);
         let gt = GeoTransform { origin_x: o.x, origin_y: o.y, ..first.transform };
-        let mut out = Raster::new(name, w, h, bands, gt, first.crs, nodata, first.color.clone(), first.data_type.clone())
-            .map_err(|e| e.to_string())?;
+        let mut out = Raster::new(name, w, h, bands, gt, first.crs, nodata, color, first.data_type.clone()).map_err(|e| e.to_string())?;
         // Band metadata is the first input's, whichever operator settles the overlaps.
         // A later input's differing metadata is reported below.
         out.bands.iter_mut().zip(&first.bands).for_each(|(o, i)| {
             o.copy_identity_from(i);
             o.classes.clone_from(&i.classes);
         });
+        if let Some(alpha) = out.bands.get_mut(first.band_count()) {
+            match with_alpha.and_then(|r| r.bands.get(first.band_count())) {
+                Some(band) => alpha.copy_identity_from(band),
+                None => alpha.name = "Alpha".into(),
+            }
+        }
         out.copyright = first.copyright.clone();
         out.white_is_zero = first.white_is_zero;
         out.sample_bits = first.sample_bits.filter(|bits| rs.iter().all(|r| r.sample_bits == Some(*bits)));
@@ -4497,40 +4574,40 @@ impl Tiles {
 }
 
 /// `rs`, each `places` cells from the corner of a grid of `w` × `h`: a cell takes the first one's
-/// value with data there, or `fill`. Also returns how many cells took a value equal to `fill`,
-/// which reads as no-data. Counts the inputs' rows, as [`Tiles::join`] says.
-fn first_wins(rs: &[Arc<Raster>], places: &[(usize, usize)], (w, h): (usize, usize), fill: f32) -> Result<(Vec<Vec<f32>>, usize), String> {
-    // Holds the place of a cell that took a value equal to `fill`, so no later input fills it. A
-    // NaN no input gives, as NaN is never a valid value.
-    const TAKEN: u32 = 0x7fc0_7a6b;
-    let mut lost = 0;
-    let mut bands = (0..rs.first().map_or(0, |r| r.band_count()))
-        .map(|_| raster::filled(w, h, fill))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-    let rows = rs.iter().map(|r| (r.height as usize).saturating_mul(r.band_count())).fold(0, usize::saturating_add);
+/// value with data there, or NaN where none has one. A cell an input's alpha draws see-through has
+/// none in its colour and alpha bands; a three-band colour input among ones with alpha is opaque
+/// ([`rasterops::opaque_beside`]). Counts the inputs' rows, as [`Tiles::join`] says.
+fn first_wins(rs: &[Arc<Raster>], places: &[(usize, usize)], (w, h): (usize, usize), count: usize) -> Result<Vec<Vec<f32>>, String> {
+    let mut bands = (0..count).map(|_| raster::filled(w, h, f32::NAN)).collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+    let rows = rs.iter().map(|r| (r.height as usize).saturating_mul(count)).fold(0, usize::saturating_add);
     rustgis_data::progress::begin(rows);
     for (r, (dc, dr)) in rs.iter().zip(places) {
         let (rows, width) = (r.height as usize, r.width as usize);
         let piece = (MOSAIC_PIECE / width.max(1)).max(1);
-        for (out, b) in bands.iter_mut().zip(&r.bands) {
+        for (index, out) in bands.iter_mut().enumerate() {
+            let opaque = rasterops::opaque_beside(r, index, count);
+            let hidden = r
+                .color
+                .alpha(r.band_count())
+                .filter(|(alpha, colour)| index == *alpha || colour.contains(&index))
+                .and_then(|(_, colour)| r.see_through_cells(colour.start));
             for start in (0..rows).step_by(piece) {
                 let end = (start + piece).min(rows);
                 for row in start..end {
-                    let (Some(src), Some(dst)) =
-                        (b.data.get(row * width..(row + 1) * width), out.get_mut((dr + row) * w + dc..(dr + row) * w + dc + width))
-                    else {
-                        continue;
-                    };
-                    for (d, v) in dst.iter_mut().zip(src) {
-                        // Earlier inputs keep their cells; later ones only fill the gaps.
-                        if (*d == fill || d.is_nan()) && d.to_bits() != TAKEN && r.is_valid(*v) {
-                            if *v == fill {
-                                *d = f32::from_bits(TAKEN);
-                                lost += 1;
-                            } else {
-                                *d = *v;
+                    let Some(dst) = out.get_mut((dr + row) * w + dc..(dr + row) * w + dc + width) else { continue };
+                    if let Some(opaque) = opaque {
+                        for (col, d) in dst.iter_mut().enumerate() {
+                            if d.is_nan() && rasterops::has_value(r, row * width + col) {
+                                *d = opaque;
                             }
+                        }
+                        continue;
+                    }
+                    let Some(src) = r.bands.get(index).and_then(|b| b.data.get(row * width..(row + 1) * width)) else { continue };
+                    for (col, (d, v)) in dst.iter_mut().zip(src).enumerate() {
+                        // Earlier inputs keep their cells; later ones only fill the gaps.
+                        if d.is_nan() && r.is_valid(*v) && !hidden.as_ref().is_some_and(|hidden| hidden(row * width + col)) {
+                            *d = *v;
                         }
                     }
                 }
@@ -4538,15 +4615,215 @@ fn first_wins(rs: &[Arc<Raster>], places: &[(usize, usize)], (w, h): (usize, usi
             }
         }
     }
-    if lost > 0 {
-        for piece in bands.iter_mut().flat_map(|band| band.chunks_mut(MOSAIC_PIECE)) {
-            rustgis_data::progress::check().map_err(|e| e.to_string())?;
-            for d in piece.iter_mut().filter(|d| d.to_bits() == TAKEN) {
-                *d = fill;
+    Ok(bands)
+}
+
+/// How a mosaic marks its cells without a value ([`fill_gaps`]).
+#[derive(Default)]
+struct Gaps {
+    nodata: Option<f64>,
+    /// How many values equal the no-data value, so read as none.
+    lost: usize,
+    /// An alpha band was added after the inputs' own.
+    added_alpha: bool,
+    /// How many values are missing from a mosaic of bytes that leaves no byte to mark them with.
+    unmarked: usize,
+}
+
+/// Fills the cells of `bands` without a value (NaN) with what says so: the no-data value of `first`,
+/// the mosaic's first input, or -3.4e38 when it has none. That would make an 8-bit mosaic Float32,
+/// so one that holds bytes only has none when it has no gap, and else marks its gaps with:
+/// - 0 in every band where the alpha says it, an RGB image without one gaining it, as a clip does
+///   ([`clip_window`]), unless that is more than `max` values;
+/// - else the greatest byte no cell holds, when there is one.
+///
+/// `color` is how the mosaic is coloured before that: as `first`, or with the alpha of a later input.
+fn fill_gaps(bands: &mut Vec<Vec<f32>>, first: &Raster, color: &ColorHint, (w, h): (usize, usize), max: i64) -> Result<Gaps, String> {
+    if let Some(nodata) = first.nodata {
+        return Ok(Gaps { nodata: Some(nodata), lost: rasterops::fill_missing(bands, nodata as f32)?, ..Gaps::default() });
+    }
+    let mut used = [false; 256];
+    // A later input of another type, or a resampled one, may bring decimals under an 8-bit type.
+    let mut bytes = first.data_type == "UInt8";
+    let mut gaps = 0;
+    rustgis_data::progress::begin(bands.iter().map(|b| rasterops::pieces(b.len())).sum());
+    for band in bands.iter() {
+        if !bytes {
+            break;
+        }
+        // Which bytes a piece holds and how many gaps, or none when it holds something else.
+        let found = rasterops::map_pieces(band.len(), |piece| {
+            let (mut used, mut gaps) = ([false; 256], 0usize);
+            for v in band.get(piece).unwrap_or_default() {
+                let byte = *v as u8;
+                if v.is_nan() {
+                    gaps += 1;
+                } else if f32::from(byte) != *v {
+                    return None;
+                } else if let Some(used) = used.get_mut(usize::from(byte)) {
+                    *used = true;
+                }
             }
+            Some((used, gaps))
+        })?;
+        for piece in found {
+            let Some((held, missing)) = piece else {
+                bytes = false;
+                break;
+            };
+            used.iter_mut().zip(held).for_each(|(used, held)| *used |= held);
+            gaps += missing;
         }
     }
-    Ok((bands, lost))
+    if bytes && gaps == 0 {
+        return Ok(Gaps::default());
+    }
+    if bytes && let Some(added_alpha) = hide_gaps(bands, first, color, (w, h), max)? {
+        rasterops::fill_missing(bands, 0.0)?;
+        return Ok(Gaps { added_alpha, ..Gaps::default() });
+    }
+    let free = if bytes { (0..=255u8).rev().find(|v| used.get(usize::from(*v)) == Some(&false)) } else { None };
+    let nodata = free.map_or(NODATA, f32::from);
+    let lost = rasterops::fill_missing(bands, nodata)?;
+    Ok(Gaps { nodata: Some(f64::from(nodata)), lost, unmarked: if bytes && free.is_none() { gaps } else { 0 }, ..Gaps::default() })
+}
+
+/// Lets alpha say where the 8-bit `bands` of a mosaic have no value (NaN), if it can, and says how:
+/// - `None`: it can't. Some such cell has a value in the alpha band, or is in a band beside the
+///   colours; or the image is grey, whose GeoTIFF is written without its alpha, so its gaps would be
+///   zeros there.
+/// - `Some(false)`: the mosaic's own alpha band does.
+/// - `Some(true)`: an alpha band was added for it after an RGB image's three.
+fn hide_gaps(
+    bands: &mut Vec<Vec<f32>>,
+    first: &Raster,
+    color: &ColorHint,
+    (w, h): (usize, usize),
+    max: i64,
+) -> Result<Option<bool>, String> {
+    let check = || rustgis_data::progress::check().map_err(|e| e.to_string());
+    if !matches!(color, ColorHint::Rgb { .. }) {
+        return Ok(None);
+    }
+    let alpha = color.alpha(bands.len());
+    let gains =
+        alpha.is_none() && bands.len() == 3 && i64::try_from(w.saturating_mul(h).saturating_mul(4)).is_ok_and(|values| values <= max);
+    if alpha.is_none() && !gains {
+        return Ok(None);
+    }
+    // Without an alpha band, the first band stands for the one to add.
+    let key_band = alpha.as_ref().map_or(0, |(band, _)| *band);
+    let Some(key) = bands.get(key_band) else { return Ok(None) };
+    rustgis_data::progress::begin(bands.iter().map(|b| rasterops::pieces(b.len())).sum());
+    for (index, band) in bands.iter().enumerate() {
+        let beside = alpha.as_ref().is_some_and(|(band, colour)| index != *band && !colour.contains(&index));
+        let hidden = |(v, key): (&f32, &f32)| {
+            // An added alpha has to leave a cell with a value in some band as it is, too.
+            if gains { v.is_nan() == key.is_nan() } else { !v.is_nan() || (key.is_nan() && !beside) }
+        };
+        let agree = rasterops::map_pieces(band.len().min(key.len()), |piece| {
+            band.get(piece.clone()).unwrap_or_default().iter().zip(key.get(piece).unwrap_or_default()).all(hidden)
+        })?;
+        if agree.contains(&false) {
+            return Ok(None);
+        }
+    }
+    if gains {
+        let opaque = raster::alpha_max(&first.data_type);
+        let mut band = raster::grid(w, h).map_err(|e| e.to_string())?;
+        for piece in key.chunks(MOSAIC_PIECE) {
+            check()?;
+            band.extend(piece.iter().map(|v| if v.is_nan() { 0.0 } else { opaque }));
+        }
+        bands.push(band);
+    }
+    Ok(Some(gains))
+}
+
+/// `names` in a notice: the first few, as there may be thousands of inputs.
+fn first_few(names: &[&str]) -> String {
+    const SHOWN: usize = 5;
+    let shown = names.iter().take(SHOWN).copied().collect::<Vec<_>>().join(", ");
+    if names.len() > SHOWN { format!("{shown} and {} more", names.len() - SHOWN) } else { shown }
+}
+
+/// Whether the first band of `r`, whose values a colour table gives colours, has any: an input of
+/// no-data only loses no colour, nor is one drawn wrong.
+fn holds_values(r: &Raster) -> Result<bool, String> {
+    for piece in r.bands.first().map_or(&[][..], |b| &b.data).chunks(MOSAIC_PIECE) {
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        if piece.iter().any(|v| r.is_valid(*v)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// How a mosaic of `rs` is coloured: as its first input, whose colour table also takes the colours
+/// of the values that only later inputs hold. Also what to say of the tables it can't keep: a value
+/// two inputs hold in different colours has the earlier one's, and an input's table goes when the
+/// first has none.
+fn mosaic_colours(rs: &[Arc<Raster>]) -> Result<(ColorHint, Option<String>), String> {
+    let Some(first) = rs.first() else { return Ok((ColorHint::default(), None)) };
+    let table = |r: &Raster| if let ColorHint::Palette(table) = &r.color { Some(table.clone()) } else { None };
+    let Some(mut colours) = table(first) else {
+        let mut with: Vec<&str> = Vec::new();
+        for r in rs.iter().filter(|r| matches!(r.color, ColorHint::Palette(_))) {
+            if holds_values(r)? {
+                with.push(&r.name);
+            }
+        }
+        let lost =
+            (!with.is_empty()).then(|| format!("the colour table(s) of {} are not kept, as {} has none", first_few(&with), first.name));
+        return Ok((first.color.clone(), lost));
+    };
+    let differ = rs.iter().any(|r| matches!(&r.color, ColorHint::Palette(table) if *table != colours));
+    if !differ {
+        return Ok((first.color.clone(), None));
+    }
+    // The values an input has already given a colour.
+    let mut given = vec![false; colours.len()];
+    let (mut clashing, mut clashes) = (Vec::new(), vec![false; colours.len()]);
+    for r in rs {
+        let (ColorHint::Palette(own), Some(band)) = (&r.color, r.bands.first()) else { continue };
+        let mut held = vec![false; own.len()];
+        for piece in band.data.chunks(MOSAIC_PIECE) {
+            rustgis_data::progress::check().map_err(|e| e.to_string())?;
+            // The entry the map draws a value in: a decimal's is its whole part's, a negative one has none.
+            for v in piece.iter().filter(|v| r.is_valid(**v) && **v > -1.0) {
+                if let Some(held) = held.get_mut(*v as usize) {
+                    *held = true;
+                }
+            }
+        }
+        if let Some(more) = own.get(colours.len()..).filter(|more| !more.is_empty()) {
+            colours.extend_from_slice(more);
+            given.resize(own.len(), false);
+            clashes.resize(own.len(), false);
+        }
+        let mut clash = false;
+        for ((((own, held), colour), given), clashes) in own.iter().zip(held).zip(&mut colours).zip(&mut given).zip(&mut clashes) {
+            if !held {
+                continue;
+            }
+            if !*given {
+                (*colour, *given) = (*own, true);
+            } else if *colour != *own {
+                (clash, *clashes) = (true, true);
+            }
+        }
+        if clash {
+            clashing.push(r.name.as_str());
+        }
+    }
+    let count = clashes.iter().filter(|c| **c).count();
+    let lost = (count > 0).then(|| {
+        format!(
+            "{count} class value(s) have different colours in different inputs, and the mosaic keeps the earlier input's; other colours are in: {}",
+            first_few(&clashing)
+        )
+    });
+    Ok((ColorHint::Palette(colours), lost))
 }
 
 /// About how many cells a mosaic copies between two looks at Cancel: whole rows, one at least.
@@ -4575,6 +4852,7 @@ pub(crate) fn mosaic_rasters_work(s: &Session, p: &Value) -> Result<super::workf
     let given = name(p, String::new())?;
     let path = ps(p, "path").map(str::trim).filter(|p| !p.is_empty()).map(str::to_string);
     super::exports::not_own_source(s, path.as_deref())?;
+    super::exports::no_old_sidecar(path.as_deref())?;
     let overlap = mosaic_operator(p)?;
     let mut tiles = Tiles { max: raster::max_samples() as i64, overlap, rs: Vec::new(), places: Vec::new(), from: (0, 0), to: (0, 0) };
     // What the work takes, from the first file on, up to an input that is neither a file nor a
@@ -4680,7 +4958,17 @@ fn other_way_round((a, at): (&Raster, usize), (b, bt): (&Raster, usize)) -> Stri
     )
 }
 
-/// Whether `r` can join a mosaic on `first`'s grid: one coordinate system, cell size and band count.
+/// Whether one of `first` and `r` is a three-band colour image and the other one with alpha too, as
+/// a mosaic with gaps and a clip are of three-band ones: the first is then opaque
+/// ([`rasterops::opaque_beside`]).
+fn opaque_joins_alpha(first: &Raster, r: &Raster) -> bool {
+    let opaque = |r: &Raster| r.band_count() == 3 && r.color == ColorHint::Rgb { alpha: false };
+    let clear = |r: &Raster| r.band_count() == 4 && r.color == ColorHint::Rgb { alpha: true };
+    (opaque(first) && clear(r) || clear(first) && opaque(r)) && r.data_type == first.data_type
+}
+
+/// Whether `r` can join a mosaic on `first`'s grid: one coordinate system, cell size and band count
+/// (but see [`opaque_joins_alpha`]).
 fn mosaic_matches(first: &Raster, r: &Raster) -> Result<(), String> {
     first.require_coordinates_coded()?;
     r.require_coordinates_coded()?;
@@ -4706,6 +4994,18 @@ fn mosaic_matches(first: &Raster, r: &Raster) -> Result<(), String> {
             ph.abs()
         ));
     }
+    if opaque_joins_alpha(first, r) {
+        // The mosaic's no-data value would take every opaque cell as none.
+        let opaque = raster::alpha_max(&first.data_type);
+        if first.nodata.is_some_and(|nodata| nodata as f32 == opaque) {
+            return Err(format!(
+                "{}'s no-data value is {opaque}, which is also what opaque is, so it can't join a mosaic where only one of it and {} has a \
+                 transparency band: give another input first, or mosaic it apart",
+                first.name, r.name
+            ));
+        }
+        return Ok(());
+    }
     if r.band_count() != first.band_count() {
         return Err(format!("{} has {} bands, {} {}", r.name, r.band_count(), first.name, first.band_count()));
     }
@@ -4719,13 +5019,71 @@ fn mosaic_matches(first: &Raster, r: &Raster) -> Result<(), String> {
     Ok(())
 }
 
+/// Opens a tiled clip source or uses the held overview for a TIFF without tiled reads.
+#[cfg(not(target_arch = "wasm32"))]
+fn clip_source(
+    input: super::workflows::Input,
+    tiled: Option<clip_blocks::Clip>,
+) -> Result<(super::workflows::Input, Option<clip_blocks::Source>), String> {
+    let Some(tiled) = tiled else {
+        return Ok((if input.holds_local_tiff_overview() { input.use_held_overview()? } else { input }, None));
+    };
+    match tiled.open()? {
+        Some(source) => Ok((input, Some(source))),
+        None => Ok((input.use_held_overview()?, None)),
+    }
+}
+
+fn no_clip_cells(raster: &Raster, polygon: &str, failed: usize) -> String {
+    format!("no cell of {} falls inside {polygon} ({failed} polygon part(s) failed raster projection)", raster.name)
+}
+
+fn clip_notes(
+    pl: &str,
+    skipped: usize,
+    failed_parts: usize,
+    query_notice: Option<crate::notice_text::NoticeText>,
+) -> (Option<Value>, Option<super::workflows::Then>) {
+    let mut notes = Vec::new();
+    if skipped > 0 {
+        notes.push(rustgis_data::loss::Note::loss(
+            rustgis_data::loss::LossCode::DroppedFeature,
+            format!("{pl}: skipped {skipped} feature(s) with invalid polygon geometry"),
+        ));
+    }
+    if failed_parts > 0 {
+        notes.push(rustgis_data::loss::Note::loss(
+            rustgis_data::loss::LossCode::DroppedGeometry,
+            format!(
+                "{pl}: skipped {} polygon part(s) that could not be projected onto the raster grid; valid parts were retained",
+                failed_parts
+            ),
+        ));
+    }
+    let messages: Vec<String> =
+        query_notice.iter().map(crate::notice_text::NoticeText::english).chain(notes.iter().map(|n| n.text.clone())).collect();
+    let extra = (!messages.is_empty()).then(|| json!({"messages": messages}));
+    let then: Option<super::workflows::Then> = extra.is_some().then(|| {
+        Box::new(move |s: &mut Session, _: &mut Value| {
+            if let Some(notice) = query_notice {
+                s.notify_loss(rustgis_data::loss::LossCode::AssumedNoQuery, notice);
+            }
+            for note in notes {
+                s.say(note);
+            }
+        }) as super::workflows::Then
+    });
+    (extra, then)
+}
+
 /// The cells of `r` in a column and row window, as a new raster on the same grid. With a mask
 /// (row-major over the window), the cells it leaves out have no value, as Project Raster leaves
 /// the cells outside its source (`rustgis_analysis::warp`): in a raster with alpha they are
 /// see-through, 0 in every band, and a three-band colour raster with neither alpha nor no-data gains an alpha
-/// band for them, so an 8-bit image stays 8-bit (#1731). Otherwise they are its no-data, or
-/// -3.4e38 when it has none. Its corner is `corner` when given (found on the whole grid a part of
-/// a file was read from, as a clip of all of it places it), else the window's on `r`.
+/// band for them (opaque at `alpha_max` of its pixel type, as the renderer reads it), so an 8-bit image
+/// stays 8-bit (#1731). Otherwise they are its no-data, or -3.4e38 when it has none. Its corner is
+/// `corner` when given (found on the whole grid a part of a file was read from, as a clip of all of
+/// it places it), else the window's on `r`.
 fn clip_window(
     r: &Raster,
     cols: std::ops::Range<u32>,
@@ -4734,6 +5092,35 @@ fn clip_window(
     corner: Option<Coord>,
     name: String,
 ) -> Result<Raster, String> {
+    let (bands, color, nodata) = clip_pixels(r, cols.clone(), rows.clone(), mask)?;
+    let (w, h) = (cols.len() as u32, rows.len() as u32);
+    let o = corner.unwrap_or_else(|| r.transform.to_world(f64::from(cols.start), f64::from(rows.start)));
+    let gt = GeoTransform { origin_x: o.x, origin_y: o.y, ..r.transform };
+    let mut out = Raster::new(name, w, h, bands, gt, r.crs, nodata, color, r.data_type.clone()).map_err(|e| e.to_string())?;
+    for (i, band) in out.bands.iter_mut().enumerate() {
+        if let Some(source) = r.bands.get(i) {
+            band.copy_identity_from(source);
+        } else {
+            band.name = "Alpha".into();
+        }
+    }
+    out.white_is_zero = r.white_is_zero;
+    out.sample_bits = r.sample_bits;
+    // Some of the values rounded when the file was read may be in the window: how many isn't known.
+    out.keep_rounded_mark(r);
+    // What reading the input left out was said, with its code, when the input was read: a clip,
+    // like a resample or a pixel edit, doesn't say it again.
+    Ok(out)
+}
+
+/// The pixel bands and their colour and NoData interpretation, shared by a whole clip and
+/// by the transient blocks sent straight to the TIFF writer.
+fn clip_pixels(
+    r: &Raster,
+    cols: std::ops::Range<u32>,
+    rows: std::ops::Range<u32>,
+    mask: Option<&[bool]>,
+) -> Result<(Vec<Vec<f32>>, ColorHint, Option<f64>), String> {
     r.require_coordinates_coded()?;
     let (w, h) = (cols.end.saturating_sub(cols.start), rows.end.saturating_sub(rows.start));
     let n = r.bands.len();
@@ -4762,26 +5149,11 @@ fn clip_window(
     if add_alpha {
         // Opaque where the cell is kept and has a value in some band, as Project Raster's alpha.
         let valued = |i: usize| r.bands.iter().any(|b| b.data.get(at(i)).is_some_and(|v| !v.is_nan()));
-        bands.push(rasterops::per_index(wu * h as usize, wu, n, || (), |_, i| if kept(i) && valued(i) { 255.0 } else { 0.0 })?);
+        let opaque = rustgis_data::raster::alpha_max(&r.data_type);
+        bands.push(rasterops::per_index(wu * h as usize, wu, n, || (), |_, i| if kept(i) && valued(i) { opaque } else { 0.0 })?);
     }
-    let o = corner.unwrap_or_else(|| r.transform.to_world(f64::from(cols.start), f64::from(rows.start)));
-    let gt = GeoTransform { origin_x: o.x, origin_y: o.y, ..r.transform };
     let color = if add_alpha { ColorHint::Rgb { alpha: true } } else { r.color.clone() };
-    let mut out = Raster::new(name, w, h, bands, gt, r.crs, nodata, color, r.data_type.clone()).map_err(|e| e.to_string())?;
-    for (i, band) in out.bands.iter_mut().enumerate() {
-        if let Some(source) = r.bands.get(i) {
-            band.copy_identity_from(source);
-        } else {
-            band.name = "Alpha".into();
-        }
-    }
-    out.white_is_zero = r.white_is_zero;
-    out.sample_bits = r.sample_bits;
-    // Some of the values rounded when the file was read may be in the window: how many isn't known.
-    out.keep_rounded_mark(r);
-    // What reading the input left out was said, with its code, when the input was read: a clip,
-    // like a resample or a pixel edit, doesn't say it again.
-    Ok(out)
+    Ok((bands, color, nodata))
 }
 
 /// A point given as [lon, lat]; anything else is an error (a dropped point would give a wrong

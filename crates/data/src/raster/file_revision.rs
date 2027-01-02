@@ -126,6 +126,28 @@ impl super::Raster {
         original.check_metadata(&metadata)
     }
 
+    /// Reads the original axis-aligned TIFF grid that a full-resolution window uses.
+    /// The caller opens the file under the displayed raster's guard, on a read worker.
+    pub fn read_original_window_grid(
+        &self,
+        file: &std::fs::File,
+        path: &Path,
+    ) -> std::result::Result<(super::GeoTransform, u32, u32), String> {
+        self.check_original_file(path)?;
+        self.check_original_handle(file)?;
+        if !self.georeferenced || super::world::beside(path).is_some() {
+            return Err("The raster's original grid can't be read in windows".into());
+        }
+        let snapshot = self.original_pam_snapshot()?;
+        snapshot.record_inputs(path);
+        let grid = super::geotiff::read_window_grid(file, snapshot.metadata());
+        if !matches!(grid, Err(crate::DataError::Cancelled)) {
+            self.check_original_handle(file)?;
+            self.check_original_file(path)?;
+        }
+        grid.map_err(|e| e.to_string())
+    }
+
     /// Reads the exact TIFF grid with the metadata that supplied these displayed pixels.
     /// The caller opens the original file through provenance and runs on the read worker.
     pub fn read_original_image_grid(&self, file: &std::fs::File, path: &Path) -> std::result::Result<super::ImageGrid, String> {

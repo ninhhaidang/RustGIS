@@ -41,7 +41,7 @@ use std::io::{Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::Path;
 
-use super::geotiff::{GeoKeys, alpha_byte_hits_no_data, fits_bytes, geo_keys};
+use super::geotiff::{GeoKeys, alpha_below_bytes, alpha_byte_hits_no_data, every_band, fits_bytes, geo_keys, whole_cells};
 use super::{ColorHint, Raster};
 use crate::capped::Limit;
 use crate::{DataError, Result};
@@ -631,11 +631,13 @@ struct Plan {
 }
 
 /// Whether band `b` holds whole numbers of a 16-bit type, and its no-data value (if any) is one.
-fn fits_shorts(r: &Raster, b: usize) -> bool {
-    let Some(band) = r.bands.get(b) else { return false };
+/// Listens for Cancel.
+fn fits_shorts(r: &Raster, b: usize) -> Result<bool> {
+    let Some(band) = r.bands.get(b) else { return Ok(false) };
     let s = &band.stats;
     let nodata_ok = r.nodata.is_none_or(|d| (0.0..=65_535.0).contains(&d) && d.fract() == 0.0);
-    r.data_type == "UInt16" && nodata_ok && ((s.min >= 0.0 && s.max <= 65_535.0) || s.count == 0)
+    let stats_fit = r.data_type == "UInt16" && nodata_ok && ((s.min >= 0.0 && s.max <= 65_535.0) || s.count == 0);
+    Ok(stats_fit && whole_cells(r, b, 65_535.0)?)
 }
 
 /// Chooses the file's samples like [`super::geotiff::write`] does, except for a colour cell with
@@ -654,14 +656,14 @@ fn int_nodata(r: &Raster, max: f64) -> Option<f64> {
 
 /// The whole-number type of a set of bands: 16-bit when that is what they are, else bytes; none
 /// when they are written as floats.
-fn sample_of(r: &Raster, bands: &[usize]) -> Option<Sample> {
-    if r.data_type == "UInt16" && bands.iter().all(|b| fits_shorts(r, *b)) {
+fn sample_of(r: &Raster, bands: &[usize]) -> Result<Option<Sample>> {
+    Ok(if r.data_type == "UInt16" && every_band(bands, |b| fits_shorts(r, b))? {
         Some(Sample::UInt16)
-    } else if bands.iter().all(|b| fits_bytes(r, *b)) {
+    } else if every_band(bands, |b| fits_bytes(r, b))? {
         Some(Sample::UInt8)
     } else {
         None
-    }
+    })
 }
 
 /// `bands` of `r` as a colour image: red, green and blue first, the last one alpha with
@@ -680,13 +682,13 @@ fn colour_plan(r: &Raster, bands: Vec<usize>, has_alpha: bool) -> Result<Plan> {
         scale_alpha: false,
         bands: Vec::new(),
     };
-    // A float raster's alpha is opaque at 1: written as whole numbers, it moves to their scale.
-    let float_alpha = has_alpha && super::alpha_max(&r.data_type) == 1.0;
+    // Written as whole numbers, a float or signed byte raster's alpha moves to their scale.
+    let moves_alpha = has_alpha && alpha_below_bytes(r);
     // An alpha band that can't share the colour bands' type keeps its place in a float file rather
     // than being dropped.
-    let mut whole = sample_of(r, color_bands).filter(|s| !has_alpha || sample_of(r, &bands) == Some(*s));
+    let mut whole = sample_of(r, &bands)?;
     if whole.is_some()
-        && float_alpha
+        && moves_alpha
         && let Some(a) = bands.last()
         && alpha_byte_hits_no_data(r, *a)?
     {
@@ -699,7 +701,7 @@ fn colour_plan(r: &Raster, bands: Vec<usize>, has_alpha: bool) -> Result<Plan> {
         let n = r.width as usize * r.height as usize;
         let holes = color_bands.iter().any(|b| r.bands.get(*b).is_some_and(|band| band.stats.count < n));
         if has_alpha || !holes || nodata.is_some() {
-            (plan.sample, plan.nodata, plan.scale_alpha) = (sample, nodata, float_alpha);
+            (plan.sample, plan.nodata, plan.scale_alpha) = (sample, nodata, moves_alpha);
         }
     }
     plan.bands = bands;
@@ -716,10 +718,10 @@ fn plan_inner(r: &Raster, band: usize, probe_steps: bool) -> Result<Plan> {
         return colour_plan(r, (0..if has_alpha || rgbi { 4 } else { 3 }).collect(), has_alpha);
     }
     if matches!(r.color, ColorHint::GrayAlpha) && r.bands.len() >= 2 {
-        // As [`colour_plan`]: a float alpha moves to the whole numbers' scale.
-        let float_alpha = super::alpha_max(&r.data_type) == 1.0;
-        let mut whole = sample_of(&[0, 1]);
-        if whole.is_some() && float_alpha && alpha_byte_hits_no_data(r, 1)? {
+        // As [`colour_plan`]: the alpha moves to the whole numbers' scale.
+        let moves_alpha = alpha_below_bytes(r);
+        let mut whole = sample_of(&[0, 1])?;
+        if whole.is_some() && moves_alpha && alpha_byte_hits_no_data(r, 1)? {
             whole = None;
         }
         let sample = whole.unwrap_or(Sample::Float32);
@@ -735,14 +737,14 @@ fn plan_inner(r: &Raster, band: usize, probe_steps: bool) -> Result<Plan> {
             categorical: false,
             stepped: false,
             white_is_zero: r.white_is_zero,
-            scale_alpha: float_alpha && !sample.is_float(),
+            scale_alpha: moves_alpha && !sample.is_float(),
         });
     }
     let b = r.bands.get(band).ok_or_else(|| err(format!("the raster has no band {}", band + 1)))?;
     if let ColorHint::Palette(colors) = &r.color {
         // Whole numbers (the band's categories), not just a byte type: an index of 1.5 isn't a class.
         let whole = b.stats.categories.is_some() || b.stats.count == 0;
-        if band != 0 || !fits_bytes(r, 0) || !whole {
+        if band != 0 || !whole || !fits_bytes(r, 0)? {
             return Err(err("a palette raster's indexes must be whole numbers from 0 to 255 to keep its colour table"));
         }
         // Pixels with no value (a warp's collar) take an index the raster doesn't use, as its
@@ -767,7 +769,7 @@ fn plan_inner(r: &Raster, band: usize, probe_steps: bool) -> Result<Plan> {
         });
     }
     let all_valid = b.stats.count == r.width as usize * r.height as usize;
-    let sample = match sample_of(&[band]) {
+    let sample = match sample_of(&[band])? {
         Some(Sample::UInt8) if r.data_type == "UInt8" && (int_nodata(255.0).is_some() || all_valid) => Sample::UInt8,
         Some(Sample::UInt16) if int_nodata(65_535.0).is_some() || all_valid => Sample::UInt16,
         _ => Sample::Float32,
@@ -871,7 +873,7 @@ fn plan_with(r: &Raster, band: usize, options: ExportOptions) -> Result<(Plan, E
             Ok(true)
         };
         let whole = b.stats.categories.is_some() || (b.stats.count == 0 && measured_whole()?);
-        if band != 0 || !fits_bytes(r, 0) || !whole {
+        if band != 0 || !whole || !fits_bytes(r, 0)? {
             return Err(err("a palette raster's indexes must be whole numbers from 0 to 255 to keep its colour table"));
         }
         let target = options.data_type.unwrap_or(PixelType::UInt8);
@@ -923,7 +925,11 @@ fn plan_with(r: &Raster, band: usize, options: ExportOptions) -> Result<(Plan, E
 /// The bands [`write`] keeps of `r` with `band` asked for, 0-based: the colour bands, grey and
 /// alpha, or `band` alone; an error when it can't write `r`.
 pub fn bands_written(r: &Raster, band: usize) -> Result<Vec<usize>> {
-    plan_inner(r, band, false).map(|p| p.bands)
+    // Only a palette raster is refused for its values.
+    if matches!(r.color, ColorHint::Palette(_)) {
+        return plan_inner(r, band, false).map(|p| p.bands);
+    }
+    written_bands(r, band)
 }
 
 /// One image of the file: the full one (factor 1) or an overview.
@@ -1944,9 +1950,16 @@ fn in_order_parallel<S>(
     crate::progress::check()
 }
 
-/// The bands [`write`] and [`write_file`] write of `r` given `band`, from the same plan.
+/// The bands [`write`] and [`write_file`] write of `r` given `band`, when they can write it
+/// ([`bands_written`] says whether they can). The colours and the number of bands say which, so no
+/// cell is read and Cancel isn't looked at: an export asks this for its note once the file is there.
 pub fn written_bands(r: &Raster, band: usize) -> Result<Vec<usize>> {
-    Ok(plan(r, band)?.bands)
+    let bands =
+        if matches!(r.color, ColorHint::GrayAlpha) && r.bands.len() >= 2 { vec![0, 1] } else { super::geotiff::written_bands(r, band) };
+    if bands.iter().any(|b| *b >= r.bands.len()) {
+        return Err(err(format!("the raster has no band {}", band + 1)));
+    }
+    Ok(bands)
 }
 
 /// Whether [`write`] and [`write_file`] write `r`'s samples, given `band`, as floating point.
@@ -2451,13 +2464,37 @@ impl<'a, W: Write + Seek> TileStream<'a, W> {
         let make = |(raw, scratch, def): &mut (Vec<u8>, Vec<u8>, super::deflate::Scratch), tx: usize| -> Result<Vec<u8>> {
             raw.clear();
             raw.reserve(t * t * spp * size);
-            for y in 0..t {
-                for x in 0..t {
-                    let col = tx * t + x;
-                    for (b, band) in rows.iter().enumerate() {
-                        let full = i == 0 || classes.get(b).copied().unwrap_or(false);
-                        let v = if col < w { band.get(y * w + col).copied().unwrap_or(given) } else { given };
-                        sample.write_sample(holding.sample(b, v, full, bytes, sample), raw);
+            if sample == Sample::Float32
+                && holding.alpha.is_none()
+                && let [band] = rows
+            {
+                // The float stream's usual case needs neither interleaving nor a conversion
+                // through f64. Keep the same missing sample and right/bottom tile padding.
+                let left = tx * t;
+                let width = w.saturating_sub(left).min(t);
+                let none = (f64::from(holding.nodata) as f32).to_le_bytes();
+                raw.resize(t * t * 4, 0);
+                let mut output = raw.chunks_exact_mut(t * 4);
+                for (src, dst) in band.chunks_exact(w).take(t).zip(output.by_ref()) {
+                    let src = src.get(left..left + width).unwrap_or_default();
+                    let (pixels, padding) = dst.as_chunks_mut::<4>().0.split_at_mut(src.len());
+                    for (&value, slot) in src.iter().zip(pixels) {
+                        *slot = if value.is_nan() || value == given { none } else { value.to_le_bytes() };
+                    }
+                    padding.fill(none);
+                }
+                for row in output {
+                    row.as_chunks_mut::<4>().0.fill(none);
+                }
+            } else {
+                for y in 0..t {
+                    for x in 0..t {
+                        let col = tx * t + x;
+                        for (b, band) in rows.iter().enumerate() {
+                            let full = i == 0 || classes.get(b).copied().unwrap_or(false);
+                            let v = if col < w { band.get(y * w + col).copied().unwrap_or(given) } else { given };
+                            sample.write_sample(holding.sample(b, v, full, bytes, sample), raw);
+                        }
                     }
                 }
             }
@@ -2723,19 +2760,18 @@ fn pick_rows(rows: &[f32], w: usize, nodata: f32) -> Vec<f32> {
 /// for a pixel with none.
 fn average_rows(rows: &[f32], w: usize, nodata: f32) -> Vec<f32> {
     let h = rows.len() / w.max(1);
-    let (hw, hh) = (w.div_ceil(2), h.div_ceil(2));
-    let valid = |v: f32| v.is_finite() && v != nodata;
-    let mut out = Vec::with_capacity(hw * hh);
-    for y in 0..hh {
-        for x in 0..hw {
+    let hw = w.div_ceil(2);
+    let mut out = Vec::with_capacity(hw * h.div_ceil(2));
+    if w == 0 {
+        return out;
+    }
+    for pair in rows.chunks(w * 2) {
+        let (top, bottom) = pair.split_at(pair.len().min(w));
+        for (x, top) in top.chunks(2).enumerate() {
+            let bottom = bottom.get(x * 2..(x * 2 + 2).min(bottom.len())).unwrap_or_default();
             let (mut sum, mut n) = (0.0f64, 0u32);
-            for (dy, dx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
-                let (yy, xx) = (2 * y + dy, 2 * x + dx);
-                if yy < h
-                    && xx < w
-                    && let Some(&v) = rows.get(yy * w + xx)
-                    && valid(v)
-                {
+            for &v in top.iter().chain(bottom) {
+                if v.is_finite() && v != nodata {
                     sum += f64::from(v);
                     n += 1;
                 }
@@ -2769,23 +2805,34 @@ mod tests {
 
     /// The default COG moves a float alpha to the bytes' scale, as the untiled writer does (#6402).
     #[test]
-    fn a_float_alpha_keeps_its_opacity() {
-        for (alpha, nodata) in [([1.0, 0.0, 1.0], None), ([255.0, 0.0, 128.0], None), ([1.0, 0.0, 1.0], Some(255.0))] {
+    fn a_float_or_signed_byte_alpha_keeps_its_opacity() {
+        for (kind, alpha, nodata) in [
+            ("Float32", [1.0, 0.0, 1.0], None),
+            ("Float32", [255.0, 0.0, 128.0], None),
+            ("Float32", [1.0, 0.0, 1.0], Some(255.0)),
+            ("Int8", [127.0, 0.0, 64.0], None),
+            ("Int8", [127.0, 0.0, 64.0], Some(255.0)),
+        ] {
+            let source = crate::raster::alpha_max(kind);
             let bands = vec![vec![10.0, 20.0, 30.0], vec![40.0; 3], vec![50.0; 3], alpha.to_vec()];
-            let r = utm(3, 1, bands, ColorHint::Rgb { alpha: true }, "Float32", nodata);
+            let r = utm(3, 1, bands, ColorHint::Rgb { alpha: true }, kind, nodata);
             let back = geotiff::read(Cursor::new(write(&r, 0).unwrap()), "back").unwrap();
             let opacity =
                 |r: &Raster, i: usize| ((r.bands[3].data[i] / crate::raster::alpha_max(&r.data_type)).clamp(0.0, 1.0) * 255.0).round();
             for i in 0..3 {
-                assert_eq!(back.bands[0].data[i], r.bands[0].data[i], "{alpha:?} {nodata:?}");
-                assert_eq!(opacity(&back, i), opacity(&r, i), "{alpha:?} {nodata:?}");
+                assert_eq!(back.bands[0].data[i], r.bands[0].data[i], "{kind} {alpha:?} {nodata:?}");
+                assert_eq!(opacity(&back, i), opacity(&r, i), "{kind} {alpha:?} {nodata:?}");
             }
             // Grey with alpha is planned apart from colour.
-            let r = utm(3, 1, vec![vec![10.0, 20.0, 30.0], alpha.to_vec()], ColorHint::GrayAlpha, "Float32", nodata);
+            let r = utm(3, 1, vec![vec![10.0, 20.0, 30.0], alpha.to_vec()], ColorHint::GrayAlpha, kind, nodata);
             let back = geotiff::read(Cursor::new(write(&r, 0).unwrap()), "back").unwrap();
             let opaque = crate::raster::alpha_max(&back.data_type);
             for (i, a) in alpha.iter().enumerate() {
-                assert_eq!((back.bands[1].data[i] / opaque * 255.0).round(), (a.min(1.0) * 255.0).round(), "grey {alpha:?} {nodata:?}");
+                assert_eq!(
+                    (back.bands[1].data[i] / opaque * 255.0).round(),
+                    ((a / source).min(1.0) * 255.0).round(),
+                    "grey {kind} {alpha:?} {nodata:?}"
+                );
             }
         }
     }
@@ -3193,19 +3240,25 @@ mod tests {
         let value = |x: u32, y: u32| if (x * 7 + y * 3).is_multiple_of(97) { f32::NAN } else { (x as f32) * 0.5 - (y as f32) * 0.25 };
         let data: Vec<f32> = (0..h).flat_map(|y| (0..w).map(move |x| value(x, y))).collect();
         let template = utm(1, 1, vec![vec![0.0]], ColorHint::Gray, "Float32", Some(-9999.0));
-        let mut out = Cursor::new(Vec::new());
-        let mut stream = TileStream::new(&template, w, h, Samples::Floats, &mut out).unwrap();
-        let mut at = 0usize;
-        for rows in [1usize, 300, 511, 7, 281] {
-            let n = rows * w as usize;
-            stream.put(&data[at..at + n]).unwrap();
-            at += n;
-        }
-        assert!(stream.put(&data[..w as usize]).is_err(), "a row past the image");
-        let (info, kept) = stream.finish().unwrap();
-        assert_eq!(info.levels, vec![(1300, 1100), (650, 550), (325, 275)]);
-        assert!(kept.is_none(), "nothing kept unless asked");
-        let bytes = out.into_inner();
+        let write = |threads| {
+            crate::threads::within_share(threads, usize::MAX, || {
+                let mut out = Cursor::new(Vec::new());
+                let mut stream = TileStream::new(&template, w, h, Samples::Floats, &mut out).unwrap();
+                let mut at = 0usize;
+                for rows in [1usize, 300, 511, 7, 281] {
+                    let n = rows * w as usize;
+                    stream.put(&data[at..at + n]).unwrap();
+                    at += n;
+                }
+                assert!(stream.put(&data[..w as usize]).is_err(), "a row past the image");
+                let (info, kept) = stream.finish().unwrap();
+                assert_eq!(info.levels, vec![(1300, 1100), (650, 550), (325, 275)]);
+                assert!(kept.is_none(), "nothing kept unless asked");
+                out.into_inner()
+            })
+        };
+        let bytes = write(4);
+        assert!(bytes == write(1), "tile and overview bytes depend on thread count");
         let back = geotiff::read(Cursor::new(&bytes), "back").unwrap();
         assert_eq!((back.width, back.height, back.nodata, back.transform), (w, h, Some(-9999.0), template.transform));
         for y in 0..h {
@@ -3846,8 +3899,14 @@ mod tests {
             (utm(4, 4, (0..2).map(grey).collect(), ColorHint::GrayAlpha, "Float32", None), 0),
             (utm(4, 4, (0..3).map(bytes).collect(), ColorHint::Rgb { alpha: false }, "UInt8", None), 0),
             (utm(4, 4, (0..4).map(grey).collect(), ColorHint::Rgb { alpha: true }, "Float32", None), 0),
+            (utm(4, 4, (0..4).map(bytes).collect(), ColorHint::Rgb { alpha: false }, "UInt8", None), 0),
+            (utm(4, 4, (0..5).map(bytes).collect(), ColorHint::Rgb { alpha: false }, "UInt8", None), 0),
+            (utm(4, 4, (0..5).map(bytes).collect(), ColorHint::Rgb { alpha: true }, "UInt8", None), 0),
+            (utm(4, 4, vec![bytes(1)], ColorHint::Palette(vec![[9, 9, 9, 255]; 256]), "UInt8", None), 0),
         ];
         for (i, (r, band)) in cases.iter().enumerate() {
+            assert_eq!(written_bands(r, *band).unwrap(), plan(r, *band).unwrap().bands, "case {i}");
+            assert_eq!(bands_written(r, *band).unwrap(), plan(r, *band).unwrap().bands, "case {i}");
             let back = |bytes: Vec<u8>| geotiff::read(Cursor::new(bytes), "back").unwrap().band_count();
             assert_eq!(geotiff::written_bands(r, *band).len(), back(geotiff::write(r, *band).unwrap()), "GeoTIFF, case {i}");
             assert_eq!(written_bands(r, *band).unwrap().len(), back(write(r, *band).unwrap()), "COG, case {i}");
@@ -3884,6 +3943,37 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
         write_file(&r, 0, &path).unwrap();
         assert!(geotiff::write(&r, 0).is_ok());
+    }
+
+    /// The look for fractions in an 8- or 16-bit raster stops at Cancel, on one thread and on
+    /// several, under an alpha too, and never answers for cells it didn't see. Which bands an
+    /// export wrote is still said after a Cancel: the file is there by then.
+    #[test]
+    fn a_cancel_stops_the_look_for_fractions() {
+        use crate::progress::{install, tests::Counted};
+        let cancelling = |n| install(Some(std::sync::Arc::new(Counted { after_checks: Some(n), ..Default::default() })));
+        // 2.25 million cells; the second raster's statistics list its values, so only the cells
+        // its alpha hides are looked at.
+        let n = 1500 * 1500;
+        let many: Vec<f32> = (0..n).map(|i| (i % 300) as f32).collect();
+        let grey = utm(1500, 1500, vec![many], ColorHint::Gray, "UInt16", None);
+        let listed =
+            utm(1500, 1500, vec![vec![7.0; n], (0..n).map(|i| (i % 2) as f32 * 65_535.0).collect()], ColorHint::GrayAlpha, "UInt16", None);
+        assert!(grey.bands[0].stats.categories.is_none() && listed.bands[0].stats.categories.is_some());
+        for r in [&grey, &listed] {
+            for threads in [1, 4] {
+                let look = || crate::threads::within_share(threads, usize::MAX, || whole_cells(r, 0, 65_535.0));
+                assert!(look().unwrap());
+                for checks in [0, 1] {
+                    let _g = cancelling(checks);
+                    assert!(matches!(look(), Err(DataError::Cancelled)), "{threads} threads, {checks} checks");
+                }
+            }
+            let _g = cancelling(0);
+            assert!(matches!(write(r, 0), Err(DataError::Cancelled)));
+            assert!(matches!(plan_with(r, 0, ExportOptions::default()), Err(DataError::Cancelled)));
+            assert_eq!(written_bands(r, 0).unwrap().len(), r.band_count());
+        }
     }
 
     /// Pieces made on several threads, the later ones sooner, are written in their order; the
