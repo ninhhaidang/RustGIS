@@ -106,7 +106,10 @@ The commands do the same: `stac.collections` (`"url"`), `stac.search` (`"collect
 `"properties": true` for the scalar item properties rather than just date and cloud cover; see
 [Searching by shape](#searching-by-shape) for `"intersects"` and `"buffer"`),
 and `stac.addAsset` with an item returned by `stac.search` (`"item"`) or an item's address
-(`"url"`) and `"asset"`. API searches return one page and a `"next"` address when there is another:
+(`"url"`) and `"asset"`. API searches return one page and a `"next"` address when there is another.
+`stac.collections` lists the collections an API sends at once, at most 2,000. When the API has more
+pages of them, a notice says so, with their number if the API gives it, and the answer has
+`"truncated": true`. A search, and an asset added from an item it found:
 
 ```sh
 rustgis-cli run --cmd 'stac.search={"collections":"sentinel-2-c1-l2a","bbox":[7.4,46.9,7.5,47],"datetime":"2024-07-01/2024-07-31","maxCloud":20}' --cmd 'stac.addAsset={"url":"https://earth-search.aws.element84.com/v1/collections/sentinel-2-c1-l2a/items/S2B_T32TLS_20240727T103439_L2A","asset":"scl"}'
