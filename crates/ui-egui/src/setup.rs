@@ -40,6 +40,16 @@ const PARTS: [(&str, &str, bool); 13] = [
     ("extensions", "Extensions turned on or off", true),
 ];
 
+/// The setups that come with RustGIS: their id, their name, and the tabs they show beside Settings
+/// and Help.
+const BUILT_IN: [(&str, &str, &[&str]); 2] =
+    [("explore", "Explore a Map", &["Home", "View"]), ("make", "Make a Map", &["Home", "Style", "Labeling", "Publish"])];
+
+/// The parts a user can keep as their own whatever setup is opened, and the preference that holds
+/// those chosen.
+const OWN_PARTS: [&str; 5] = ["theme", "scale", "language", "worldview", "units"];
+const MINE: &str = "setup_mine";
+
 /// The preferences that hold the ribbon's hidden tabs and groups, which Show Everything sets aside.
 const RIBBON: [&str; 2] = ["hidden_tabs", "hidden_groups"];
 
@@ -79,6 +89,8 @@ pub struct SetupState {
     extensions: Rc<RefCell<BTreeSet<String>>>,
     /// Save Setup's window, while it is open.
     saving: Option<Saving>,
+    /// The parts no setup changes, as last chosen, where the preference couldn't be saved.
+    mine: Option<String>,
 }
 
 struct Active {
@@ -94,11 +106,22 @@ struct Active {
 struct Saving {
     name: String,
     parts: Vec<(&'static str, &'static str, bool)>,
+    /// What its ribbon hides, at first what the ribbon hides now.
+    hidden: ribbon::HiddenOnRibbon,
 }
 
 impl SetupState {
     pub fn name(&self) -> Option<&str> {
         self.active.as_ref().map(|a| a.name.as_str())
+    }
+
+    /// Reads of the preferences `own` with those the setup in use names, if one is, read before them.
+    pub(crate) fn over(&self, own: impl Fn(&str) -> Option<String> + 'static) -> Box<dyn Fn(&str) -> Option<String>> {
+        let over = self.overlay.clone();
+        Box::new(move |key| {
+            let named = over.borrow().get(key).cloned();
+            named.or_else(|| own(key))
+        })
     }
 
     fn everything(&self) -> bool {
@@ -117,6 +140,8 @@ struct Read {
     extensions: BTreeSet<String>,
     /// What it names that isn't here, or that can't be used.
     skipped: Vec<String>,
+    /// The parts it names that the user keeps as their own.
+    mine: BTreeSet<&'static str>,
 }
 
 impl Read {
@@ -136,14 +161,16 @@ impl Read {
     }
 }
 
-/// `ui.setup`: `{"open": path}` or `{"save": path, "name", "parts"}` (`true` in place of the path
-/// asks for the file), `{"everything": bool}`, `{"keep": true}` or `{"leave": true}`. With none, it
-/// changes nothing. Returns the setup in use.
+/// `ui.setup`: `{"open": path}` or `{"save": path, "name", "parts", "tabs", "groups"}` (`true` in
+/// place of the path asks for the file; the ribbon it saves is the one in use, or the `tabs` and
+/// `groups` to show, as the file has them), `{"builtIn": id}`, `{"everything": bool}`,
+/// `{"keep": true}`, `{"leave": true}` or `{"mine": [part]}`, the parts no setup changes. With
+/// none, it changes nothing. Returns the setup in use.
 pub(crate) fn command(app: &mut RustGisApp, p: &Value) -> Result<Value, String> {
-    const ACTIONS: [&str; 5] = ["open", "save", "everything", "keep", "leave"];
+    const ACTIONS: [&str; 7] = ["open", "save", "builtIn", "everything", "keep", "leave", "mine"];
     let given: Vec<&str> = ACTIONS.into_iter().filter(|a| p.get(a).is_some_and(|v| !v.is_null())).collect();
     if given.len() > 1 {
-        return Err(tl!("ui.setup takes one of open, save, everything, keep and leave").into());
+        return Err(tl!("ui.setup takes one of open, save, builtIn, everything, keep, leave and mine").into());
     }
     if app.embedded && !given.is_empty() {
         return Err(tl!("An embedded RustGIS takes no setups").into());
@@ -153,11 +180,17 @@ pub(crate) fn command(app: &mut RustGisApp, p: &Value) -> Result<Value, String> 
         match (action, value) {
             ("open", Value::Bool(true)) => return ask_open(app),
             ("open", Value::String(path)) if !path.trim().is_empty() => open_file(app, path.trim())?,
-            ("save", Value::Bool(true)) if p.get("name").is_none() && p.get("parts").is_none() => {
-                app.setup.saving = Some(Saving { name: app.setup.name().unwrap_or_default().to_string(), parts: parts(app) });
+            ("save", Value::Bool(true)) if ["name", "parts", "tabs", "groups"].iter().all(|k| p.get(k).is_none_or(Value::is_null)) => {
+                app.setup.saving = Some(Saving {
+                    name: app.setup.name().unwrap_or_default().to_string(),
+                    parts: parts(app),
+                    hidden: (app.ui.hidden_tabs.clone(), app.ui.hidden_groups.clone()),
+                });
             }
             ("save", Value::Bool(true)) => return save(app, p, None),
             ("save", Value::String(path)) if !path.trim().is_empty() => return save(app, p, Some(path.trim())),
+            ("builtIn", id) => open_built_in(app, id)?,
+            ("mine", list) => set_mine(app, list)?,
             ("everything", Value::Bool(on)) => show_everything(app, *on)?,
             ("keep", Value::Bool(true)) => keep(app)?,
             ("leave", Value::Bool(true)) => leave(app)?,
@@ -167,7 +200,51 @@ pub(crate) fn command(app: &mut RustGisApp, p: &Value) -> Result<Value, String> 
             _ => return Err(i18n::fmt("{action} must be true or false, and keep and leave take only true", &[("action", action)])),
         }
     }
-    Ok(json!({"name": app.setup.name(), "everything": app.setup.everything()}))
+    Ok(json!({"name": app.setup.name(), "everything": app.setup.everything(), "mine": mine(app)}))
+}
+
+/// Opens the setup of [`BUILT_IN`] named `id`, as its file would be: with every group of its tabs.
+fn open_built_in(app: &mut RustGisApp, id: &Value) -> Result<(), String> {
+    let (_, name, tabs) = BUILT_IN.iter().find(|(i, ..)| id.as_str() == Some(*i)).ok_or_else(|| {
+        let ids = BUILT_IN.map(|(id, ..)| id).join(", ");
+        i18n::fmt("builtIn is one of: {names}", &[("names", &ids)])
+    })?;
+    let setup = json!({"format": FORMAT, "version": VERSION, "name": tl!(*name), "interface": {"tabs": tabs, "groups": {}, "tab": "Home"}});
+    open_text(app, tl!(*name), tl!(*name), &setup.to_string())
+}
+
+/// The parts no setup changes. Read as they are saved, so another window's choice counts too.
+fn mine(app: &RustGisApp) -> Vec<&'static str> {
+    let saved = saved_mine(app);
+    OWN_PARTS.into_iter().filter(|part| saved.split(',').any(|s| s == *part)).collect()
+}
+
+/// What [`mine`] is read from: names between commas, those of a newer version too.
+fn saved_mine(app: &RustGisApp) -> String {
+    app.setup.mine.clone().or_else(|| app.services.load_pref.as_ref()?(MINE)).unwrap_or_default()
+}
+
+/// Sets the parts no setup changes. The setup in use stays as it is.
+fn set_mine(app: &mut RustGisApp, list: &Value) -> Result<(), String> {
+    let known = |v: &Value| OWN_PARTS.into_iter().find(|part| v.as_str() == Some(*part));
+    let parts: Option<Vec<&str>> = list.as_array().and_then(|list| list.iter().map(known).collect());
+    let parts = parts.ok_or_else(|| i18n::fmt("mine is a list of: {names}", &[("names", &OWN_PARTS.join(", "))]))?;
+    // Each once, in one order, and after them those only a newer version knows, which stay.
+    let was = saved_mine(app);
+    let newer = was.split(',').filter(|part| !part.is_empty() && !OWN_PARTS.contains(part));
+    let parts = OWN_PARTS.into_iter().filter(|part| parts.contains(part)).chain(newer).collect::<Vec<_>>().join(",");
+    if let Some(save) = &app.services.save_pref {
+        save(MINE, &parts);
+    }
+    // A browser may refuse to save it: the choice then lasts while the app is open.
+    let saved = app.services.load_pref.as_ref().and_then(|load| load(MINE));
+    app.setup.mine = (saved.as_ref() != Some(&parts)).then_some(parts);
+    Ok(())
+}
+
+/// The name of `part`, as Save Setup has it.
+fn part_label(part: &str) -> &'static str {
+    PARTS.iter().find(|(id, ..)| *id == part).map_or("", |(_, label, _)| tl!(*label))
 }
 
 fn ask_open(app: &mut RustGisApp) -> Result<Value, String> {
@@ -187,14 +264,15 @@ fn ask_open(app: &mut RustGisApp) -> Result<Value, String> {
 }
 
 /// Whether a file of this name is a setup.
-pub(crate) fn is_setup(name: &str) -> bool {
+pub fn is_setup(name: &str) -> bool {
     std::path::Path::new(name.trim()).extension().is_some_and(|e| e.eq_ignore_ascii_case(EXT))
 }
 
 pub(crate) fn open_file(app: &mut RustGisApp, path: &str) -> Result<(), String> {
     let path = std::path::Path::new(path);
     let text = theme::read_text(path).map_err(|e| cant_open(&path.display().to_string(), &too_large(e)))?;
-    open_text(app, &path.display().to_string(), &text)
+    let file = path.display().to_string();
+    open_text(app, &file, &stem(&file), &text)
 }
 
 /// Why the setup `file` of `size` bytes isn't read, when it is too large: the browser asks before
@@ -203,13 +281,39 @@ pub fn file_too_large(file: &str, size: f64) -> Option<String> {
     (is_setup(file) && size > theme::MAX_THEME_BYTES as f64).then(|| cant_open(file, tl!("it is too large to be a setup")))
 }
 
+/// The most bytes a setup may have: what is asked of a web address.
+pub const MAX_BYTES: usize = theme::MAX_THEME_BYTES as usize;
+
+/// Opens the setup at the web address `url` (the web app's `?setup=`), given what the address
+/// answered.
+pub(crate) fn open_link(app: &mut RustGisApp, url: &str, fetched: Result<Vec<u8>, String>) -> Result<(), String> {
+    // Without the query: a signed address holds its key there.
+    let shown = rustgis_engine::sources::address_in_message(url);
+    let bytes = fetched.map_err(|e| {
+        // The reason can hold the address, key and all. Its code, if any, stays first.
+        let said = rustgis_engine::sources::message_with_address(url, &e);
+        let said = rustgis_engine::data::error::Fail::from_legacy(said);
+        let reason = said.body().strip_prefix(&shown).and_then(|r| r.strip_prefix(": ")).unwrap_or(said.body());
+        let text = cant_open(&shown, reason);
+        match said.code() {
+            Some(code) => code.message(text),
+            None => text,
+        }
+    })?;
+    if bytes.len() > MAX_BYTES {
+        return Err(cant_open(&shown, tl!("it is too large to be a setup")));
+    }
+    let text = std::str::from_utf8(&bytes).map_err(|e| cant_open(&shown, &e.to_string()))?;
+    open_text(app, &shown, &link_stem(url), text)
+}
+
 /// Opens a setup the browser or a phone gave as bytes.
 pub(crate) fn open_bytes(app: &mut RustGisApp, file: &str, bytes: &[u8]) -> Result<(), String> {
     if let Some(why) = file_too_large(file, bytes.len() as f64) {
         return Err(why);
     }
     let text = std::str::from_utf8(bytes).map_err(|e| cant_open(file, &e.to_string()))?;
-    open_text(app, file, text)
+    open_text(app, file, &stem(file), text)
 }
 
 fn cant_open(file: &str, reason: &str) -> String {
@@ -229,15 +333,29 @@ fn parse(text: &str) -> Result<Value, String> {
     }
 }
 
-/// Applies the setup in `text` until the app closes, in place of one already in use.
-fn open_text(app: &mut RustGisApp, file: &str, text: &str) -> Result<(), String> {
+/// The name a setup file gives a setup that has none of its own.
+fn stem(file: &str) -> String {
+    std::path::Path::new(file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// The same for one at the web address `url`: empty when it names no setup file, as its last part
+/// is then a folder or the host.
+fn link_stem(url: &str) -> String {
+    let path = url.split(['?', '#']).next().unwrap_or_default();
+    // Its spaces and accents are escaped.
+    if is_setup(path) { rustgis_engine::data::address::percent_decode(&stem(path)) } else { String::new() }
+}
+
+/// Applies the setup in `text` until the app closes, in place of one already in use. `stem` names
+/// it when the setup has no name of its own.
+fn open_text(app: &mut RustGisApp, file: &str, stem: &str, text: &str) -> Result<(), String> {
     if app.embedded {
         return Err(tl!("An embedded RustGIS takes no setups").into());
     }
     // Checked whole before anything changes, the setup in use included.
     let setup = parse(text).map_err(|reason| cant_open(file, &reason))?;
-    let stem = || std::path::Path::new(file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let name = setup.get("name").and_then(Value::as_str).map(clean_name).filter(|n| !n.is_empty()).unwrap_or_else(|| clean_name(&stem()));
+    let name = setup.get("name").and_then(Value::as_str).map(clean_name).filter(|n| !n.is_empty());
+    let name = name.or_else(|| Some(clean_name(stem)).filter(|n| !n.is_empty())).unwrap_or_else(|| tl!("Setup").to_string());
     // What the setup before it changed goes first: this one's gaps are the user's own.
     if app.setup.active.is_some() {
         leave(app)?;
@@ -250,7 +368,7 @@ fn open_text(app: &mut RustGisApp, file: &str, text: &str) -> Result<(), String>
     lay_over(app);
     let mut read = Read::default();
     // The extensions first: they bring tabs the setup may name.
-    read_settings(app, &mut read, &setup);
+    read_settings(app, &mut read, &setup, &mine(app));
     if let Some(on) = read.prefs.get(crate::extensionsui::SETTING) {
         *app.setup.extensions.borrow_mut() = std::mem::take(&mut read.extensions);
         app.setup.overlay.borrow_mut().insert(crate::extensionsui::SETTING.into(), on.clone());
@@ -293,6 +411,10 @@ fn open_text(app: &mut RustGisApp, file: &str, text: &str) -> Result<(), String>
         );
         app.session.notify(text, false);
     }
+    if !read.mine.is_empty() {
+        let names = read.mine.iter().map(|part| part_label(part)).collect::<Vec<_>>().join(", ");
+        app.session.notify(i18n::fmt("Kept as yours, and not as in the setup: {names}", &[("names", &names)]), false);
+    }
     Ok(())
 }
 
@@ -321,11 +443,8 @@ fn lay_over(app: &mut RustGisApp) {
     }
     let load: Option<Load> = app.services.load_pref.take().map(Rc::from);
     let save: Option<Save> = app.services.save_pref.take().map(Rc::from);
-    let (over, own) = (app.setup.overlay.clone(), load.clone());
-    app.services.load_pref = Some(Box::new(move |key| {
-        let named = over.borrow().get(key).cloned();
-        named.or_else(|| own.as_ref().and_then(|load| load(key)))
-    }));
+    let own = load.clone();
+    app.services.load_pref = Some(app.setup.over(move |key| own.as_ref().and_then(|load| load(key))));
     let (over, own, own_load, extensions) = (app.setup.overlay.clone(), save.clone(), load.clone(), app.setup.extensions.clone());
     app.services.save_pref = Some(Box::new(move |key, value| {
         if let Some(named) = over.borrow_mut().get_mut(key) {
@@ -366,9 +485,16 @@ fn own_pref(app: &RustGisApp, key: &str) -> Option<String> {
     app.setup.own.as_ref().and_then(|(load, _)| load.as_ref()).and_then(|load| load(key))
 }
 
-fn read_settings(app: &RustGisApp, read: &mut Read, setup: &Value) {
+/// Reads the settings of `setup`, except the parts that are `mine`: those are only noted in
+/// `read.mine`.
+fn read_settings(app: &RustGisApp, read: &mut Read, setup: &Value, mine: &[&'static str]) {
     let Some(settings) = part(read, setup, "settings") else { return };
     for (key, value) in settings {
+        let named_part = if key == "worldviewDetail" { "worldview" } else { key };
+        if let Some(part) = mine.iter().find(|part| **part == named_part) {
+            read.mine.insert(part);
+            continue;
+        }
         let text = value.as_str().map(str::trim);
         let used = match key.as_str() {
             "theme" => match text {
@@ -707,6 +833,9 @@ fn keep(app: &mut RustGisApp) -> Result<(), String> {
         save(&key, &value);
     }
     app.ui.hidden_groups_unreadable = groups_unreadable;
+    if groups_unreadable {
+        app.ui.hidden_groups_unsaved = app.ui.hidden_groups.clone();
+    }
     app.extensions.unreadable = extensions_unreadable;
     app.set_new_map_look();
     app.session.notify(i18n::fmt("The settings of the setup {name} are your own now.", &[("name", &name)]), false);
@@ -762,7 +891,8 @@ fn replaceable(app: &mut RustGisApp, path: &std::path::Path) -> Result<(), Strin
     let setup = parse(&text)?;
     // Read with every extension on: the tab and groups of one that is off are ones this version knows.
     let was = app.session.replace_extensions(extensions::State::default());
-    read_settings(app, &mut read, &setup);
+    // All of it counts, also what the user keeps as their own.
+    read_settings(app, &mut read, &setup, &[]);
     read_map(&mut read, &setup);
     read_interface(app, &mut read, &setup);
     app.session.replace_extensions(was);
@@ -796,9 +926,14 @@ fn save(app: &mut RustGisApp, p: &Value, path: Option<&str>) -> Result<Value, St
             .ok_or_else(|| i18n::fmt("parts is a list of: {names}", &[("names", &known.join(", "))]))?,
         Some(_) => return Err(i18n::fmt("parts is a list of: {names}", &[("names", &known.join(", "))])),
     };
+    let hidden = match asked_ribbon(app, p)? {
+        Some(_) if !chosen.contains(&"ribbon") => return Err(tl!("tabs and groups need the ribbon part").into()),
+        Some(hidden) => hidden,
+        None => (app.ui.hidden_tabs.clone(), app.ui.hidden_groups.clone()),
+    };
     let stem = path.and_then(|p| std::path::Path::new(p).file_stem()).map(|s| clean_name(&s.to_string_lossy()));
     let name = Some(name).filter(|n| !n.is_empty()).or(stem).unwrap_or_else(|| tl!("Setup").to_string());
-    let text = format!("{:#}\n", to_file(app, &name, &chosen));
+    let text = format!("{:#}\n", to_file(app, &name, &chosen, &hidden));
     let write = |app: &mut RustGisApp, path: &str, text: &str| {
         // A file there is written over only when it is a setup this version reads whole: what a newer
         // one wrote would be lost.
@@ -830,28 +965,74 @@ fn save(app: &mut RustGisApp, p: &Value, path: Option<&str>) -> Result<Value, St
     app.ask_save(&file, &[EXT], tl!("RustGIS setup"), move |app, picked| picked.map_or(Ok(Value::Null), |path| write(app, &path, &text)))
 }
 
-/// The setup file of what is set now, with the `chosen` parts. Every value is one of RustGIS's own
-/// names, a number or the name of the theme, so no path, password or connection can be in it; what
-/// is a plugin's is left out.
-fn to_file(app: &RustGisApp, name: &str, chosen: &[&str]) -> Value {
+/// What the ribbon to save hides, when the command names the `tabs` and `groups` it shows (as a
+/// setup file does). They stand in for the user's own ribbon: with only one of them, the other hides
+/// nothing. A name that isn't here is refused: it would be lost from the file.
+fn asked_ribbon(app: &RustGisApp, p: &Value) -> Result<Option<ribbon::HiddenOnRibbon>, String> {
+    let given = ["tabs", "groups"].into_iter().filter_map(|k| p.get(k).filter(|v| !v.is_null()).map(|v| (k.to_string(), v.clone())));
+    let interface: Map<String, Value> = given.collect();
+    if interface.is_empty() {
+        return Ok(None);
+    }
+    let lists = |v: &Value| v.as_object().is_some_and(|by_tab| by_tab.values().all(Value::is_array));
+    if interface.iter().any(|(key, v)| if key == "tabs" { !v.is_array() } else { !lists(v) }) {
+        return Err(tl!("tabs is a list of tabs, and groups has a list of groups for each tab").into());
+    }
+    let mut read = Read::default();
+    // What is a plugin's is known here, but no setup holds it.
+    let by_tab = interface.get("groups").and_then(Value::as_object);
+    let in_groups = by_tab
+        .into_iter()
+        .flatten()
+        .flat_map(|(tab, list)| list.as_array().into_iter().flatten().filter_map(Value::as_str).chain([tab.as_str()]));
+    let in_tabs = interface.get("tabs").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+    in_tabs.chain(in_groups).filter(|name| name.starts_with("plugin:")).for_each(|name| read.skip(name));
+    read_interface(app, &mut read, &json!({"interface": interface}));
+    if !read.skipped.is_empty() {
+        return Err(i18n::fmt("No such tab or group: {names}", &[("names", &read.names())]));
+    }
+    let tabs = read.prefs.get("hidden_tabs").map(|t| t.split(',').filter(|t| !t.is_empty()).map(String::from).collect());
+    let groups = read.prefs.get("hidden_groups").and_then(|t| serde_json::from_str(t).ok());
+    Ok(Some((tabs.unwrap_or_default(), groups.unwrap_or_default())))
+}
+
+/// The tabs and groups that show with those `hidden`, as a setup file has them: a tab is among the
+/// groups only when it hides one. Nothing of plugins.
+fn shown_on_ribbon(app: &RustGisApp, (hidden_tabs, hidden_groups): &ribbon::HiddenOnRibbon) -> (Vec<String>, Map<String, Value>) {
+    let tabs = own_tabs(app).into_iter().map(|(id, _)| id);
+    let mut by_tab = Map::new();
+    for tab in tabs.clone() {
+        let hidden = |g: &str| hidden_groups.iter().any(|(t, h)| *t == tab && h == g);
+        let all: Vec<(String, String)> = own_groups(app, &tab);
+        if all.iter().any(|(id, _)| hidden(id)) {
+            by_tab.insert(tab.clone(), all.into_iter().map(|(id, _)| id).filter(|id| !hidden(id)).collect());
+        }
+    }
+    (tabs.filter(|t| !hidden_tabs.contains(t)).collect(), by_tab)
+}
+
+/// The tabs a setup can hide, as (id, caption): not those that always show, nor plugins'.
+fn own_tabs(app: &RustGisApp) -> Vec<(String, String)> {
+    let mut tabs = ribbon::all_tabs(app);
+    tabs.retain(|(id, _)| !ribbon::FIXED_TABS.contains(&id.as_str()) && !id.starts_with("plugin:"));
+    tabs
+}
+
+/// The groups of `tab` a setup can hide, as (id, caption): none of plugins'.
+fn own_groups(app: &RustGisApp, tab: &str) -> Vec<(String, String)> {
+    groups::of_tab(app, tab).into_iter().filter(|(id, _)| !id.starts_with("plugin:")).collect()
+}
+
+/// The setup file of what is set now, with the `chosen` parts and a ribbon without what is
+/// `hidden`. Every value is one of RustGIS's own names, a number or the name of the theme, so no
+/// path, password or connection can be in it; what is a plugin's is left out.
+fn to_file(app: &RustGisApp, name: &str, chosen: &[&str], hidden: &ribbon::HiddenOnRibbon) -> Value {
     let has = |id: &str| chosen.contains(&id);
     let ui = &app.ui;
     let (mut interface, mut map, mut settings) = (Map::new(), Map::new(), Map::new());
     if has("ribbon") {
-        let tabs: Vec<String> = ribbon::all_tabs(app)
-            .into_iter()
-            .map(|(id, _)| id)
-            .filter(|id| !ribbon::FIXED_TABS.contains(&id.as_str()) && !id.starts_with("plugin:"))
-            .collect();
-        let mut by_tab = Map::new();
-        for tab in &tabs {
-            let hidden = |g: &str| ui.hidden_groups.iter().any(|(t, h)| t == tab && h == g);
-            let all: Vec<(String, String)> = groups::of_tab(app, tab).into_iter().filter(|(id, _)| !id.starts_with("plugin:")).collect();
-            if all.iter().any(|(id, _)| hidden(id)) {
-                by_tab.insert(tab.clone(), all.into_iter().map(|(id, _)| id).filter(|id| !hidden(id)).collect());
-            }
-        }
-        interface.insert("tabs".into(), tabs.into_iter().filter(|t| !ui.hidden_tabs.contains(t)).collect());
+        let (tabs, by_tab) = shown_on_ribbon(app, hidden);
+        interface.insert("tabs".into(), json!(tabs));
         interface.insert("groups".into(), Value::Object(by_tab));
     }
     if has("quickAccess") {
@@ -963,6 +1144,50 @@ pub(crate) fn menu(app: &mut RustGisApp, ui: &mut Ui) {
     row(ui, app, tl!("Leave This Setup"), json!({"leave": true}));
 }
 
+/// The setups that come with RustGIS, one a row (Settings › Setup › Built-in Setups).
+pub(crate) fn built_in_menu(app: &mut RustGisApp, ui: &mut Ui) {
+    for (id, name, _) in BUILT_IN {
+        if ui.button(tl!(name)).clicked() {
+            let _ = app.run_said("ui.setup", json!({"builtIn": id}));
+            ui.close();
+        }
+    }
+}
+
+/// The parts no setup changes, a checkbox each (Settings › Setup › Always Mine).
+pub(crate) fn mine_menu(app: &mut RustGisApp, ui: &mut Ui) {
+    let mut chosen = mine(app);
+    for part in OWN_PARTS {
+        let mut on = chosen.contains(&part);
+        if ui.checkbox(&mut on, part_label(part)).on_hover_text(tl!("Counts from the next setup you open.")).clicked() {
+            if on {
+                chosen.push(part);
+            } else {
+                chosen.retain(|p| *p != part);
+            }
+            let _ = app.run_said("ui.setup", json!({"mine": chosen}));
+        }
+    }
+}
+
+/// The tabs and groups the setup being saved will show. The ribbon itself stays as it is.
+fn ribbon_editor(app: &RustGisApp, ui: &mut Ui, hidden: &mut ribbon::HiddenOnRibbon) {
+    egui::CollapsingHeader::new(tl!("Choose the tabs and groups")).show(ui, |ui| {
+        ui.weak(tl!("For the setup only: your ribbon stays as it is."));
+        match ribbon::ribbon_tree(ui, &own_tabs(app), |tab| own_groups(app, tab), hidden) {
+            Some((tab, None)) => match hidden.0.iter().position(|t| *t == tab) {
+                Some(at) => drop(hidden.0.remove(at)),
+                None => hidden.0.push(tab),
+            },
+            Some((tab, Some(group))) => match hidden.1.iter().position(|(t, g)| *t == tab && *g == group) {
+                Some(at) => drop(hidden.1.remove(at)),
+                None => hidden.1.push((tab, group)),
+            },
+            None => {}
+        }
+    });
+}
+
 /// Save Setup's window, while it's open.
 pub(crate) fn show(app: &mut RustGisApp, ctx: &egui::Context) {
     let Some(mut saving) = app.setup.saving.take() else { return };
@@ -983,14 +1208,26 @@ pub(crate) fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                 let label = ui.label(tl!("Name"));
                 ui.add(egui::TextEdit::singleline(&mut saving.name).char_limit(MAX_NAME)).labelled_by(label.id);
             });
-            for (_, label, on) in &mut saving.parts {
-                ui.checkbox(on, tl!(*label));
-            }
+            // Save and Cancel stay in sight under the list, however long the tree is opened.
+            let room = (ctx.content_rect().height() - 200.0).max(80.0);
+            egui::ScrollArea::vertical().max_height(room).auto_shrink([false, true]).show(ui, |ui| {
+                for (id, label, on) in &mut saving.parts {
+                    ui.checkbox(on, tl!(*label));
+                    if *id == "ribbon" && *on {
+                        ribbon_editor(app, ui, &mut saving.hidden);
+                    }
+                }
+            });
             ui.horizontal(|ui| {
                 let any = saving.parts.iter().any(|(.., on)| *on);
                 if ui.add_enabled(any, egui::Button::new(tl!("Save…"))).clicked() {
                     let parts: Vec<&str> = saving.parts.iter().filter(|(.., on)| *on).map(|(id, ..)| *id).collect();
-                    let _ = app.run_said("ui.setup", json!({"save": true, "name": saving.name, "parts": parts}));
+                    let mut p = json!({"save": true, "name": saving.name, "parts": parts});
+                    if parts.contains(&"ribbon") {
+                        let (tabs, groups) = shown_on_ribbon(app, &saving.hidden);
+                        (p["tabs"], p["groups"]) = (json!(tabs), Value::Object(groups));
+                    }
+                    let _ = app.run_said("ui.setup", p);
                     done = true;
                 }
                 done |= ui.button(tl!("Cancel")).clicked();

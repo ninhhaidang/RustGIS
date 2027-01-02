@@ -140,6 +140,9 @@ pub struct Dialogs {
     pub(crate) ask_focus: bool,
     /// Export Features' GeoPackage destination: one of [`GPKG_MODES`]' codes (empty: a new file).
     pub gpkg_mode: &'static str,
+    /// Export Features to PostGIS ([`POSTGIS`]) replaces a table that is there. The connection typed
+    /// is in `a`, its password in `b`, the schema in `c` and the table in `d`.
+    pub pg_replace: bool,
     /// Export Features' GeoParquet version: one of [`GEOPARQUET_VERSIONS`]' codes (empty: 1.1).
     pub geoparquet: &'static str,
     /// Export Features' choice to reorder a GeoParquet's rows by location (`None`: the version's
@@ -509,6 +512,8 @@ impl Dialogs {
             "s3" => "s3",
             "zarr" => "zarr",
             "exportLayer" => "exportLayer",
+            // Export Features with PostGIS picked.
+            "pgExportLayer" => "exportLayer",
             "saveProject" => "saveProject",
             "exportOrbit" => "exportOrbit",
             other => return Err(format!("unknown dialog '{other}'")),
@@ -524,6 +529,9 @@ impl Dialogs {
         }
         if matches!(name, "gpkgSave" | "gpkgDiscard") && !s.map().layers.iter().any(|l| l.gpkg.is_some()) {
             return Err(tl!("the map has no GeoPackage layer loaded for editing (Home › Add Data › Edit GeoPackage Table…)").into());
+        }
+        if which == "pgExportLayer" && cfg!(target_arch = "wasm32") {
+            return Err(tl!("PostGIS tables are edited in the desktop app").into());
         }
         if name == "exportOrbit" && cfg!(target_arch = "wasm32") {
             return Err(tl!("exporting an orbit needs the desktop app").into());
@@ -601,7 +609,7 @@ impl Dialogs {
             // A file name can't hold a folder separator, which a project name may.
             "saveProject" => self.text = format!("{}.rgis", s.project.name.replace(['/', '\\'], "-")),
             "exportLayer" => {
-                self.mode = "geojson";
+                self.mode = if which == "pgExportLayer" { POSTGIS } else { "geojson" };
                 self.gpkg_mode = "newFile";
                 self.geoparquet = "1.1";
                 self.spatial_order = None;
@@ -609,6 +617,11 @@ impl Dialogs {
                 self.export_layer = active.map(|l| (l.id, l.instance_id()));
                 // The GeoPackage table's name.
                 self.text = active.map(|l| l.name.clone()).unwrap_or_default();
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    self.c = "public".into();
+                    self.d = rustgis_engine::data::source::postgis::plain_name(&self.text, "layer");
+                }
             }
             // The active layer when it is from PostGIS, else the first that is.
             "pgSave" | "pgDiscard" => {
@@ -1468,7 +1481,8 @@ fn closed(app: &mut RustGisApp, which: &str) {
     // The forms their own modules keep, as their Cancel drops them (a listing on its way with it).
     app.dialogs.geometry = None;
     app.dialogs.repair = None;
-    if which == "addDatabase" {
+    // The password typed.
+    if matches!(which, "addDatabase" | "exportLayer") {
         app.dialogs.b.clear();
     }
     if matches!(which, "addUrl" | "addTiles" | "addService") {
@@ -1635,6 +1649,14 @@ pub(crate) fn renamed_for_tests(app: &RustGisApp, which: &str) -> String {
 pub const GPKG_MODES: &[(&str, &str)] =
     &[("newFile", "A new GeoPackage"), ("addTable", "A new table in a GeoPackage"), ("replaceTable", "A table replaced in a GeoPackage")];
 
+/// Export Features' format that is no file: a table of a PostGIS database (`pg.exportLayer`), on
+/// the desktop.
+const POSTGIS: &str = "postgis";
+
+/// What Export Features does with the PostGIS table: (`pg.exportLayer` `replace`, label shown).
+#[cfg(not(target_arch = "wasm32"))]
+const POSTGIS_MODES: [(bool, &str); 2] = [(false, "A new table in PostGIS"), (true, "A table replaced in PostGIS")];
+
 /// The GeoParquet versions Export Features writes: (`share.exportLayer` `geoparquet`, label shown).
 pub const GEOPARQUET_VERSIONS: &[(&str, &str)] =
     &[("1.1", "GeoParquet 1.1, read by more programs"), ("2.0", "GeoParquet 2.0, faster to read by area")];
@@ -1758,18 +1780,29 @@ fn export_data(app: &mut RustGisApp, ui: &mut egui::Ui, table: bool) -> bool {
             app.dialogs.mode = "csv";
         }
         let input_label = ui.label(tl!("Format"));
-        let shown = export_formats(false).find(|(_, e)| *e == app.dialogs.mode).map(|(l, _)| l).unwrap_or("GeoJSON");
+        let postgis = app.dialogs.mode == POSTGIS;
+        let shown = export_formats(false).find(|(_, e)| *e == app.dialogs.mode).map(|(l, _)| l);
+        let shown = shown.unwrap_or(if postgis { "PostGIS" } else { "GeoJSON" });
         egui::ComboBox::from_id_salt("export_format")
             .selected_text(shown)
             .width(220.0)
+            // Every format in sight, PostGIS last.
+            .height(400.0)
             .show_ui(ui, |ui| {
                 for (label, ext) in formats() {
                     ui.selectable_value(&mut app.dialogs.mode, ext, label);
+                }
+                if !table && !web {
+                    ui.selectable_value(&mut app.dialogs.mode, POSTGIS, "PostGIS");
                 }
             })
             .response
             .labelled_by(input_label.id);
         ui.end_row();
+        #[cfg(not(target_arch = "wasm32"))]
+        if app.dialogs.mode == POSTGIS {
+            postgis_table_choice(app, ui);
+        }
         // A GeoPackage can take the layer as one more table (desktop only: the browser offers none).
         if app.dialogs.mode == "gpkg" && !web {
             let into_label = ui.label(tl!("Into"));
@@ -1824,6 +1857,15 @@ fn export_data(app: &mut RustGisApp, ui: &mut egui::Ui, table: bool) -> bool {
     if into_existing {
         ui.label(egui::RichText::new(tl!("Pick the GeoPackage next. Its other tables are kept.")).small().weak());
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.dialogs.mode == POSTGIS {
+        if app.dialogs.pg_replace {
+            let what = tl!("A table of that name is dropped first, if it holds a geometry column. Undo doesn't bring it back.");
+            ui.label(egui::RichText::new(what).small().weak());
+        }
+        postgis_connected(app, ui);
+        return buttons_enabled(app, ui, "Export", !app.dialogs.export_picking, export_to_postgis);
+    }
     let mut started = false;
     let mut submitted = false;
     let clicked = buttons_enabled(app, ui, if web { "Download" } else { "Export…" }, !app.dialogs.export_picking, |app| {
@@ -1857,6 +1899,122 @@ fn export_data(app: &mut RustGisApp, ui: &mut egui::Ui, table: bool) -> bool {
         Ok(())
     });
     clicked && (started || !submitted)
+}
+
+/// Export Features' rows for a PostGIS table: whether it is new, its schema and name, and, while
+/// no database is connected, the connection to make.
+#[cfg(not(target_arch = "wasm32"))]
+fn postgis_table_choice(app: &mut RustGisApp, ui: &mut egui::Ui) {
+    let into_label = ui.label(tl!("Into"));
+    let shown = if app.dialogs.pg_replace { POSTGIS_MODES[1].1 } else { POSTGIS_MODES[0].1 };
+    egui::ComboBox::from_id_salt("export_postgis_mode")
+        .selected_text(tl!(shown))
+        .width(220.0)
+        .show_ui(ui, |ui| {
+            for (replace, label) in POSTGIS_MODES {
+                ui.selectable_value(&mut app.dialogs.pg_replace, replace, tl!(label));
+            }
+        })
+        .response
+        .labelled_by(into_label.id);
+    ui.end_row();
+    let schema_label = ui.label(tl!("Schema"));
+    ui.add(egui::TextEdit::singleline(&mut app.dialogs.c).desired_width(220.0)).labelled_by(schema_label.id);
+    ui.end_row();
+    let table_label = ui.label(tl!("Table"));
+    let name = ui.add(egui::TextEdit::singleline(&mut app.dialogs.d).desired_width(220.0)).labelled_by(table_label.id);
+    focus_dialog_box(app, ui, name.id);
+    ui.end_row();
+    if app.session.postgis.is_some() {
+        return;
+    }
+    let connections = crate::sourcespane::connections_snapshot(app);
+    let kinds = &["postgres"];
+    if connections.iter().any(|c| kinds.contains(&c.kind.as_str())) {
+        ui.label(tl!("Saved connection"));
+        let current = crate::connectionui::picked(&connections, app.dialogs.connection.as_deref(), &app.dialogs.a);
+        let picked = crate::connectionui::picker_combo(ui, "export_postgis_saved", &connections, kinds, current);
+        ui.end_row();
+        if let Some(c) = picked {
+            app.dialogs.a.clone_from(&c.address);
+            app.dialogs.b.clear();
+            app.dialogs.error = crate::connectionui::log_in_to_database(app, &c).err();
+            app.dialogs.connection = Some(c.id);
+        }
+    }
+    let input_label = ui.label(tl!("Connection"));
+    ui.add(egui::TextEdit::singleline(&mut app.dialogs.a).hint_text("host=localhost dbname=gis user=postgres").desired_width(280.0))
+        .labelled_by(input_label.id);
+    ui.end_row();
+    let input_label = ui.label(tl!("Password"));
+    let password = egui::TextEdit::singleline(&mut app.dialogs.b).password(true).hint_text(tl!("none, or from PGPASSWORD"));
+    ui.add(password.desired_width(280.0)).labelled_by(input_label.id);
+    ui.end_row();
+}
+
+/// The database `pg.connect` connected to, which PostGIS layers are saved and exported to until
+/// RustGIS closes, and Disconnect.
+#[cfg(not(target_arch = "wasm32"))]
+fn postgis_connected(app: &mut RustGisApp, ui: &mut egui::Ui) {
+    let Some(dsn) = app.session.postgis.clone() else { return };
+    ui.horizontal(|ui| {
+        let short = rustgis_engine::data::source::duckdb::Database::Postgres(dsn).short();
+        ui.label(egui::RichText::new(crate::i18n::fmt("Connected for editing: {db}", &[("db", &short)])).weak());
+        if ui
+            .button(tl!("Disconnect"))
+            .on_hover_text(tl!("Close the connection that PostGIS layers loaded for editing save through."))
+            .clicked()
+            && let Err(e) = app.run("pg.disconnect", Value::Null)
+        {
+            app.dialogs.error = Some(e);
+        }
+    });
+}
+
+/// The `pg.exportLayer` Export Features asks for, of the layer it was opened on.
+#[cfg(not(target_arch = "wasm32"))]
+fn postgis_export(app: &RustGisApp) -> Result<Value, String> {
+    let target = app.dialogs.export_layer.map_or(Value::Null, |(id, instance)| json!({"layer": id, "instance": instance}));
+    let id = app.export_target(&target)?;
+    let d = &app.dialogs;
+    let p = json!({"layer": id, "table": d.d.trim(), "schema": d.c.trim(), "replace": d.pg_replace, "selectedOnly": d.selected_only});
+    // An empty schema isn't taken for "public": the table there could be the one replaced.
+    if d.c.trim().is_empty() {
+        return Err(tl!("Give the schema of the table").to_string());
+    }
+    if d.d.trim().is_empty() {
+        return Err(tl!("Give the table a name").to_string());
+    }
+    for (what, name) in [("schema", d.c.trim()), ("table", d.d.trim())] {
+        rustgis_engine::data::source::postgis::check_name(what, name).map_err(|e| e.to_string())?;
+    }
+    if let Some(l) = app.session.map().layer(id) {
+        rustgis_engine::cmd::share::selected_only(&p, l)?;
+    }
+    Ok(p)
+}
+
+/// Export Features to a PostGIS table: connects first when no database is connected
+/// (`pg.connect`), then writes the layer on a thread of its own (`pg.exportLayer`). A layer that is
+/// gone, an empty box, a name PostgreSQL wouldn't take and an empty selection are said before a
+/// connection is made.
+#[cfg(not(target_arch = "wasm32"))]
+fn export_to_postgis(app: &mut RustGisApp) -> Result<(), String> {
+    app.dialogs.error = None;
+    let p = postgis_export(app)?;
+    crate::exportjob::idle(app)?;
+    if app.session.postgis.is_none() {
+        let address = app.dialogs.a.trim();
+        if address.is_empty() {
+            return Err(tl!("Give the connection of a PostGIS database").to_string());
+        }
+        // On the UI thread, as Add From Database connects: the session keeps the connection, and the
+        // wait for a server that can't be reached ends by itself (`CONNECT_TIMEOUT`).
+        app.run("pg.connect", json!({"connection": address, "password": app.dialogs.b}))?;
+        // The password is the session's to keep, not the dialog's.
+        app.dialogs.b.clear();
+    }
+    app.run("pg.exportLayer", p).map(|_| ())
 }
 
 /// Add Delimited Text's separators: (code, name).
@@ -3079,6 +3237,10 @@ fn add_url(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
         tl!("GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, zipped Shapefiles, KML, GPX or GeoTIFF, up to 512 MB.")
     };
     ui.label(egui::RichText::new(hint).weak());
+    if !cfg!(target_arch = "wasm32") {
+        let packages = tl!("An ArcGIS package too (.ppkx, .mpkx, .lpkx, .mpk or .lpk), unpacked to the packages folder.");
+        ui.label(egui::RichText::new(packages).weak());
+    }
     let vector = rustgis_engine::data::source::is_remote_name(app.dialogs.text.trim());
     egui::Grid::new("url").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
         let input_label = ui.label(tl!("Address"));
@@ -3234,22 +3396,8 @@ fn add_database(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
             }
         }
     });
-    // The connection that layers loaded for editing save through, until RustGIS closes.
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(dsn) = app.session.postgis.clone() {
-        ui.horizontal(|ui| {
-            let short = rustgis_engine::data::source::duckdb::Database::Postgres(dsn).short();
-            ui.label(egui::RichText::new(crate::i18n::fmt("Connected for editing: {db}", &[("db", &short)])).weak());
-            if ui
-                .button(tl!("Disconnect"))
-                .on_hover_text(tl!("Close the connection that PostGIS layers loaded for editing save through."))
-                .clicked()
-                && let Err(e) = app.run("pg.disconnect", Value::Null)
-            {
-                app.dialogs.error = Some(e);
-            }
-        });
-    }
+    postgis_connected(app, ui);
     // The tables listed and the one chosen belong to the address they were listed for.
     if app.dialogs.listed.as_deref().is_some_and(|l| l != database(&app.dialogs.a)) {
         app.dialogs.listed = None;
@@ -3867,11 +4015,11 @@ fn buttons_with_enter(
         let submit = ui.add_enabled_ui(enabled, |ui| crate::widgets::dialog_button(ui, tl!(ok), Some(t.accent), vec2(84.0, 28.0))).inner;
         // These open with no box to type in: their button takes the focus, or Backspace and
         // Delete would remove the layer picked in the list behind (#6053).
-        // Not one of them while it shows a box (Export's table name in an existing GeoPackage).
+        // Not one of them while it shows a box (Export's table name in an existing GeoPackage or in
+        // PostGIS).
         let export_table_name = matches!(app.dialogs.open, Some("exportLayer" | "exportTable"))
             && app.services.download.is_none()
-            && app.dialogs.mode == "gpkg"
-            && !matches!(app.dialogs.gpkg_mode, "" | "newFile");
+            && (app.dialogs.mode == POSTGIS || (app.dialogs.mode == "gpkg" && !matches!(app.dialogs.gpkg_mode, "" | "newFile")));
         if enabled && !export_table_name && app.dialogs.open.is_some_and(|which| NO_BOX.contains(&which)) {
             focus_dialog_box(app, ui, submit.id);
         }
@@ -7169,7 +7317,104 @@ mod tests {
             assert_eq!(offered("GeoPackage"), !web, "web {web}");
         }
         let web: Vec<&str> = export_formats(true).map(|(_, e)| e).collect();
-        assert_eq!(web, ["geojson", "parquet", "shp", "fgb", "csv", "kml", "kmz", "gpx"]);
+        assert_eq!(web, ["geojson", "parquet", "shp", "fgb", "csv", "kml", "kmz", "gpx", "xlsx"]);
+    }
+
+    /// Export Features writes a PostGIS table on the desktop (#4886): what the dialog asks for, and
+    /// what stops it before a database is reached. The web app doesn't offer it.
+    #[test]
+    fn export_features_writes_a_new_postgis_table() {
+        use egui_kittest::kittest::Queryable;
+        let shown = |app: RustGisApp| {
+            let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 900.0)).with_max_steps(64).build_ui_state(
+                |ui, app: &mut RustGisApp| {
+                    let ctx = ui.ctx().clone();
+                    app.logic(&ctx);
+                    app.ui(ui);
+                },
+                app,
+            );
+            h.run_steps(4);
+            h
+        };
+        let mut web =
+            RustGisApp::with_sample().with_services(crate::Services { download: Some(Box::new(|_, _| Ok(()))), ..Default::default() });
+        web.session.active_layer = web.session.map().layers.first().map(|l| l.id);
+        web.run("ui.dialog", json!({"name": "exportLayer"})).unwrap();
+        let mut h = shown(web);
+        h.get_by_label("Format").click();
+        h.run_steps(4);
+        assert_eq!(h.query_all_by_label("PostGIS").count(), 0, "the web app has no PostGIS");
+
+        let mut app = RustGisApp::with_sample();
+        let id = app.session.map().layer_by_name("Cities").unwrap().id;
+        app.run("layer.rename", json!({"layer": id, "name": "2026 Big Cities"})).unwrap();
+        app.session.active_layer = Some(id);
+        app.run("ui.dialog", json!({"name": "exportLayer"})).unwrap();
+        let mut h = shown(app);
+        h.get_by_label("Format").click();
+        h.run_steps(4);
+        h.get_by_label("PostGIS").click();
+        h.run_steps(4);
+        assert_eq!(h.state().dialogs.mode, POSTGIS);
+        // Another layer selected while the dialog is open: the dialog's is the one exported.
+        h.state_mut().session.active_layer = h.state().session.map().layer_by_name("Lakes").map(|l| l.id);
+        let asked = postgis_export(h.state()).unwrap();
+        let expected = json!({"layer": id, "table": "_2026_big_cities", "schema": "public", "replace": false, "selectedOnly": false});
+        assert_eq!(asked, expected);
+        h.get_by_label("Into").click();
+        h.run_steps(4);
+        h.get_by_label("A table replaced in PostGIS").click();
+        h.run_steps(4);
+        assert_eq!(postgis_export(h.state()).unwrap()["replace"], json!(true));
+        // No connection yet, and none typed: said, with the dialog open and nothing started.
+        h.get_by_label("Connection");
+        h.get_by_label("Password");
+        let export = |h: &mut egui_kittest::Harness<'_, RustGisApp>| {
+            h.get_by_role_and_label(egui::accesskit::Role::Button, "Export").click();
+            h.run_steps(4);
+            assert_eq!(h.state().dialogs.open, Some("exportLayer"));
+            assert!(h.state().export_job.is_none());
+            h.state().dialogs.error.clone().unwrap_or_default()
+        };
+        assert_eq!(export(&mut h), "Give the connection of a PostGIS database");
+        // What the export lacks comes before the connection: nothing selected, or no table name.
+        h.state_mut().dialogs.a = "host=127.0.0.1 port=1 dbname=gis user=u".into();
+        h.state_mut().dialogs.b = "secret".into();
+        h.state_mut().dialogs.selected_only = true;
+        assert!(export(&mut h).contains("no features are selected"));
+        h.state_mut().dialogs.selected_only = false;
+        let table = std::mem::take(&mut h.state_mut().dialogs.d);
+        assert_eq!(export(&mut h), "Give the table a name");
+        h.state_mut().dialogs.d = "gis.cities".into();
+        assert!(export(&mut h).contains("table: 'gis.cities' isn't a name PostgreSQL takes"));
+        h.state_mut().dialogs.d = table;
+        h.state_mut().dialogs.c = " ".into();
+        assert_eq!(export(&mut h), "Give the schema of the table");
+        h.state_mut().dialogs.c = "s".repeat(64);
+        assert!(export(&mut h).contains("isn't a name PostgreSQL takes"));
+        h.state_mut().dialogs.c = "public".into();
+        // Nothing listens at that address: its failure is said, and the boxes keep what was typed.
+        let e = export(&mut h);
+        assert!(!e.is_empty() && !e.contains("secret"), "{e}");
+        assert_eq!((h.state().dialogs.b.as_str(), h.state().session.postgis.is_none()), ("secret", true));
+        // Connected, the boxes give way to the database's name, and the export starts and closes the
+        // dialog; it says on landing that the database didn't answer.
+        h.state_mut().session.postgis = Some("host=127.0.0.1 port=1 dbname=gis user=u".into());
+        // As the desktop app runs: the export on a thread of its own.
+        h.state_mut().reads_off_frame = true;
+        h.run_steps(4);
+        assert_eq!(h.query_all_by_label("Password").count(), 0);
+        h.get_by_label("Disconnect");
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Export").click();
+        h.step();
+        assert_eq!(h.state().dialogs.open, None, "{:?}", h.state().dialogs.error);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while crate::exportjob::land(h.state_mut()) {
+            assert!(std::time::Instant::now() < end, "the export did not end");
+            std::thread::sleep(std::time::Duration::from_millis(10)); // test-wait: the export's thread
+        }
+        assert!(h.state().session.notices.iter().any(|n| n.error && n.text.contains("connect again: pg.connect")));
     }
 
     /// Export Table opened with no table named takes the last added; picking another renames a
@@ -8312,6 +8557,68 @@ mod tests {
         }
     }
 
+    /// The datasets a command names of a package go on to its read (#5086), and to no other file's.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    #[test]
+    fn a_package_s_chosen_layers_go_with_its_download() {
+        let layers = json!(["p30/a.geojson", "p30/b.geojson"]);
+        for (file, kept) in [("Chile.ppkx", Some(&layers)), ("towns.geojson", None)] {
+            let _turn = crate::fetching::turn();
+            cache::set_fetcher(|_, _| {});
+            let mut app = RustGisApp::with_sample();
+            app.run("ui.addUrl", json!({"url": format!("https://layers5086.example/{file}"), "layers": layers})).unwrap();
+            assert_eq!(app.ui.downloads.len(), 1, "{file}");
+            assert_eq!(app.ui.downloads[0].params.get("layers"), kept, "{file}");
+        }
+    }
+
+    /// A package whose token moves to a login (#5086): the folder asked for is used though the
+    /// login binds another address to it, and a download that fails brings the form back,
+    /// unless another dialog was opened meanwhile.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    #[test]
+    fn a_package_with_a_login_keeps_its_folder_and_its_form() {
+        use egui_kittest::kittest::Queryable;
+        if std::env::var_os(rustgis_engine::data::dirs::PACKAGES_ENV).is_some_and(|v| !v.is_empty()) {
+            return;
+        }
+        let _turn = crate::fetching::turn();
+        for replaced in [false, true] {
+            cache::set_fetcher(|_, done| done(Err("offline".into())));
+            let clean = "https://move-ui757.example/Chile.ppkx";
+            let mut h = move_token_dialog("addUrl", &format!("{clean}?token=RGSYNTH_package5086"));
+            let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let log = asked.clone();
+            let app = h.state_mut();
+            app.ui.ask_packages_folder = true;
+            app.services.path_picker = true;
+            app.services.open_async = Some(Box::new(move |purpose| log.lock().unwrap().push(purpose.to_string())));
+            choose_move(&mut h);
+            h.get_by_label("Move and Add").click();
+            h.run_steps(3);
+            let app = h.state_mut();
+            assert!(app.dialogs.open.is_none() && app.ui.downloads.is_empty(), "nothing is fetched before the answer");
+            let purpose = asked.lock().unwrap().last().cloned().expect("a folder was asked for");
+            if replaced {
+                app.run("ui.dialog", json!({"name": "addUrl"})).unwrap();
+                app.dialogs.open = None;
+            }
+            let chosen = std::env::temp_dir().join("rustgis-chosen-5086");
+            assert!(app.answer_path_then(&purpose, std::slice::from_ref(&chosen)));
+            assert_eq!(app.ui.downloads.len(), 1);
+            let id = app.ui.downloads[0].id;
+            assert_eq!(app.ui.package_folders, [(id, chosen)]);
+            app.poll_data_downloads();
+            if replaced {
+                assert!(app.dialogs.open.is_none() && app.dialogs.url_retry.is_none(), "the form replaced doesn't come back");
+                continue;
+            }
+            assert_eq!(app.dialogs.open, Some("addUrl"));
+            assert_eq!(app.dialogs.text, clean);
+            assert!(!app.dialogs.error.as_ref().unwrap().contains("RGSYNTH"));
+        }
+    }
+
     #[test]
     fn move_token_follows_the_probe_to_its_download_and_respects_cancellation() {
         use egui_kittest::kittest::Queryable;
@@ -8729,22 +9036,25 @@ mod tests {
         assert_eq!(h.state().dialogs.open, Some("pgDiscard"));
     }
 
-    /// Closing Add From Database clears any typed password (`b`), and closing Add Delimited Text
-    /// drops the held file (`csv`).
+    /// Closing Add From Database or Export Features clears any typed password (`b`), and closing Add
+    /// Delimited Text drops the held file (`csv`).
     #[test]
     fn closing_database_and_csv_dialogs_clears_transient_state() {
         use egui::accesskit::Role;
         use egui_kittest::kittest::Queryable;
 
-        let mut app = RustGisApp::with_sample();
-        app.run("ui.dialog", json!({"name": "addDatabase"})).unwrap();
-        app.dialogs.b = "ephemeral-secret".into();
-        let mut h = app_harness(app);
-        h.run_steps(3);
-        h.get_by_role_and_label(Role::Button, "Cancel").click();
-        h.run_steps(3);
-        assert_eq!(h.state().dialogs.open, None);
-        assert!(h.state().dialogs.b.is_empty(), "closing addDatabase must clear the password buffer");
+        for dialog in ["addDatabase", "exportLayer"] {
+            let mut app = RustGisApp::with_sample();
+            app.session.active_layer = app.session.map().layers.first().map(|l| l.id);
+            app.run("ui.dialog", json!({"name": dialog})).unwrap();
+            app.dialogs.b = "ephemeral-secret".into();
+            let mut h = app_harness(app);
+            h.run_steps(3);
+            h.get_by_role_and_label(Role::Button, "Cancel").click();
+            h.run_steps(3);
+            assert_eq!(h.state().dialogs.open, None);
+            assert!(h.state().dialogs.b.is_empty(), "closing {dialog} must clear the password buffer");
+        }
 
         let mut app = RustGisApp::with_sample();
         open_csv(&mut app, "points.csv", CsvSource::Bytes(b"lon,lat\n10,50\n".to_vec())).unwrap();

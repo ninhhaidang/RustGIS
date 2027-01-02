@@ -2651,7 +2651,7 @@ fn row_kinds(rows: &[LegendRow]) -> Vec<String> {
             LegendRow::Sizes(..) => "Sizes".into(),
             LegendRow::Break | LegendRow::OneRow => "Break".into(),
             LegendRow::Under => "Under".into(),
-            LegendRow::Heat(..) => "heat".into(),
+            LegendRow::Bar(..) => "bar".into(),
             LegendRow::Heading(_) => "Heading".into(),
         })
         .collect()
@@ -3711,6 +3711,7 @@ fn a_page_says_why_a_frame_drew_no_cast_shadows() {
         z_adjust: None,
         tones: None,
         rock_hachures: None,
+        stops: None,
     };
     for shadow in [0.0, 1.0] {
         let map = ramp_map(relief(shadow), rustgis_map::raster::Stretch::MinMax);
@@ -3906,6 +3907,7 @@ fn page_settles_with_suns(suns: &[f64]) {
             z_adjust: None,
             tones: None,
             rock_hachures: None,
+            stops: None,
         };
         let mut m = Map::new(name.clone());
         assert_eq!(m.add_raster("dem", copy), 1);
@@ -3995,6 +3997,7 @@ fn a_reliefs_shadow_softness_changes_its_page_only_off_the_default() {
             z_adjust: None,
             tones: None,
             rock_hachures: None,
+            stops: None,
         };
         let mut m = Map::new("m");
         assert_eq!(m.add_raster("dem", rl), 1);
@@ -4066,6 +4069,7 @@ fn a_reliefs_aerial_perspective_lightens_its_page() {
             z_adjust: None,
             tones: None,
             rock_hachures: None,
+            stops: None,
         };
         let map = ramp_map(relief, rustgis_map::raster::Stretch::MinMax);
         colorbar_page(&map, Orientation::Horizontal, false, "").data().iter().map(|c| u64::from(*c)).sum::<u64>()
@@ -4112,6 +4116,7 @@ fn a_reliefs_terrain_type_changes_its_frames_contrast_not_its_colour_bar() {
             z_adjust: None,
             tones: None,
             rock_hachures: None,
+            stops: None,
         };
         let mut m = Map::new("m");
         assert_eq!(m.add_raster("dem", rl), 1);
@@ -4221,6 +4226,7 @@ fn a_reliefs_adjusted_z_factor_grows_with_layout_frame_scale_while_cast_shadows_
             z_adjust,
             tones: None,
             rock_hachures: None,
+            stops: None,
         };
         let shadows = rl.cast_shadows(true, (0, 0), || {});
         let mut m = Map::new("m");
@@ -4359,7 +4365,7 @@ fn a_legend_lists_a_classified_rasters_classes() {
                 LegendRow::Sizes(..) => "sizes".into(),
                 LegendRow::Break | LegendRow::OneRow => "break".into(),
                 LegendRow::Under => "under".into(),
-                LegendRow::Heat(..) => "heat".into(),
+                LegendRow::Bar(..) => "bar".into(),
                 LegendRow::Heading(h) => format!("# {h}"),
             })
             .collect()
@@ -4400,7 +4406,7 @@ fn a_legend_lists_a_classified_rasters_classes() {
     assert!(legend_rows(&map, None, &opts).is_empty());
     // A raster on a ramp: a colorbar keys it, the legend doesn't list it.
     let ramp = ramp_map(
-        rustgis_map::raster::RasterRenderer::Stretch { band: 0, ramp: rustgis_map::Ramp::Harbour, invert: false },
+        rustgis_map::raster::RasterRenderer::Stretch { band: 0, ramp: rustgis_map::Ramp::Harbour, invert: false, stops: None },
         rustgis_map::raster::Stretch::MinMax,
     );
     assert!(legend_rows(&ramp, None, &opts).is_empty() && shown_legends(&ramp, 1e6, false, &Env::default(), None).is_empty());
@@ -6603,7 +6609,7 @@ fn a_colorbars_long_title_leaves_its_bar_room_for_labels() {
 #[test]
 fn a_colorbars_labels_left_out_are_said() {
     let map = ramp_map(
-        rustgis_map::raster::RasterRenderer::Stretch { band: 0, ramp: rustgis_map::Ramp::Thermal, invert: false },
+        rustgis_map::raster::RasterRenderer::Stretch { band: 0, ramp: rustgis_map::Ramp::Thermal, invert: false, stops: None },
         rustgis_map::raster::Stretch::MinMax,
     );
     let info = PageInfo::default();
@@ -6780,7 +6786,7 @@ fn a_colorbars_title_lines_past_its_bottom_are_left_out_and_said() {
     assert!(lowest.is_some_and(|y| y <= 30), "ink down to {lowest:?}, past the colorbar's bottom at 30");
     // On a page, in a frame whose map has a raster on a ramp.
     let map = ramp_map(
-        rustgis_map::raster::RasterRenderer::Stretch { band: 0, ramp: rustgis_map::Ramp::Thermal, invert: false },
+        rustgis_map::raster::RasterRenderer::Stretch { band: 0, ramp: rustgis_map::Ramp::Thermal, invert: false, stops: None },
         rustgis_map::raster::Stretch::MinMax,
     );
     let mut l = Layout::new("Page", 120.0, 90.0);
@@ -6817,7 +6823,7 @@ fn a_colorbars_title_lines_past_its_bottom_are_left_out_and_said() {
 fn colorbars_draw_the_raster_colour_scale() {
     use rustgis_map::raster::{RasterRenderer, Stretch};
     let ramp = rustgis_map::Ramp::Thermal;
-    let map = ramp_map(RasterRenderer::Stretch { band: 0, ramp: ramp.clone(), invert: false }, Stretch::MinMax);
+    let map = ramp_map(RasterRenderer::Stretch { band: 0, ramp: ramp.clone(), invert: false, stops: None }, Stretch::MinMax);
     let k = PT_PER_MM;
     // A row through the bar, near its top edge (the labels are below it).
     let y = (12.0 * k) as u32;
@@ -7742,8 +7748,15 @@ fn a_text_graphic_in_a_tilted_frame_is_drawn_over_a_grid_label() {
                 );
             }
         }
-        let over =
-            FrameOver { grids: std::slice::from_ref(&grid), comma: false, sections: &[], fills: &[], shape: None, hide_graticule: false };
+        let over = FrameOver {
+            grids: std::slice::from_ref(&grid),
+            comma: false,
+            sections: &[],
+            fills: &[],
+            shape: None,
+            hide_graticule: false,
+            shaped_by_selection: None,
+        };
         let canvas =
             frame_canvas(&mut m, &view, false, (&mut false, &mut false), over, &mut None, &mut false, &Env::default()).unwrap().unwrap();
         canvas.pixmap().clone()
@@ -11599,7 +11612,7 @@ fn a_legend_counts_the_features_of_each_row() {
                 LegendRow::Sizes(..) => "sizes".into(),
                 LegendRow::Break | LegendRow::OneRow => "break".into(),
                 LegendRow::Under => "under".into(),
-                LegendRow::Heat(..) => "heat".into(),
+                LegendRow::Bar(..) => "bar".into(),
                 LegendRow::Heading(h) => format!("# {h}"),
             })
             .collect()

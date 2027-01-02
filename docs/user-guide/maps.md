@@ -336,7 +336,26 @@ default 4096, 256 to 8192); **Walls**, the box's four sides from the ground's ed
 base, in the walls' colour, or, when a polygon layer colours them (`"walls": {"layer": …}`), each
 side with a picture of the classes, hatches and contacts the map shows on it, unlit and at the
 ground texture's pixel size; and **Base**, flat at the block's base. The texture holds no light:
-the 3D viewer lights the model, so a hillshade layer shown on the map is the one light baked in.
+the 3D viewer lights the model, so a hillshade layer shown on the map is the one light baked in;
+leave it out by listing the other layers in `"layers"`. That key, as `["Soils", "Roads"]`, names the
+layers the texture draws in place of the visible ones, over the built-in basemap (Paper, Ocean and
+so on). A basemap from the web is a tile layer, so it is drawn only when its name is listed. A layer
+listed but not drawn is said. The model also has a camera, **View**, that
+frames it as the map's view does (its bearing, pitch, scale and field of view), and a directional
+light, **Sun**, from the azimuth and altitude of the first Shaded Relief layer the view draws
+(315° and 45° without one), or from where the sun is at the view's time when it has one (by night,
+the terrain's light, said). The light's brightness is left to the 3D program.
+`"cell"` asks for the ground at a spacing of its own, in metres, in place of the settled view's: a
+finer one for a close camera or a large print, or a coarser one for a light model. It is fitted to
+whole cells along the box, and the answer's `cell` gives what it came to. Each point of the ground
+is the mean of the elevation at evenly spaced places in the cell around it, one for each of the DEM's
+cells across and down it, rounded up (sixteen for `"cell": 120` on a 30 m DEM, nine for 70), a lake stays at the level the map draws it at, and a spacing finer than the DEM adds
+points but no detail. A DEM too large to hold whole is read again at its full size where it is a
+GeoTIFF on this computer, with no world file beside it, that is still there; otherwise the heights
+can be from an overview of it, said (`approximated.overview`). Elevation tiles are read at the zoom
+the spacing needs, down to zoom 15 (pixels of about 5 m at the equator); a finer spacing is said. A
+model has at most 4 million points of ground, about 2,000 a side and some 220 MB before its texture:
+a finer spacing is coarsened to that, said, or to fewer points where memory is short.
 Units are metres east (x), up (y) and south (z) of the box's south-west corner, scaled as at the
 box's centre, with heights above sea level times the exaggeration drawn; the file's `extras` give the
 corner's longitude and latitude and that exaggeration. The view's sky, fog and shadows aren't in the model, nor the
@@ -372,6 +391,19 @@ address by name with OpenStreetMap's [Nominatim](https://nominatim.org) (or a
 Bureau for U.S. street addresses (desktop/CLI, or a CORS-enabled proxy on the web), or a geocoder of your
 own given by its address) and zooms to the one picked. The search goes to that server over the network; see
 [Geocoding addresses](data.md#geocoding-addresses) for whole tables.
+
+The other way round, right-click the map and pick **Find Address Here** to get the address at
+that point from OpenStreetMap's Nominatim, with how far from the point the place it found is. The
+clicked coordinates go to that server. The app's own lookups there (Find Address Here, Find
+Place, the search box, Directions and Geocode Addresses) share one queue: each waits until the
+one before is answered (the desktop app gives up on one after a minute) and 1.1 seconds have passed since it was sent, as the server's
+[usage policy](https://operations.osmfoundation.org/policies/nominatim/) asks. Commands aren't
+counted in it. From the command line or a desktop script, `map.reverseGeocode` takes `lon` and
+`lat` (in the web app, which can't run it from a script, use the map's menu), and also asks a
+[Photon](https://photon.komoot.io) server (`"provider": "photon"`) or a geocoder of your own
+(`url`). It returns `found: true` with the `place` and `distanceMeters`, or only `found: false`
+where the server knows no address. The PDOK and Census geocoders aren't asked
+for addresses at a point.
 
 The **search box** at the foot of the left pane searches the map as you type: a latitude and
 longitude (`40.7, -74.0`, `40.7N 74W` or `40°42'46"N 74°0'21"W`; latitude first unless the
@@ -773,6 +805,18 @@ selectable or editable; a tile not yet loaded may need another click once it arr
 **Reload** in the Basemap gallery (`map.reloadWebLayers`) clears cached tiles and styles and
 fetches them again.
 
+**Auto-refresh overlays**, in the same menu once the map has a web overlay, fetches the tiles of
+the shown web overlays again every 1, 5, 15, 30 or 60 minutes (`ui.map.autoRefresh {"minutes": 5}`;
+0 turns it off), for services whose pictures change, such as weather or traffic. Basemaps keep
+their cached tiles, as public tile servers ask. Check that the service allows the interval you pick.
+An address the server said to wait for (`Retry-After`) is left until then (a
+COG or PMTiles file is left whole). In the web app the
+browser may answer from its own cache for as long as the service says a tile stays fresh.
+An overlay is empty until its new tiles arrive, and stays empty while there is no connection. A
+style or TileJSON address isn't read again this way, and the tiles it leads to stay as they are:
+use **Reload** to update such an overlay. The setting lasts until you
+open or start another project, and isn't saved.
+
 ### Taking a region offline
 
 Right-click a PMTiles layer added by web address and choose **Extract PMTiles…**.
@@ -941,22 +985,27 @@ rustgis-cli run --cmd 'service.add={"url":"https://wms.geo.admin.ch/","layer":"c
 A map can be on the Moon, Mars or another body instead of the Earth. Pick the body from the
 planet button at the top of the Layers pane, or under **Celestial Bodies** in the Basemap
 gallery: Earth, Moon, Mars, Callisto, Charon, Europa, Ganymede, Io, Mercury, Pluto, Titan and
-Venus. Choosing one closes the gallery and puts one of its basemaps under the map (reopen the
-gallery for the others: Viking, MOLA elevation and hillshade mosaics for Mars, LOLA albedo for
-the Moon, and the USGS Astrogeology mosaics of the rest) and measures on that body: the Measure tools, the scale bar,
-the map scale and layout scale bars use its radius. Coordinates stay longitude and latitude, and
+Venus. Choosing one closes the gallery and puts that body's first basemap under the map. Reopen it
+to choose another. Mars offers Viking and MOLA mosaics. The Moon offers LOLA albedo and the
+LRO WAC Global Mosaic. Other bodies use USGS Astrogeology mosaics. Measurements then
+scale to that body's radius: the Measure tools, the scale bar, the map scale and layout scale bars.
+Coordinates stay longitude and latitude, and
 the map stays a Web Mercator sphere, the size of the body. Off the Earth there is no atmosphere:
 the globe has no glow around it, and a tilted view's sky is the black of space, with no haze
 toward the horizon. Choosing the Earth replaces all non-overlay web tile layers, including
 planetary and custom basemaps, with **USGS Imagery**, keeping overlay tile layers. The body is
 saved with the map.
 
-The basemaps come from [OpenPlanetaryMap](https://www.openplanetary.org/opm) and
-[USGS Astrogeology](https://astrogeology.usgs.gov/). OpenPlanetaryMap's mosaics sit in storage
+The basemaps come from [OpenPlanetaryMap](https://www.openplanetary.org/opm),
+[NASA Solar System Treks](https://trek.nasa.gov/) and [USGS Astrogeology](https://astrogeology.usgs.gov/).
+OpenPlanetaryMap's mosaics sit in storage
 that browsers can't read from another site, so they are read through the opengeos tile service
 (`tiles.geolibre.app`, shared with GeoLibre), which adds what browsers need and caches the tiles.
 USGS serves its mosaics in lon/lat only: RustGIS asks its WMS for each tile's area and reprojects
-the picture, as for any WMS layer in another coordinate system. From scripts:
+the picture, as for any WMS layer in another coordinate system.
+The optional **LRO WAC Global Mosaic** is read directly from NASA Solar System Treks' geographic
+WMTS and reprojected into the map. The [LROC image credit](https://www.lroc.im-ldi.com/about/terms) is **NASA/GSFC/Intuitive Machines**.
+From scripts:
 `map.body={"name": "mars"}` (`"basemap"` picks another of its basemaps, or `false` adds none, still
 taking other bodies' basemaps off) and `map.bodies`.
 
@@ -1271,8 +1320,40 @@ The View tab adds effects drawn over the map: **Illumination** (day and night sh
 with twilight), **Weather** (haze, fog, rain, snow), **Visual Effect** (vignette, edges, the stars around the globe), **Camera
 Effect** (tilt-shift blur, film grain) and **Postprocessing** (brightness, contrast, saturation,
 sepia). The **Color Vision** simulator shows the map as people with protanopia, deuteranopia,
-tritanopia or achromatopsia see it (on screen only; exports are untouched). **View › Display ›
-Graticule** (`map.graticule`) draws a graticule over the basemap; its arrow picks the type, and
+tritanopia or achromatopsia see it (on screen only; exports are untouched).
+
+`map.checkColors` (for scripts and agents; no button yet) lists the classes of a Unique Values layer
+whose colours are hard to tell apart, without changing the project. It compares the classes drawn at
+the map's scale with each other, in normal vision and as people with protanopia, deuteranopia and
+tritanopia see them, and judges each pair by the worst (`vision` picks others; achromatopsia, as in a
+black and white print, is checked only when it is asked for, as lightness alone tells few classes
+apart). Two classes look alike when they are less than 8 apart in OKLab, where black and white are 100
+apart. Classes whose polygons touch each other come first, then the most alike.
+
+Lines of which one is twice as wide or that are dashed differently, points with another marker or half
+as large again, and polygons with another pattern are told apart by that. Two classes with the same hatch
+are compared by its colours. Of classes with as many strokes or fills as each other, the two that
+differ most count. A polygon with a fill is judged by its fill alone: two classes with one fill and
+different outlines are listed. Its outline counts only when it has no fill.
+
+Each problem gives the two classes and colours, the value in each colour vision, and what can be
+done about it. `problemCount` counts all of them, also past `limit`. `notChecked` names what it can't
+judge, and why: a layer that isn't drawn by Unique Values, or is coloured by an expression, blended,
+extruded or drawn as a heat map; a class drawn with a gradient or an image; and a see-through layer
+over others, whose classes are compared on the map's background. In a layer of more than 2 million
+polygons (fewer when little memory is free), or with very many corners, `touching` is `null` where it could not be looked up. So
+it is in a layer read in place, where only the features read for the view are compared. It doesn't
+compare the layer with what is under it. It judges the symbols' colours, not the drawn pixels, and is
+no certificate of conformance. Example: `map.checkColors={"layer": "Land use"}` answers, say,
+`{"problems": [{"check": "alike", "layer": "Land use", "layerId": 3, "class": "Farm", "color":
+"#D6604D", "other": {"class": "Forest", "color": "#78963C"}, "value": 1.1, "needed": 8.0, "vision":
+"deuteranopia", "byVision": {"normal": 20.3, "protanopia": 9.5, "deuteranopia": 1.1, "tritanopia":
+21.8}, "touching": true, "advice": "make one of them clearly lighter or darker, or give it another
+pattern"}], "problemCount": 1, "truncated": false, "notChecked": []}`. In the app the work is on a
+thread of its own, with progress and **Cancel**, also as a line of a script; there it goes before the
+lines that change layers.
+
+**View › Display › Graticule** (`map.graticule`) draws a graticule over the basemap; its arrow picks the type, and
 picking one shows it:
 
 - **Latitude and Longitude** (the default): parallels and meridians, more of them as you zoom in.

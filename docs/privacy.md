@@ -131,6 +131,9 @@ still identify private data, so review copied diagnostics before sharing them.
   **By Place or Address** and **Geocode Addresses** can also use Komoot's Photon, PDOK's Locatieserver (the
   Netherlands), the U.S. Census Bureau (U.S. addresses), or a server you specify;
   geocoding sends the address values you choose from your table or layer.
+- **Find Address Here** (the map's right-click menu) sends the clicked coordinates to
+  OpenStreetMap's Nominatim; `map.reverseGeocode` sends the coordinates you give it to Nominatim,
+  Komoot's Photon or a server you specify.
 - **Directions** sends the route's start, stops and destination to FOSSGIS's public Valhalla
   server by default. The Directions pane asks for consent before sending places and remembers
   that choice. The `map.route` command can also use a server you specify.

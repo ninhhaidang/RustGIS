@@ -1,0 +1,15 @@
+{
+  "format": 2,
+  "requires": ["select-table"],
+  "name": "A saved selection in a standalone table",
+  "maps": [],
+  "active_map": 0,
+  "tasks": [
+    {
+      "name": "Stations with data",
+      "steps": [
+        {"title": "Select", "command": "select.byAttributes", "params": {"table": "Stations", "where": "n > 1"}}
+      ]
+    }
+  ]
+}

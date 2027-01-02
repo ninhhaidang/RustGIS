@@ -253,6 +253,11 @@ fn surfaces() -> Vec<Surface> {
             None => Surface::new(format!("dialog {name}"), commands, move |a, _| a.dialogs.open == Some(*name)),
         });
     }
+    // Export Features' rows for a PostGIS table, with no database connected.
+    let postgis = vec![cities.clone(), ("ui.dialog", json!({"name": "pgExportLayer"}))];
+    all.push(Surface::new("dialog exportLayer, PostGIS", postgis, |a, _| {
+        a.dialogs.open == Some("exportLayer") && a.dialogs.mode == "postgis"
+    }));
     // The STAC Index menu's Custom formula dialog, a window of its own, open for a listed item with bands.
     all.push(
         Surface::new("stac custom formula", vec![], |_, ctx| {

@@ -1,7 +1,9 @@
 //! Commands that read `layer` as a map layer take the layer's id as well as its name, as
 //! `Session::layer_id` reads it (#3509): `layer.addData` answers the id, and callers pass it on.
 
-use super::*;
+use crate::common::{raster_fixture::dem_b64, world};
+use rustgis_engine::Session;
+use serde_json::{Value, json};
 
 /// The sample world with the sample elevation raster added, and that raster's id as added.
 pub(super) fn with_dem() -> (Session, u32) {
@@ -296,7 +298,7 @@ fn a_web_layer_is_replaced_from_a_layer_given_by_id() {
 fn hosted_tiles_are_named_after_a_raster_given_by_id() {
     let (mut s, dem) = with_dem();
     let name = s.map().layer(dem).unwrap().name.clone();
-    let (file, _) = crate::cmd::items::item_bytes(&mut s, "hostedImagery", &json!({"layer": dem, "maxZoom": 8})).unwrap();
+    let (file, _) = rustgis_engine::cmd::items::item_bytes(&mut s, "hostedImagery", &json!({"layer": dem, "maxZoom": 8})).unwrap();
     assert!(file.starts_with(&format!("{name}_tiles")), "{file}");
 }
 

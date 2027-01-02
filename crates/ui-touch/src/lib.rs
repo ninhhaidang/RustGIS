@@ -2940,6 +2940,59 @@ mod tests {
         assert!(app.session.map().layers.is_empty());
     }
 
+    /// Desktop drops and files picked on a phone reach the same command through egui.
+    #[test]
+    fn arcgis_review_desktop_drop() {
+        check_arcgis_file("MAPX");
+    }
+
+    #[test]
+    fn arcgis_review_phone_pick() {
+        check_arcgis_file("lyrx");
+    }
+
+    fn check_arcgis_file(ext: &str) {
+        use rustgis_ui_egui::rustgis_engine::data::loss::LossCode;
+
+        #[derive(Debug)]
+        struct File(std::path::PathBuf);
+        impl egui::DroppedFile for File {
+            fn path(&self) -> &std::path::Path {
+                &self.0
+            }
+            fn bytes(&self) -> Result<Vec<u8>, String> {
+                std::fs::read(&self.0).map_err(|e| e.to_string())
+            }
+        }
+
+        let layer = json!({"type":"CIMFeatureLayer","name":"Ports","uRI":"a","featureTable":{"type":"CIMFeatureTable"}});
+        let doc = if ext == "MAPX" {
+            json!({"type":"CIMMapDocument","mapDefinition":{"type":"CIMMap","layers":["a"]},"layerDefinitions":[layer]})
+        } else {
+            json!({"type":"CIMLayerDocument","layerDefinitions":[layer]})
+        };
+        let mut held = Held::new();
+        if ext == "MAPX" {
+            held.app.chrome = None;
+            held.screen = Vec2::new(1280., 800.);
+        }
+        let path = std::env::temp_dir().join(format!("rustgis-picked-{}.{}", std::process::id(), ext));
+        std::fs::write(&path, doc.to_string()).unwrap();
+        let maps = held.app.session.project.maps.len();
+        let mut files: Vec<std::sync::Arc<dyn egui::DroppedFile + Send + Sync>> = vec![std::sync::Arc::new(File(path.clone()))];
+        let start = std::time::Instant::now();
+        while held.app.session.project.maps.len() == maps && start.elapsed().as_secs() < 20 {
+            held.frame_with_files(Vec::new(), std::mem::take(&mut files));
+        }
+        std::fs::remove_file(path).unwrap();
+        let s = &mut held.app.session;
+        assert_eq!(s.project.maps.len(), maps + 1, "{ext} {:?}", s.notices);
+        assert!(s.map().layer_by_name("Ports").is_some());
+        assert!(s.notices.iter().any(|n| n.loss() == Some(LossCode::DroppedArcgisLayer)));
+        s.run("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.project.maps.len(), maps);
+    }
+
     /// The whole app in the touch interface, in a phone's window, worked by one finger.
     pub(crate) struct Held {
         pub(crate) app: RustGisApp,
@@ -2963,9 +3016,17 @@ mod tests {
 
         /// Runs a frame with `events`, returning the words painted in sight, each with its place.
         pub(crate) fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, Rect)> {
+            self.frame_with_files(events, Vec::new())
+        }
+
+        fn frame_with_files(
+            &mut self,
+            events: Vec<egui::Event>,
+            dropped_files: Vec<std::sync::Arc<dyn egui::DroppedFile + Send + Sync>>,
+        ) -> Vec<(String, Rect)> {
             self.time += 0.1;
             let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, self.screen));
-            let input = egui::RawInput { screen_rect, time: Some(self.time), events, ..Default::default() };
+            let input = egui::RawInput { screen_rect, time: Some(self.time), events, dropped_files, ..Default::default() };
             let app = &mut self.app;
             let output = self.ctx.run_ui(input, |ui| {
                 app.logic(ui.ctx());

@@ -84,6 +84,33 @@ fn a_place_keeps_its_colour_at_every_zoom() {
     assert_along(&drawn(&mut map, quarter, 2_000.0), (200, 100), 0.75);
 }
 
+/// Each line fades in the colours its own row's expressions give (#2524), drawn one by one, in
+/// symbol levels, and selected; a stroke of two ends alike fades when an expression parts them.
+#[test]
+fn each_line_fades_in_the_colours_its_expressions_give() {
+    let mut d = Dataset::new("lines", GeometryType::Polyline, vec![rustgis_data::Field::new("out", rustgis_data::FieldType::Text)]);
+    for (y, out) in [(50.0, "blue"), (-50.0, "none of them")] {
+        let ends = [-150.0, 150.0].map(|x| merc_to_lonlat(Coord::new(x, y))).to_vec();
+        d.push(Some(Geometry::Line(vec![ends])), vec![rustgis_data::Value::Text(out.into())]);
+    }
+    let mut map = Map::new("Map");
+    (map.basemap, map.graticule) = (Basemap::Blank, false);
+    let id = map.add_dataset(d);
+    let l = map.layer_mut(id).unwrap();
+    l.line_strokes = vec![LineStroke { gradient: Some(LineGradient { from: RED, to: RED }), ..stroke(8.0) }];
+    l.symbol_by.gradient_to = Some("out".into());
+    for (levels, selected) in [(false, false), (true, false), (false, true)] {
+        let l = map.layer_mut(id).unwrap();
+        l.stroke_levels = levels;
+        l.selection = selected.then_some(0).into_iter().collect();
+        let pm = drawn(&mut map, (0.0, 0.0), 1.0);
+        for (x, want) in [(51, 0.0), (125, 0.25), (200, 0.5), (348, 1.0)] {
+            assert_along(&pm, (x, 50), want);
+            assert_along(&pm, (x, 150), 0.0);
+        }
+    }
+}
+
 /// A line of several parts has one fade, through its parts in turn; so does one cut in two where
 /// the map's edge crosses it, whichever way it runs.
 #[test]

@@ -293,6 +293,8 @@ struct Class {
     #[serde(default)]
     show_all: Option<serde_json::Value>,
     #[serde(default)]
+    slide: Option<serde_json::Value>,
+    #[serde(default)]
     weight: Option<serde_json::Value>,
     #[serde(default)]
     clearance: Option<serde_json::Value>,
@@ -336,6 +338,8 @@ struct Labels {
     overrun: Option<serde_json::Value>,
     #[serde(default)]
     show_all: Option<serde_json::Value>,
+    #[serde(default)]
+    slide: Option<serde_json::Value>,
     #[serde(default)]
     weight: Option<serde_json::Value>,
     #[serde(default)]
@@ -662,6 +666,7 @@ fn count<'a>(
     let (mut callout_lines, mut priorities, mut line_styles) = (0usize, 0usize, 0usize);
     // Kept classes written as lists, whose settings past the name aren't checked.
     let mut listed = 0usize;
+    let mut slide = 0usize;
     let mut diagrams = rustgis_map::diagram::DiagramAudit::default();
     let mut retained_moves = 0usize;
     for (layer, kept_labels) in pairs {
@@ -675,6 +680,7 @@ fn count<'a>(
         offsets = offsets.saturating_add(usize::from(adjusted_line_offset(labels.line_offset.as_ref())));
         overruns = overruns.saturating_add(usize::from(adjusted_overrun(labels.overrun.as_ref())));
         flags = flags.saturating_add(usize::from(damaged_flag(labels.show_all.as_ref())));
+        slide = slide.saturating_add(usize::from(damaged_flag(labels.slide.as_ref())));
         stacks = stacks.saturating_add(usize::from(damaged_flag(labels.stack.as_ref())));
         least = least.saturating_add(usize::from(adjusted_min_size(labels.min_size.as_ref())));
         repels = repels.saturating_add(unread_repel(labels.repel.as_ref()));
@@ -696,6 +702,7 @@ fn count<'a>(
             offsets = offsets.saturating_add(usize::from(adjusted_line_offset(class.line_offset.as_ref())));
             overruns = overruns.saturating_add(usize::from(adjusted_overrun(class.overrun.as_ref())));
             flags = flags.saturating_add(usize::from(damaged_flag(class.show_all.as_ref())));
+            slide = slide.saturating_add(usize::from(damaged_flag(class.slide.as_ref())));
             stacks = stacks.saturating_add(usize::from(damaged_flag(class.stack.as_ref())));
             least = least.saturating_add(usize::from(adjusted_min_size(class.min_size.as_ref())));
             repels = repels.saturating_add(unread_repel(class.repel.as_ref()));
@@ -783,6 +790,18 @@ fn count<'a>(
         messages.push(format!("{name}: {stretches} label stretch setting(s) out of range or not a number adjusted while opening {what}"));
     }
     let mut coded = Vec::new();
+    if slide > 0 {
+        coded.push((
+            ReadPart::Labels,
+            ReadNotice::loss(
+                LossCode::ChangedRepaired,
+                NoticeText::format(
+                    "{name}: {n} \"slide along the line\" label setting(s) that were not true or false read as off while opening {what}",
+                    [("name", name.clone().into()), ("n", slide.to_string().into()), ("what", NoticeText::term(what))],
+                ),
+            ),
+        ));
+    }
     if repels > 0 {
         coded.push((
             ReadPart::Labels,

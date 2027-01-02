@@ -72,6 +72,13 @@ pub fn read_budget_save_pending() -> String {
     crate::tl!("Settings are busy. The whole-read memory cap changed for this run. RustGIS will retry saving it.").to_string()
 }
 
+/// What the desktop and phone say when settings another copy saved can't be read yet
+/// (`rustgis_engine::prefs::read_overtaken`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn settings_not_read_yet(error: &str) -> String {
+    crate::i18n::fmt("Settings another copy of RustGIS saved couldn't be read yet ({error}). Trying again.", &[("error", error)])
+}
+
 fn save(app: &mut RustGisApp, cap_mib: Option<u64>) {
     let value = format!("{VERSION}{}", cap_mib.map_or_else(|| "auto".into(), |n| n.to_string()));
     let held = app.services.load_pref.as_ref().and_then(|load| load(PREF));

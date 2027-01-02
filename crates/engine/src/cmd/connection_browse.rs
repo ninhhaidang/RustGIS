@@ -316,7 +316,7 @@ pub(super) fn browse(s: &mut Session, p: &Value) -> CmdResult {
             let mut found = match &level {
                 Level::Catalogue => catalogue(s, &c, &text, &origin, node.is_empty(), &mut out)?,
                 Level::StacRoot { api } if stac::catalog::is_static(api) => catalogs(s, bytes, &origin)?,
-                Level::StacRoot { .. } => collections(bytes)?,
+                Level::StacRoot { .. } => collections(s, bytes)?,
                 Level::StacCatalog { .. } => catalogs(s, bytes, &origin)?,
                 Level::StacItem { .. } => item_file(s, bytes, &origin)?,
                 Level::StacCollection { .. } => items(s, bytes, &origin)?,
@@ -904,18 +904,25 @@ fn catalogue(s: &mut Session, c: &Connection, text: &str, origin: &address::Orig
     Ok(found)
 }
 
-/// A STAC API's collections.
-fn collections(bytes: &[u8]) -> Result<Found, String> {
-    let list = stac::parse_collections(bytes)?;
-    Ok(Found::new(
-        list.into_iter()
-            .take(MAX_CHILDREN + 1)
+/// A STAC API's collections, with a notice of those left out.
+fn collections(s: &mut Session, bytes: &[u8]) -> Result<Found, String> {
+    let mut listing = stac::parse_collections(bytes)?;
+    listing.omitted += listing.collections.len().saturating_sub(MAX_CHILDREN);
+    crate::cmd::stac::CatalogLosses::of_api(&listing).say(s);
+    let truncated = listing.truncated();
+    let mut found = Found::new(
+        listing
+            .collections
+            .into_iter()
+            .take(MAX_CHILDREN)
             .map(|c| {
                 let node = format!("collection:{}", c.id);
                 json!({"key": node, "node": node, "name": if c.title.is_empty() { c.id.as_str() } else { c.title.as_str() }, "what": "collection", "detail": c.id, "options": true})
             })
             .collect(),
-    ))
+    );
+    found.truncated = truncated;
+    Ok(found)
 }
 
 /// What a static catalog's document lists below it: its catalogs and collections (`child` links)
@@ -944,17 +951,7 @@ fn catalogs(s: &mut Session, bytes: &[u8], origin: &address::Origin) -> Result<F
         }
     }
     omitted += children.len().saturating_sub(MAX_CHILDREN);
-    for note in crate::cmd::stac::catalog_link_notes(refused, skipped, omitted) {
-        s.notify(note, false);
-    }
-    match dropped {
-        0 => {}
-        1 => s.notify("1 catalog link was left out because its node address is too long or contains control characters".to_string(), false),
-        n => s.notify(
-            format!("{n} catalog links were left out because their node addresses are too long or contain control characters"),
-            false,
-        ),
-    }
+    crate::cmd::stac::CatalogLosses { refused, skipped, omitted, unusable_nodes: dropped, ..Default::default() }.say(s);
     let mut found = Found::new(children);
     found.truncated |= dropped > 0 || refused > 0 || omitted > 0 || skipped > 0;
     Ok(found)
@@ -1205,6 +1202,7 @@ mod tests {
     #[test]
     fn catalog_browsing_reports_refused_children_and_items_and_keeps_clean_input_quiet() {
         use crate::render::rustgis_tiles::address::Origin;
+        use rustgis_data::loss::LossCode;
         let mut session = crate::Session::new(crate::Project::default());
         let from = "https://catalog.corp.example/catalog.json";
         for (local, lossy) in [(false, false), (false, true), (true, true)] {
@@ -1227,12 +1225,15 @@ mod tests {
             assert_eq!(notices.len(), usize::from(refused));
             if refused {
                 assert!(notices[0].text.contains("2 catalog links were refused"));
+                assert_eq!(notices[0].loss(), Some(LossCode::DroppedCatalogLink));
+                assert_eq!(session.losses_given(), &[(LossCode::DroppedCatalogLink, 1)]);
             }
         }
     }
     #[test]
     fn partial_catalog_browsing_keeps_usable_nodes_and_reports_both_listing_limits() {
         use crate::render::rustgis_tiles::address::Origin;
+        use rustgis_data::loss::LossCode;
         let mut session = crate::Session::new(crate::Project::default());
         let origin = Origin::named("https://public.example/catalog.json");
         for count in [super::MAX_CHILDREN, super::MAX_CHILDREN + 1, 2501] {
@@ -1249,6 +1250,68 @@ mod tests {
             assert_eq!(notices.len(), usize::from(omitted > 0));
             if omitted > 0 {
                 assert!(notices[0].text.contains(&format!("{omitted} catalog link")) && notices[0].text.contains("listing limit"));
+                assert_eq!(notices[0].loss(), Some(LossCode::DroppedOverLimit));
+            }
+        }
+    }
+    /// The collections of an API past what a level lists, and those without an id, are counted, each with its
+    /// code; a list that fits says nothing (#6560).
+    #[test]
+    fn browsing_an_api_says_the_collections_it_leaves_out() {
+        use rustgis_data::loss::LossCode;
+        for (count, unnamed) in [(0, 0), (super::MAX_CHILDREN, 0), (3, 1), (super::MAX_CHILDREN + 1, 0), (2501, 2)] {
+            let mut session = crate::Session::new(crate::Project::default());
+            let mut entries: Vec<Value> = (0..count).map(|i| json!({"id": format!("c{i}")})).collect();
+            entries.extend(vec![json!({"title": "no id"}); unnamed]);
+            let text = json!({"collections": entries}).to_string();
+            let found = super::collections(&mut session, text.as_bytes()).unwrap();
+            let omitted = count.saturating_sub(super::MAX_CHILDREN);
+            assert_eq!((found.children.len(), found.truncated), (count - omitted, unnamed + omitted > 0), "{count} {unnamed}");
+            let said: Vec<_> = session.notices_since(0).iter().map(|n| (n.text.to_string(), n.loss())).collect();
+            let mut expected = Vec::new();
+            match unnamed {
+                0 => {}
+                1 => expected.push(("1 collection was left out because it has no id".to_string(), Some(LossCode::DroppedCollection))),
+                n => expected.push((format!("{n} collections were left out because they have no id"), Some(LossCode::DroppedCollection))),
+            }
+            match omitted {
+                0 => {}
+                1 => expected.push((
+                    "1 collection was left out because the listing limit was reached".to_string(),
+                    Some(LossCode::DroppedOverLimit),
+                )),
+                n => expected.push((
+                    format!("{n} collections were left out because the listing limit was reached"),
+                    Some(LossCode::DroppedOverLimit),
+                )),
+            }
+            assert_eq!(said, expected, "{count} {unnamed}");
+        }
+    }
+    /// A level of an API that sends only its first page, or gives an id twice: what it has and didn't send is
+    /// said, and a collection has one node (#6560).
+    #[test]
+    fn browsing_an_api_says_what_its_server_did_not_send() {
+        use rustgis_data::loss::LossCode;
+        let next = json!([{"rel": "next", "href": "https://x.org/collections?page=2"}]);
+        for (rest, said) in [
+            (json!({"numberMatched": 3}), None),
+            (
+                json!({"numberMatched": 443, "links": next}),
+                Some("440 collections were left out because the server sent only the first page"),
+            ),
+            (json!({"links": next}), Some("Some collections were left out because the server sent only the first page")),
+        ] {
+            let mut session = crate::Session::new(crate::Project::default());
+            let mut answer = rest.clone();
+            answer["collections"] = json!([{"id": "a"}, {"id": "b"}, {"id": "a"}]);
+            let found = super::collections(&mut session, answer.to_string().as_bytes()).unwrap();
+            assert_eq!((found.children.len(), found.truncated), (2, said.is_some()), "{rest}");
+            let notices = session.notices_since(0);
+            assert_eq!(notices.len(), usize::from(said.is_some()), "{rest}");
+            if let Some(said) = said {
+                assert!(notices[0].text.contains(said), "{}", notices[0].text);
+                assert_eq!(notices[0].loss(), Some(LossCode::DroppedOverLimit));
             }
         }
     }
@@ -1541,6 +1604,7 @@ mod tests {
     #[test]
     fn invalid_catalog_children_are_counted_in_connection_notices() {
         use crate::render::rustgis_tiles::address::Origin;
+        use rustgis_data::loss::LossCode;
         let mut session = crate::Session::new(crate::Project::default());
         let origin = Origin::named("https://public.example/catalog.json");
         let body = json!({"type":"Catalog","id":"test","links":[
@@ -1554,6 +1618,38 @@ mod tests {
         let notices = session.notices_since(mark);
         assert_eq!(notices.len(), 1);
         assert!(notices[0].text.contains("2 catalog links were left out because their addresses"));
+        assert_eq!(notices[0].loss(), Some(LossCode::DroppedCatalogLink));
+        assert_eq!(session.losses_given(), &[(LossCode::DroppedCatalogLink, 1)]);
+    }
+
+    #[test]
+    fn an_unusable_catalog_node_address_is_counted_once() {
+        use crate::render::rustgis_tiles::address::Origin;
+        use rustgis_data::loss::LossCode;
+
+        let mut session = crate::Session::new(crate::Project::default());
+        // A long absolute href hits STAC's input limit first. Resolve short links
+        // against a deep catalog so the node key fits exactly or exceeds it by one byte.
+        let dir = format!("https://public.example/{}/", "a".repeat(3000));
+        let origin = Origin::named(&format!("{dir}catalog.json"));
+        let fits = "b".repeat(super::MAX_NODE - "catalog:".len() - dir.len());
+        let body = json!({"type":"Catalog","id":"test","links":[
+            {"rel":"child","href":format!("{fits}c")},
+            {"rel":"child","href":fits},
+            {"rel":"child","href":fits}
+        ]})
+        .to_string();
+        let mark = session.notice_mark();
+        let found = super::catalogs(&mut session, body.as_bytes(), &origin).unwrap();
+
+        assert_eq!(found.children.len(), 1);
+        assert_eq!(found.children[0]["node"], format!("catalog:{dir}{fits}"));
+        assert!(found.truncated);
+        let notices = session.notices_since(mark);
+        assert_eq!(notices.len(), 1, "duplicate links do not add duplicate losses: {notices:?}");
+        assert_eq!(notices[0].loss(), Some(LossCode::DroppedCatalogLink));
+        assert!(notices[0].text.contains("1 catalog link was left out because its node address"));
+        assert_eq!(session.losses_given(), &[(LossCode::DroppedCatalogLink, 1)]);
     }
 
     #[test]

@@ -60,9 +60,20 @@ pub(super) fn file_places(path: &std::path::Path) -> Vec<std::path::PathBuf> {
     paths
 }
 
-/// What saving does with a row loaded with only some of its geometry's parts.
+/// What saving does with a row loaded with only some of its geometry's parts, or with its curves as
+/// straight segments.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const PARTS_KEPT: &str = "saving writes their edited attributes, but refuses an edited shape";
+
+/// `note` of a table loaded for editing. One about curves also says what saving does with them.
+#[cfg(not(target_arch = "wasm32"))]
+fn editable_note(note: rustgis_data::loss::Note) -> rustgis_data::loss::Note {
+    if note.loss == Some(rustgis_data::loss::LossCode::ApproximatedCurve) {
+        note.map_text(|note| format!("{note}; {PARTS_KEPT}"))
+    } else {
+        note
+    }
+}
 
 fn gpkg_layer(s: &Session, p: &Value) -> Result<(u32, String, rustgis_map::source::GpkgEdit), String> {
     let (layer, edit) = selected_edit(&super::InputSource::input_context(s), p)?;
@@ -148,7 +159,7 @@ fn add_layer(s: &mut Session, p: &Value) -> CmdResult {
             s.say(note.map_text(|note| format!("{name}: {note}; {PARTS_KEPT}")));
         }
         for note in editable.notes {
-            s.say(note.prefixed(&name));
+            s.say(editable_note(note).prefixed(&name));
         }
         if !editable.writable {
             s.notify(format!("{name}: the file is read-only, so edits can't be saved to it"), false);
@@ -171,6 +182,7 @@ fn add_layer(s: &mut Session, p: &Value) -> CmdResult {
                 writable: editable.writable,
                 limit,
                 versions,
+                not_whole: Some(editable.not_whole.into()),
             });
         }
         if empty_before && let Some(e) = s.map().layer(id).map(|l| l.extent()).filter(|e| !e.is_empty()) {
@@ -337,6 +349,7 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
         let unread_dates = saved_rows.unread_dates;
         let part_kept = saved_rows.part_kept;
         let zm_written_over = saved_rows.zm_written_over;
+        let bounds_exact = saved_rows.bounds_exact;
         let read_back = saved_rows.notes;
         let rows_written = (saved_rows.rows_added, saved_rows.rows_removed);
         let mut without_zm = saved_rows.zm_left_out;
@@ -416,6 +429,7 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
             }
             let baseline = versions_of(l.dataset.features.rows(), &edit.versions, &versions);
             if let Some(g) = &mut l.gpkg {
+                g.not_whole = rustgis_map::source::not_whole_after(edit.not_whole.as_ref(), &baseline, &saved);
                 g.versions = baseline;
                 g.revision = saved_rows.revision;
             }
@@ -435,6 +449,12 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
             ),
             false,
         );
+        if !bounds_exact {
+            s.notify(
+                format!("{name}: {table} has a geometry RustGIS can't read, so the extent the file gives for the table may be missing or not exact"),
+                false,
+            );
+        }
         if !saved.skipped_fields.is_empty() {
             // Their values aren't in the table: lost from the save.
             s.say(rustgis_data::loss::Note::loss(
@@ -532,6 +552,7 @@ pub(super) fn read_candidate(name: &str, edit: &rustgis_map::source::GpkgEdit) -
         revision: editable.revision,
         writable: editable.writable,
         versions: versions_of(ds.features.rows(), &Default::default(), &read),
+        not_whole: Some(editable.not_whole.into()),
         ..edit.clone()
     };
     let mut notes = info.notes.clone();
@@ -553,7 +574,7 @@ pub(super) fn read_candidate(name: &str, edit: &rustgis_map::source::GpkgEdit) -
     if let Some(note) = rustgis_data::source::part_kept_note(editable.part_kept) {
         notes.push(note.map_text(|note| format!("{note}; {PARTS_KEPT}")));
     }
-    notes.extend(editable.notes.into_vec());
+    notes.extend(editable.notes.into_iter().map(editable_note));
     if !editable.writable {
         notes.push("the file is read-only, so edits can't be saved to it");
     }

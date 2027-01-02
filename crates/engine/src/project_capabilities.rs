@@ -233,6 +233,8 @@ fn style_capabilities(styles: &[super::StyleItem]) -> Vec<&'static str> {
         (styles.iter().any(|s| keeps_class_order(&s.renderer)), UNIQUE_KEEP_ORDER),
         // And its heading (#2549): an older reader would apply the style without it.
         (styles.iter().any(|s| has_heading(&s.renderer)), super::UNIQUE_HEADING),
+        // And the values its legend of sizes draws (#3388): an older reader would apply the style without them.
+        (styles.iter().any(|s| lists_legend_values(&s.renderer)), super::SIZE_LEGEND_VALUES),
         // And its classes switched off: an older reader would apply the style with them grouped.
         (styles.iter().any(|s| s.renderer.has_off()), super::CLASSES_OFF),
         // And its classes' fill levels: an older reader would apply the style without them.
@@ -256,6 +258,8 @@ fn style_capabilities(styles: &[super::StyleItem]) -> Vec<&'static str> {
         (labels().any(|c| c.min_size.is_some()), "label-shrink"),
         // And overruns (#4442).
         (labels().any(|c| c.overrun.is_some()), "label-overrun"),
+        // And labels moved along their lines.
+        (labels().any(slides_labels), "label-along-line"),
         // And repel (#4528).
         (labels().any(|c| c.repel.is_some()), "label-repel"),
         // And its `breaks`, whatever it is: a reader with repel alone would save the class without it,
@@ -513,6 +517,22 @@ fn eval_command_step(
         if !exhausted {
             reads.read.borrow_mut().entry(depth).or_default().insert(cache_key, step_names);
         }
+        return;
+    }
+    if let Some(cell) = written_cell(id, params) {
+        // Each line parsed once here, not once for each check. A line that writes a cell again is
+        // left to `collect_opened_project` below.
+        for line in cell.lines().take(crate::cmd::workflows::MAX_SCRIPT_LINES) {
+            if let Some(Ok((line_id, line_params))) = crate::script_line(line)
+                && written_cell(&line_id, &line_params).is_none()
+            {
+                eval_command_step(found, export_order, opened, reads, inline, depth, script_depth, &line_id, &line_params);
+            }
+        }
+        for (hit, &(_, uses)) in found.iter_mut().zip(COMMAND_CAPABILITIES) {
+            *hit = *hit || uses(id, params);
+        }
+        collect_opened_project(opened, reads, depth, id, params);
         return;
     }
     for (hit, &(_, uses)) in found.iter_mut().zip(COMMAND_CAPABILITIES) {
@@ -791,7 +811,8 @@ fn walk_inline_text(params: &Value) -> Option<(Option<String>, InlineText<'_>)> 
 /// requires.
 ///
 /// It also adds every capability for a `task.new` or `task.addStep` that creates task steps two
-/// levels down ([`creates_steps_two_levels_down`]), which no walk reads.
+/// levels down ([`creates_steps_two_levels_down`]), and for a notebook cell whose lines write
+/// another ([`writes_cells_two_levels_down`]), which no walk reads.
 ///
 /// Returns nothing: it is called from a walk over saved commands ([`command_uses`], a script's
 /// lines, a model's graph) as `|id, params| { collect_opened_project(..); false }`, so that the
@@ -818,8 +839,8 @@ fn collect_opened_project(found: &RefCell<Vec<&'static str>>, reads: &OpenedRead
         "style.import" => (Opened::StyleSource, data_else_text()),
         "layer.addLayerFile" => (Opened::LayerFile, data_else_text()),
         "map.import" => (Opened::MapFile, data_else_text()),
-        "task.new" | "task.addStep" => {
-            if creates_steps_two_levels_down(id, params) {
+        "task.new" | "task.addStep" | "notebook.addCell" | "notebook.editCell" => {
+            if creates_steps_two_levels_down(id, params) || writes_cells_two_levels_down(id, params) {
                 let mut found = found.borrow_mut();
                 for &name in super::CAPABILITIES {
                     if !found.contains(&name) {
@@ -972,6 +993,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-legend-headings", command_uses_legend_headings),
     ("layout-legend-class-titles", command_uses_legend_class_titles),
     ("layout-legend-class-texts", command_uses_legend_class_texts),
+    ("layout-legend-class-fields", command_uses_legend_class_fields),
     ("layout-legend-patches", command_uses_legend_patches),
     ("layout-legend-counts", command_uses_legend_counts),
     ("layout-legend-subtitle", command_uses_legend_subtitle),
@@ -991,6 +1013,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-extent-fill", command_fills_extents),
     ("layout-frame-layer-shape", command_shapes_frames_by_layer),
     ("layout-frame-shape-buffer", command_buffers_frame_shapes),
+    ("layout-frame-shape-selected", command_shapes_frames_by_selection),
     ("layout-legend-order", command_uses_legend_order),
     ("layout-legend-column-breaks", command_uses_legend_column_breaks),
     ("layout-legend-one-row", command_uses_legend_one_row),
@@ -1019,6 +1042,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("label-stack", command_stacks_labels),
     ("label-shrink", command_shrinks_labels),
     ("label-overrun", command_overruns_labels),
+    ("label-along-line", command_moves_labels_along),
     ("label-repel", command_repels_labels),
     ("label-repel-breaks", command_repels_labels),
     ("label-priority", command_ranks_labels),
@@ -1028,6 +1052,8 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     (super::FILL_LEVELS, command_sets_fill_levels),
     (super::LINE_ARROWS, command_draws_arrows),
     (super::LINE_GRADIENTS, command_fades_lines),
+    (super::LINE_GRADIENT_EXPRESSIONS, command_fades_by_expression),
+    (super::SIZE_LEGEND_VALUES, command_chooses_legend_values),
     ("layer-glow", command_casts_glow),
     ("layer-joins", command_joins),
     (super::MAP_THEMES, command_uses_themes),
@@ -1066,6 +1092,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("raster-relief-preset", command_uses_relief_preset),
     ("shaded-relief-texture", command_sets_texture),
     ("shaded-relief-rock-hachures", command_sets_rock_hachures),
+    (super::RASTER_COLOR_STOPS, command_sets_color_stops),
     ("layout-publication-crs", command_gives_publication_crs),
     ("layout-element-anchor", command_anchors_element),
     ("raster-classify-manual", command_classes_raster_by_hand),
@@ -1077,7 +1104,30 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     (super::BLEND_ADD, command_blends_additively),
     (super::FEATURE_BLEND, command_blends_features),
     (super::BLEND_TONES, command_blends_tones),
+    (super::SELECT_TABLE, command_selects_in_a_table),
+    (super::DELETE_TABLE_ROWS, command_deletes_table_rows),
 ];
+
+/// A saved `edit.delete` given a standalone table via `"table"` (#3594): 0.7 to 0.9 ignore its
+/// parameters and delete every layer's selected features instead (#6501).
+fn command_deletes_table_rows(id: &str, params: &Value) -> bool {
+    match id {
+        "edit.delete" => params.get("table").is_some_and(|t| !t.is_null()),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_deletes_table_rows)),
+        _ => false,
+    }
+}
+
+/// A saved `select.byAttributes` given a standalone table via `"table"` (#4254): an older reader
+/// ignores `"table"` and selects in a layer instead (#4602). A `"layer"` that names a table isn't
+/// counted: a saved command can't tell the two apart, and an older reader refuses that name.
+fn command_selects_in_a_table(id: &str, params: &Value) -> bool {
+    match id {
+        "select.byAttributes" => params.get("table").is_some_and(|t| !t.is_null()),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_selects_in_a_table)),
+        _ => false,
+    }
+}
 
 /// A saved `layer.definitionQuery` targeting a standalone table via `"table"` (#4075): an older
 /// reader ignores `"table"` and applies the query to the active layer instead.
@@ -1390,6 +1440,23 @@ fn command_sets_texture(id: &str, params: &Value) -> bool {
     }
 }
 
+/// A saved `raster.symbology` that colours a raster at fixed values (#4002), or steps such colours:
+/// an older reader runs it without the keys, saying nothing, so the raster would be drawn in a ramp
+/// spread over its stretch. Read with the command's own parser, as a recorded `raster.reliefPreset`
+/// step's settings are; `null` and refused values are the ramp an older reader draws.
+fn command_sets_color_stops(id: &str, params: &Value) -> bool {
+    let sets = |p: &Value| matches!(crate::cmd::raster::color_stops(p, None), Ok(Some(_)));
+    match id {
+        "raster.symbology" => {
+            let takes = crate::cmd::raster::symbology_is_relief(params) || crate::cmd::raster::symbology_kind(params) == "stretch";
+            takes && (sets(params) || (params.get("stops").is_none() && params.get("stepped") == Some(&Value::Bool(true))))
+        }
+        "raster.reliefPreset" => params.get("settings").is_some_and(sets),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_sets_color_stops)),
+        _ => false,
+    }
+}
+
 /// A saved `raster.symbology` that sets a Shaded Relief's rock hachures (#5195): an older reader
 /// runs it without the key, saying nothing, so the relief would be drawn without its strokes. Read
 /// as the command reads it, with its parser; a recorded `raster.reliefPreset` step's settings are
@@ -1510,6 +1577,39 @@ fn command_fades_lines(id: &str, params: &Value) -> bool {
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_fades_lines)),
         _ => false,
     }
+}
+
+/// A saved `layer.symbolBy` step giving a gradient's end an expression: an older reader would leave
+/// it out.
+fn command_fades_by_expression(id: &str, params: &Value) -> bool {
+    match id {
+        "layer.symbolBy" => ["gradientFrom", "gradientTo"]
+            .iter()
+            .any(|key| params.get(*key).is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|t| !t.trim().is_empty()))),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_fades_by_expression)),
+        _ => false,
+    }
+}
+
+/// A saved step choosing the values a legend of sizes draws (#3388): an older reader would leave
+/// them out. Null or an empty list asks for the legend's own, which it draws.
+fn command_chooses_legend_values(id: &str, params: &Value) -> bool {
+    match id {
+        "layer.symbology" | "layer.sizeBy" => params.get("legendValues").and_then(Value::as_array).is_some_and(|v| !v.is_empty()),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_chooses_legend_values)),
+        _ => false,
+    }
+}
+
+/// Whether a layer saves values chosen for its legend of sizes: those drawn now, and those of a size
+/// by field kept unused.
+fn chooses_legend_values(layer: &Layer) -> bool {
+    lists_legend_values(&layer.renderer) || layer.size_by.as_ref().is_some_and(|by| !by.legend_values.is_empty())
+}
+
+/// Whether Proportional Symbols, a layer's or a saved style's, keep values chosen for their legend.
+fn lists_legend_values(renderer: &rustgis_map::Renderer) -> bool {
+    matches!(renderer, rustgis_map::Renderer::Proportional { legend_values, .. } if !legend_values.is_empty())
 }
 
 /// A saved `layer.shadow` step, whatever it sets (a shadow or none): an older reader has no such
@@ -2139,6 +2239,17 @@ fn command_uses_legend_class_texts(id: &str, params: &Value) -> bool {
     }
 }
 
+/// A layout command that reads the details of a layer's classes from its fields (#5196), each named by
+/// a text: a reader that knows only the details given class by class refuses it. The legend it makes
+/// holds what it read as those, and asks for no more than them.
+fn command_uses_legend_class_fields(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addElement" | "layout.update" => has_class_detail(params, Value::is_string),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_legend_class_fields)),
+        _ => false,
+    }
+}
+
 /// A layout command that gives a legend's class a code, a title or a text (#5196): an older reader ignores
 /// `classDetails`, and a legend saved with them, writing the labels alone. `null`, a blank one and
 /// an empty object only take them off.
@@ -2490,6 +2601,28 @@ fn frame_shape_buffer_features(e: &rustgis_map::layout::Element) -> bool {
 
 fn buffered_shape(shape: &rustgis_map::layout::FrameShape) -> bool {
     matches!(shape, rustgis_map::layout::FrameShape::Layer { buffer, .. } if *buffer != 0.0)
+}
+
+/// A layout command that shapes a map frame by a layer's selected polygons alone (#5083): a reader
+/// that takes the shape but not `selectedOnly` ignores it, in the command and in a frame saved with
+/// it, showing every polygon. Off, or one the command refuses, leaves nothing to ignore. A layout is
+/// read through as [`command_buffers_frame_shapes`] reads one.
+fn command_shapes_frames_by_selection(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addFrame" | "layout.update" => crate::cmd::layout::frame_shape(params).is_ok_and(|shape| selected_shape(&shape)),
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"Layer\""], frame_shape_selected_features),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_shapes_frames_by_selection)),
+        _ => false,
+    }
+}
+
+/// Whether a layout element is a map frame shaped by a layer's selected polygons alone.
+fn frame_shape_selected_features(e: &rustgis_map::layout::Element) -> bool {
+    matches!(&e.kind, rustgis_map::layout::ElementKind::MapFrame { shape, .. } if selected_shape(shape))
+}
+
+fn selected_shape(shape: &rustgis_map::layout::FrameShape) -> bool {
+    matches!(shape, rustgis_map::layout::FrameShape::Layer { selected_only: true, .. })
 }
 
 /// A layout command that nests a legend's sizes (#3347): an older reader ignores `sizes`, and a
@@ -4192,7 +4325,8 @@ fn svg_picture(p: rustgis_map::Picture) -> bool {
 
 /// Use the executor's line grammar; comments/invalid lines are not executable commands, and
 /// script_line refuses nested scripts, so this check cannot recurse through script.run. The one
-/// level it reads further is the steps a line creates ([`created_task_steps_use`]).
+/// level it reads further is the steps a line creates ([`created_task_steps_use`]) and the cell it
+/// writes ([`written_cell`]).
 fn script_uses(script: &str, uses: impl Fn(&str, &Value) -> bool) -> bool {
     script_lines_use(script, |id, params| command_uses(&uses, id, params))
 }
@@ -4210,16 +4344,56 @@ fn script_lines_use(script: &str, check: impl Fn(&str, &Value) -> bool) -> bool 
 /// (#2758), and for `model.new` given its `steps` inline, on each step: that graph or those steps
 /// are in no saved model, so nothing else reads them, and an older reader would replay them with
 /// the option dropped. For the same reason, on the steps that `task.new` and `task.addStep` create
-/// ([`created_task_steps_use`], #3657).
+/// ([`created_task_steps_use`], #3657), and on the lines of the notebook cell that
+/// `notebook.addCell` and `notebook.editCell` write ([`written_cell`], #4602).
 fn command_uses(uses: &impl Fn(&str, &Value) -> bool, id: &str, params: &Value) -> bool {
-    own_command_uses(uses, id, params) || created_task_steps_use(id, params, uses)
+    inline_command_uses(uses, id, params)
+        || created_task_steps_use(id, params, uses)
+        || written_cell(id, params).is_some_and(|cell| {
+            script_lines_use(cell, |id, params| inline_command_uses(uses, id, params) || created_task_steps_use(id, params, uses))
+        })
 }
 
-/// [`command_uses`] without the task steps the command creates.
+/// [`command_uses`] without the task steps that the command, or a cell it writes, creates.
 fn own_command_uses(uses: &impl Fn(&str, &Value) -> bool, id: &str, params: &Value) -> bool {
+    inline_command_uses(uses, id, params)
+        || written_cell(id, params).is_some_and(|cell| script_lines_use(cell, |id, params| inline_command_uses(uses, id, params)))
+}
+
+/// `uses` on a command and on the graph or steps it is given inline, without the lines of a cell it
+/// writes: a cell's own lines are read this way, so a cell written from a cell isn't followed
+/// ([`writes_cells_two_levels_down`]).
+fn inline_command_uses(uses: &impl Fn(&str, &Value) -> bool, id: &str, params: &Value) -> bool {
     uses(id, params)
         || (matches!(id, "model.run" | "model.new" | "model.save") && inline_graph_uses(params, uses))
         || (id == "model.new" && inline_steps_uses(params, uses))
+}
+
+/// The source of the notebook cell command `id` writes, if its lines may run as commands:
+/// `notebook.addCell`'s unless its `kind` is another than code, and `notebook.editCell`'s, which
+/// doesn't say the kind of the cell it changes. In a notebook in another language the lines aren't
+/// commands; the step doesn't say that either, so one that reads as a command is counted.
+fn written_cell<'a>(id: &str, params: &'a Value) -> Option<&'a str> {
+    match id {
+        "notebook.addCell" if crate::cmd::ps(params, "kind").unwrap_or("code") == "code" => crate::cmd::ps(params, "source"),
+        "notebook.editCell" => crate::cmd::ps(params, "source"),
+        _ => None,
+    }
+}
+
+/// Whether command `id` writes a cell that holds a command line, whatever the line needs. The line
+/// grammar takes any single word as a command, so a cell of text or of another language would
+/// count: only words joined by dots, as commands are named (`map.theme.add`), do.
+fn writes_a_command_line(id: &str, params: &Value) -> bool {
+    let word = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    written_cell(id, params).is_some_and(|cell| script_lines_use(cell, |id, _| id.contains('.') && id.split('.').all(word)))
+}
+
+/// Whether the cell that command `id` writes has a line that writes command lines in a cell again.
+/// No walk reads those ([`inline_command_uses`]): they can be nested as deep as a file cares to
+/// write, as with created steps ([`creates_steps_two_levels_down`]).
+fn writes_cells_two_levels_down(id: &str, params: &Value) -> bool {
+    written_cell(id, params).is_some_and(|cell| script_lines_use(cell, writes_a_command_line))
 }
 
 /// Whether a saved task's step is read for what it requires. A task refuses every `task.` step when
@@ -4276,20 +4450,29 @@ fn created_task_steps_use(id: &str, params: &Value, uses: &impl Fn(&str, &Value)
     })
 }
 
-/// Whether a script that a created step runs creates task steps again: a line whose steps name a
-/// command a task runs, as a created step is read ([`created_task_steps_use`]). Any such step
-/// counts, even one that needs nothing, such as `map.zoomIn`: telling them apart would mean reading
-/// the nest this avoids. One that can't be taken as a step, such as a bare `task.addStep`, creates
-/// nothing.
+/// Whether a step that command `id` creates holds lines that no walk reads: those of a script or a
+/// cell that create task steps again, or that write command lines in a cell from a cell. A line
+/// creates steps when one of them names a command a task runs, as a created step is read
+/// ([`created_task_steps_use`]). Any such step counts, even one that needs nothing, such as
+/// `map.zoomIn`: telling them apart would mean reading the nest this avoids. One that can't be
+/// taken as a step, such as a bare `task.addStep`, creates nothing.
 fn creates_steps_two_levels_down(id: &str, params: &Value) -> bool {
-    let takes_a_step = |step: &Value| {
-        let (command, _) = created_step(step);
-        !command.is_empty() && read_as_task_step(command)
+    let creates_steps = |id: &str, params: &Value| {
+        created_steps(id, params).iter().any(|step| {
+            let (command, _) = created_step(step);
+            !command.is_empty() && read_as_task_step(command)
+        })
     };
-    created_steps(id, params)
-        .iter()
-        .filter_map(created_script)
-        .any(|script| script_lines_use(script, |id, params| created_steps(id, params).iter().any(takes_a_step)))
+    let unread_in_cell = |cell: &str| script_lines_use(cell, |id, params| creates_steps(id, params) || writes_a_command_line(id, params));
+    created_steps(id, params).iter().any(|step| {
+        let (command, params) = created_step(step);
+        match created_script(step) {
+            Some(script) => {
+                script_lines_use(script, |id, params| creates_steps(id, params) || written_cell(id, params).is_some_and(unread_in_cell))
+            }
+            None => written_cell(command, params).is_some_and(unread_in_cell),
+        }
+    })
 }
 
 /// A `model.new`'s inline `steps` read as it reads them: an array of `{tool, params}`, at most
@@ -4363,6 +4546,12 @@ fn sets_aerial(layer: &Layer) -> bool {
 /// and save it away.
 fn sets_texture(layer: &Layer) -> bool {
     layer.raster.as_ref().is_some_and(|r| matches!(&r.style.renderer, RasterRenderer::ShadedRelief { texture, .. } if *texture != 0.0))
+}
+
+/// Whether a raster layer is coloured at fixed values (#4002): an older reader would draw its ramp
+/// over the stretch instead, and save the values away.
+fn sets_color_stops(layer: &Layer) -> bool {
+    layer.raster.as_ref().is_some_and(|r| r.style.renderer.stops().is_some())
 }
 
 /// Whether a layer gives its Shaded Relief rock hachures (#5195): an older reader would draw it
@@ -4574,6 +4763,22 @@ fn repels_labels(layer: &Layer) -> bool {
 /// annotations' lines at a dot (#4825): an older reader would draw and save them without.
 fn draws_callouts_anew(class: &rustgis_map::LabelClass) -> bool {
     !class.line_style.is_simple() || class.callout_dot
+}
+
+/// A saved `labels.move` along a line: an older reader needs its `to`, or moves the label onto it.
+/// (Not a `labels.class.update` with `slide`, which moves nothing: see [`slides_labels`].)
+fn command_moves_labels_along(id: &str, params: &Value) -> bool {
+    match id {
+        "labels.move" => ["along", "side"].iter().any(|k| params.get(k).is_some_and(|v| !v.is_null())),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_moves_labels_along)),
+        _ => false,
+    }
+}
+
+/// Whether a label class keeps labels moved along their lines. Its `slide` alone needs nothing: it
+/// says how a drag goes, so an older reader, whose drags don't slide, shows the same map without it.
+fn slides_labels(class: &rustgis_map::LabelClass) -> bool {
+    class.moved.iter().any(|m| m.line.is_some())
 }
 
 /// Whether a label class ranks its own labels (#4826): an older reader would drop the setting, and
@@ -4795,6 +5000,12 @@ fn has_parquet_geometry_column(layer: &Layer) -> bool {
     })
 }
 
+/// Whether a layer lists rows whose GeoPackage holds curves, or parts that weren't loaded. Without the
+/// list, an older reader lets a merge or a cut delete them on the next save.
+fn gpkg_not_whole(layer: &Layer) -> bool {
+    layer.gpkg.as_ref().and_then(|edit| edit.not_whole.as_ref()).is_some_and(|keys| !keys.is_empty())
+}
+
 /// The capabilities a layer needs, in [`map_capabilities`]'s order.
 fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
     [
@@ -4813,6 +5024,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (sets_tones(layer), "shaded-relief-tones"),
         (sets_texture(layer), "shaded-relief-texture"),
         (sets_rock_hachures(layer), "shaded-relief-rock-hachures"),
+        (sets_color_stops(layer), super::RASTER_COLOR_STOPS),
         (layer.size_by.is_some(), super::SIZE_BY_CAPABILITY),
         (sizes_lines(layer), super::LINE_WIDTH_BY_CAPABILITY),
         (heat_map(layer), super::HEAT_MAP),
@@ -4833,6 +5045,9 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (layer.glow.is_some(), "layer-glow"),
         // Joins (#4161): an older reader would drop them and save the project without.
         (!layer.joins.is_empty(), "layer-joins"),
+        // Rows whose GeoPackage holds more than the layer does (#6170): an older reader would merge or
+        // cut their segments and save over the only copy of their curves.
+        (gpkg_not_whole(layer), super::GPKG_NOT_WHOLE),
         // Its own tone (#5200): an older reader would draw it in its own colours and save it so.
         (layer.tone.is_some(), "layer-tone"),
         // Only inside or outside a polygon layer's shapes: an older reader would tone it whole.
@@ -4863,6 +5078,10 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (layer.draws_arrows(), super::LINE_ARROWS),
         // A gradient along a line (#2524): an older reader would draw one colour.
         (layer.has_stroke_gradients(), super::LINE_GRADIENTS),
+        // A gradient's colours by expression (#2524): an older reader would draw the stroke's own.
+        (layer.symbol_by.sets_gradient(), super::LINE_GRADIENT_EXPRESSIONS),
+        // The values its legend of sizes draws (#3388): an older reader would list its own.
+        (chooses_legend_values(layer), super::SIZE_LEGEND_VALUES),
         (label_guide(layer), "label-guide"),
         (label_weight(layer), "label-weight"),
         (label_obstacle(layer), "label-obstacles"),
@@ -4871,6 +5090,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (stacks_labels(layer), "label-stack"),
         (shrinks_labels(layer), "label-shrink"),
         (overruns_labels(layer), "label-overrun"),
+        (layer.labels.in_order().any(slides_labels), "label-along-line"),
         (repels_labels(layer), "label-repel"),
         (repels_labels(layer), "label-repel-breaks"),
         (callouts_from_fields(layer), "label-callout-from"),
@@ -4928,15 +5148,17 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut classes_off = false;
     let mut fill_levels = false;
     let mut arrows = false;
-    let mut gradients = false;
+    let (mut gradients, mut gradient_expressions, mut legend_values) = (false, false, false);
     let mut centre_outline = false;
     let (mut shadow, mut glow, mut tone, mut tone_mask) = (false, false, false, false);
     let mut joins = false;
+    let mut not_whole = false;
     let (mut offline_area_id, mut paper, mut native, mut guided, mut weighed, mut cleared, mut deduped, mut stacked) =
         (false, false, false, false, false, false, false, false);
     let mut obstructing = false;
     let mut shrunk = false;
     let mut overrunning = false;
+    let mut along = false;
     let mut repelling = false;
     let mut callouts_from = false;
     let mut ranked = false;
@@ -4971,6 +5193,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut displacing = false;
     let mut texture = false;
     let mut hachured = false;
+    let mut color_stops = false;
     let mut raster_class_style = false;
     let mut keyframe_turn = false;
     let mut undef_kept = false;
@@ -4998,6 +5221,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         stacked |= map.layers.iter().any(stacks_labels);
         shrunk |= map.layers.iter().any(shrinks_labels);
         overrunning |= map.layers.iter().any(overruns_labels);
+        along |= map.layers.iter().any(|l| l.labels.in_order().any(slides_labels));
         repelling |= map.layers.iter().any(repels_labels);
         callouts_from |= map.layers.iter().any(callouts_from_fields);
         ranked |= map.layers.iter().any(|l| l.labels.in_order().any(ranks_labels));
@@ -5066,6 +5290,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         tones |= map.layers.iter().any(sets_tones);
         texture |= map.layers.iter().any(sets_texture);
         hachured |= map.layers.iter().any(sets_rock_hachures);
+        color_stops |= map.layers.iter().any(sets_color_stops);
         sized |= map.layers.iter().any(|layer| layer.size_by.is_some());
         widths |= map.layers.iter().any(sizes_lines);
         heat |= map.layers.iter().any(heat_map);
@@ -5086,6 +5311,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         shadow |= map.layers.iter().any(|layer| layer.shadow.is_some());
         glow |= map.layers.iter().any(|layer| layer.glow.is_some());
         joins |= map.layers.iter().any(|layer| !layer.joins.is_empty());
+        not_whole |= map.layers.iter().any(gpkg_not_whole);
         tone |= map.layers.iter().any(|layer| layer.tone.is_some()) || map.tiles.iter().any(|t| t.tone.is_some());
         tone_mask |= map.layers.iter().map(|l| &l.tone).chain(map.tiles.iter().map(|t| &t.tone)).flatten().any(|t| t.mask.is_some());
         credit |= map.layers.iter().any(|layer| layer.credit.is_some());
@@ -5102,6 +5328,8 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         fill_levels |= map.layers.iter().any(Layer::keeps_fill_levels);
         arrows |= map.layers.iter().any(Layer::draws_arrows);
         gradients |= map.layers.iter().any(Layer::has_stroke_gradients);
+        gradient_expressions |= map.layers.iter().any(|layer| layer.symbol_by.sets_gradient());
+        legend_values |= map.layers.iter().any(chooses_legend_values);
         shared |= shares_embedded_files(map);
         legends |= map.tiles.iter().any(|tile| {
             tile.legends.iter().any(|legend| rustgis_data::login_address::inner(&legend.url).len() > rustgis_map::tiles::MAX_LEGEND_URL)
@@ -5132,6 +5360,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (tones, "shaded-relief-tones"),
         (texture, "shaded-relief-texture"),
         (hachured, "shaded-relief-rock-hachures"),
+        (color_stops, super::RASTER_COLOR_STOPS),
         (legends, "normalized-legend-urls"),
         (sized, super::SIZE_BY_CAPABILITY),
         (widths, super::LINE_WIDTH_BY_CAPABILITY),
@@ -5149,6 +5378,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (shadow, "layer-shadow"),
         (glow, "layer-glow"),
         (joins, "layer-joins"),
+        (not_whole, super::GPKG_NOT_WHOLE),
         (tone, "layer-tone"),
         (tone_mask, "layer-tone-mask"),
         (credit, "layer-credit"),
@@ -5165,6 +5395,8 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (fill_levels, super::FILL_LEVELS),
         (arrows, super::LINE_ARROWS),
         (gradients, super::LINE_GRADIENTS),
+        (gradient_expressions, super::LINE_GRADIENT_EXPRESSIONS),
+        (legend_values, super::SIZE_LEGEND_VALUES),
         (guided, "label-guide"),
         (weighed, "label-weight"),
         (obstructing, "label-obstacles"),
@@ -5173,6 +5405,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (stacked, "label-stack"),
         (shrunk, "label-shrink"),
         (overrunning, "label-overrun"),
+        (along, "label-along-line"),
         (repelling, "label-repel"),
         (repelling, "label-repel-breaks"),
         (callouts_from, "label-callout-from"),
@@ -5466,6 +5699,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(extent_fill_features), "layout-extent-fill"),
         (elements().any(frame_layer_shape_features), "layout-frame-layer-shape"),
         (elements().any(frame_shape_buffer_features), "layout-frame-shape-buffer"),
+        (elements().any(frame_shape_selected_features), "layout-frame-shape-selected"),
         (elements().any(legend_orders_layers), "layout-legend-order"),
         (elements().any(legend_breaks_columns), "layout-legend-column-breaks"),
         (elements().any(legend_in_one_row), "layout-legend-one-row"),
@@ -6114,6 +6348,9 @@ mod tests {
             "shaded-relief-rock-hachures" if wanted => {
                 Project::from_json(include_str!("../../../schema/fixtures/shaded_relief_rock_hachures.rgis")).unwrap()
             }
+            crate::project::RASTER_COLOR_STOPS if wanted => {
+                Project::from_json(include_str!("../../../schema/fixtures/raster_color_stops.rgis")).unwrap()
+            }
             "shaded-relief-texture" if wanted => {
                 Project::from_json(include_str!("../../../schema/fixtures/shaded_relief_texture.rgis")).unwrap()
             }
@@ -6241,6 +6478,7 @@ mod tests {
             "shaded-relief-generalize",
             "shaded-relief-texture",
             "shaded-relief-rock-hachures",
+            "raster-color-stops",
             "raster-tone-curve",
             "raster-class-style",
             "shaded-relief-adapt",
@@ -7004,6 +7242,157 @@ mod tests {
         saved_requires_of_inline("model.run", run)
     }
 
+    /// The cell that a saved `notebook.addCell` or `notebook.editCell` writes requires what its
+    /// command lines do, wherever the command is saved (#4602): an older reader would write the
+    /// cell, and its lines would run there without what they need.
+    #[test]
+    fn a_cell_a_saved_command_writes_requires_what_its_lines_do() {
+        let weigh = |weight: u64| format!("labels.placement {}", json!({"weight": weight}));
+        let plain = u64::from(rustgis_map::symbology::DEFAULT_LABEL_WEIGHT);
+        let task = |step: Value| format!("task.new {}", json!({"steps": [step]}));
+        let fixture =
+            Project::from_json(include_str!("../../../schema/fixtures/layout_extent_indicators.rgis")).unwrap().saved_text(None).unwrap().0;
+        for (command, params, expected) in [
+            ("notebook.addCell", json!({"source": weigh(9)}), Some("label-weight")),
+            ("notebook.addCell", json!({"kind": "code", "source": format!("# Labels\n\n{}", weigh(9))}), Some("label-weight")),
+            ("notebook.addCell", json!({"kind": null, "source": weigh(9)}), Some("label-weight")),
+            ("notebook.editCell", json!({"cell": 0, "source": weigh(9)}), Some("label-weight")),
+            // What a line opens, exports or creates, as where the line is saved itself.
+            (
+                "notebook.addCell",
+                json!({"source": format!("project.openText {}", json!({"text": fixture}))}),
+                Some("layout-extent-indicators"),
+            ),
+            ("notebook.addCell", json!({"source": r#"share.exportTable {"path":"a.csv","sort":"name"}"#}), Some("table-export-order")),
+            (
+                "notebook.addCell",
+                json!({"source": task(json!({"title": "W", "command": "labels.placement", "params": {"weight": 9}}))}),
+                Some("label-weight"),
+            ),
+            // Lines that need nothing, text, a kind the command refuses, and what isn't a source.
+            ("notebook.addCell", json!({"source": weigh(plain)}), None),
+            ("notebook.addCell", json!({"kind": "markdown", "source": weigh(9)}), None),
+            ("notebook.addCell", json!({"kind": "text", "source": weigh(9)}), None),
+            ("notebook.addCell", json!({"kind": "sql", "source": weigh(9)}), None),
+            ("notebook.addCell", json!({"source": 7}), None),
+            ("notebook.addCell", json!({}), None),
+            ("notebook.editCell", json!({"cell": 0, "source": "What the map shows"}), None),
+            ("notebook.removeCell", json!({"cell": 0, "source": weigh(9)}), None),
+        ] {
+            let expected = expected.map(|name| json!([name]));
+            for saved in saved_requires_of_inline(command, &params) {
+                assert_eq!(saved, expected, "{command} {params}");
+            }
+            // The walk over a file of its own, such as a task's, finds the same.
+            let own = serde_json::to_value(commands_capabilities([(command, &params)])).unwrap();
+            assert_eq!(own, expected.unwrap_or_else(|| json!([])), "{command} {params}");
+        }
+        // Written by a step that a saved command creates.
+        let step = json!({"title": "C", "command": "notebook.addCell", "params": {"source": weigh(9)}});
+        for saved in &saved_requires_of_inline("task.new", &json!({"steps": [step]}))[1..] {
+            assert_eq!(*saved, Some(json!(["label-weight"])));
+        }
+    }
+
+    /// A cell whose lines write command lines in a cell again, or create steps that do, isn't
+    /// followed: it requires every capability a release knows, so an older one refuses it.
+    #[test]
+    fn a_cell_that_writes_a_cell_requires_everything() {
+        let escaped = |s: &str| format!("\"{}\"", s.replace('\\', "\\u005c").replace('"', "\\u0022"));
+        let nest = |levels: usize| {
+            (1..levels).fold("map.zoomIn".to_string(), |line, _| format!(r#"notebook.addCell {{"source":{}}}"#, escaped(&line)))
+        };
+        let everything = |command: &str, params: &Value| {
+            let own = commands_capabilities([(command, params)]);
+            assert!(crate::project::CAPABILITIES.iter().all(|name| own.contains(name)), "{command} {params:.80}");
+            for saved in saved_requires_of_inline(command, params) {
+                let saved: Vec<String> = serde_json::from_value(saved.unwrap_or_default()).unwrap_or_default();
+                assert!(crate::project::CAPABILITIES.iter().all(|name| saved.iter().any(|s| s == name)), "{command} {params:.80}");
+            }
+        };
+        assert_eq!(commands_capabilities([("notebook.addCell", &json!({"source": nest(1)}))]), Vec::<&str>::new());
+        // 100 levels still fit in a cell, which holds 200,000 characters.
+        for levels in [2, 3, 100] {
+            everything("notebook.addCell", &json!({"source": nest(levels)}));
+        }
+        let script =
+            |line: &str| format!("task.new {}", json!({"steps": [{"title": "S", "command": "script.run", "params": {"script": line}}]}));
+        everything("notebook.addCell", &json!({"source": script(&nest(3))}));
+        everything("notebook.addCell", &json!({"source": r#"notebook.addCell {"source":"map.theme.add {\"name\":\"Day\"}"}"#}));
+        everything("notebook.addCell", &json!({"source": script(&script("map.zoomIn"))}));
+        // A cell that a created script writes is read, so it requires no more than its lines do.
+        let weigh = r#"labels.placement {"weight":9}"#;
+        let cell = |line: &str| format!("notebook.addCell {}", json!({"source": line}));
+        for (line, expected) in [(weigh, vec!["label-weight"]), ("map.zoomIn", vec![])] {
+            for command in ["script.run", "notebook.addCell"] {
+                let key = if command == "script.run" { "script" } else { "source" };
+                assert_eq!(commands_capabilities([(command, &json!({key: script(&cell(line))}))]), expected, "{command} {line}");
+            }
+        }
+        // Text written by the inner command is no command line.
+        for note in [
+            r#"notebook.addCell {"kind":"markdown","source":"map.zoomIn"}"#,
+            r#"notebook.editCell {"cell":0,"source":"Overview"}"#,
+            r#"notebook.editCell {"cell":0,"source":"The end."}"#,
+            r#"notebook.addCell {"source":"x=1"}"#,
+        ] {
+            assert_eq!(commands_capabilities([("notebook.addCell", &json!({"source": note}))]), Vec::<&str>::new(), "{note}");
+        }
+    }
+
+    /// A saved `select.byAttributes` given a standalone table (#4254) requires `select-table`
+    /// wherever it is saved (#4602): an older reader ignores `"table"` and selects in a layer.
+    #[test]
+    fn selecting_in_a_standalone_table_is_required_wherever_it_is_saved() {
+        for (params, expected) in [
+            (json!({"table": "stats", "where": "1=1"}), Some(json!(["select-table"]))),
+            (json!({"table": 1, "where": "1=1"}), Some(json!(["select-table"]))),
+            (json!({"table": null, "where": "1=1"}), None),
+            (json!({"layer": "stats", "where": "1=1"}), None),
+            (json!({"where": "1=1"}), None),
+        ] {
+            for saved in saved_requires_of_inline("select.byAttributes", &params) {
+                assert_eq!(saved, expected, "{params}");
+            }
+            let cell = json!({"source": format!("select.byAttributes {params}")});
+            for saved in saved_requires_of_inline("notebook.addCell", &cell) {
+                assert_eq!(saved, expected, "{cell}");
+            }
+            let script = json!({"script": format!("select.byAttributes {params}")});
+            assert_eq!(requires("select-table", "script.run", script), expected.is_some(), "a model's script: {params}");
+        }
+        // The fixture opens and is saved with the same requirement.
+        let project = Project::from_json(include_str!("../../../schema/fixtures/select_table.rgis")).unwrap();
+        assert_eq!(project.tasks[0].steps[0].command, "select.byAttributes");
+        assert_eq!(serde_json::to_value(&project).unwrap()["requires"], json!(["select-table"]));
+    }
+
+    /// A saved `edit.delete` given a standalone table (#3594) requires `delete-table-rows` wherever
+    /// it is saved (#6501): 0.7 to 0.9 ignore its parameters and delete the selected features.
+    #[test]
+    fn deleting_rows_of_a_standalone_table_is_required_wherever_it_is_saved() {
+        for (params, expected) in [
+            (json!({"table": "stats", "rows": [0]}), Some(json!(["delete-table-rows"]))),
+            (json!({"table": 1, "rows": [[0, 4], 9]}), Some(json!(["delete-table-rows"]))),
+            (json!({"table": null}), None),
+            (json!({}), None),
+        ] {
+            for saved in saved_requires_of_inline("edit.delete", &params) {
+                assert_eq!(saved, expected, "{params}");
+            }
+            let cell = json!({"source": format!("edit.delete {params}")});
+            for saved in saved_requires_of_inline("notebook.addCell", &cell) {
+                assert_eq!(saved, expected, "{cell}");
+            }
+            let script = json!({"script": format!("edit.delete {params}")});
+            assert_eq!(requires("delete-table-rows", "script.run", script), expected.is_some(), "a model's script: {params}");
+        }
+        // The fixture opens and is saved with the same requirement.
+        let project = Project::from_json(include_str!("../../../schema/fixtures/delete_table_rows.rgis")).unwrap();
+        assert_eq!(project.tasks[0].steps[0].command, "edit.delete");
+        assert_eq!(serde_json::to_value(&project).unwrap()["requires"], json!(["delete-table-rows"]));
+    }
+
     /// `command` with `run` as its parameters, saved as [`saved_requires_of_inline_graph`] saves it.
     fn saved_requires_of_inline(command: &str, run: &Value) -> Vec<Option<Value>> {
         let script = format!("# Run\n{command} {run}");
@@ -7233,6 +7622,7 @@ mod tests {
                 "layout.update",
                 json!({"element": 1, "classDetails": {"a": {"x": {"text": "T"}}}}),
             ),
+            (&["layout-legend-class-fields"], "layout.update", json!({"element": 1, "classDetails": {"a": {"title": "NAME"}}})),
             (&["layout-legend-patches"], "layout.update", json!({"element": 1, "patches": {"a": {"fill": "#8C8C8C"}}})),
             (&["layout-legend-patches"], "layout.update", json!({"element": 1, "patches": {"a": {"x": {"outline": "#FFFFFF"}}}})),
             (&["layout-legend-counts"], "layout.update", json!({"element": 1, "showCounts": true})),
@@ -7263,6 +7653,17 @@ mod tests {
             (&["layout-frame-layer-shape"], "layout.addFrame", json!({"shape": {"layer": "Area", "buffer": 0}})),
             (&["layout-frame-layer-shape"], "layout.update", json!({"element": 1, "shape": {"layer": "Area", "buffer": null}})),
             (&["layout-frame-layer-shape"], "layout.addFrame", json!({"shape": {"layer": "Area", "buffer": "2"}})),
+            (
+                &["layout-frame-layer-shape", "layout-frame-shape-selected"],
+                "layout.addFrame",
+                json!({"shape": {"layer": "Area", "selectedOnly": true}}),
+            ),
+            (
+                &["layout-frame-layer-shape", "layout-frame-shape-selected"],
+                "layout.update",
+                json!({"element": 1, "shape": {"layer": "Area", "selectedOnly": true}}),
+            ),
+            (&["layout-frame-layer-shape"], "layout.addFrame", json!({"shape": {"layer": "Area", "selectedOnly": false}})),
             (&["layout-legend-subtitle"], "layout.update", json!({"element": 1, "subtitle": "a"})),
             (&["layout-legend-patch-size"], "layout.update", json!({"element": 1, "patchWidth": 20})),
             (&["layout-legend-patch-shape"], "layout.update", json!({"element": 1, "patchShape": "rounded"})),
@@ -7337,6 +7738,8 @@ mod tests {
             (&["label-stack"], "labels.placement", json!({"stack": true})),
             (&["label-shrink"], "labels.placement", json!({"minSize": 6})),
             (&["label-overrun"], "labels.placement", json!({"overrun": 0})),
+            (&["label-along-line"], "labels.move", json!({"feature": 1, "along": 0.5})),
+            (&[], "labels.class.update", json!({"slide": true})),
             (&["label-repel", "label-repel-breaks"], "labels.placement", json!({"repel": true})),
             (&["label-repel", "label-repel-breaks"], "labels.placement", json!({"repel": {"direction": "y"}})),
             (&["label-repel", "label-repel-breaks"], "labels.placement", json!({"repel": {"breaks": 2}})),
@@ -7412,6 +7815,18 @@ mod tests {
             (&["shaded-relief-aerial"], "raster.symbology", json!({"type": "shadedRelief", "aerial": "0.5"})),
             // The texture (#3146): null, 0 and a refused value are the none an older reader draws.
             (&["shaded-relief-rock-hachures"], "raster.symbology", json!({"type": "shadedRelief", "rockHachures": {}})),
+            // Colours at fixed values (#4002), read as the command reads them.
+            (&["raster-color-stops"], "raster.symbology", json!({"type": "shadedRelief", "stops": [[0, "#000000"], [9, "#FFFFFF"]]})),
+            (&["raster-color-stops"], "raster.symbology", json!({"stops": [[0, "#000000"], [9, "#FFFFFF"]]})),
+            (&["raster-color-stops"], "raster.symbology", json!({"type": "stretch", "stepped": true})),
+            (&[], "raster.symbology", json!({"type": "stretch", "stops": null})),
+            (&[], "raster.symbology", json!({"type": "stretch", "stops": [[9, "#000000"], [0, "#FFFFFF"]]})),
+            (&[], "raster.symbology", json!({"type": "classify", "stops": [[0, "#000000"], [9, "#FFFFFF"]]})),
+            (
+                &["raster-relief-preset", "raster-color-stops"],
+                "raster.reliefPreset",
+                json!({"preset": "Mine", "settings": {"stops": [[0, "#000000"], [9, "#FFFFFF"]]}}),
+            ),
             (&["shaded-relief-texture"], "raster.symbology", json!({"type": "shadedRelief", "texture": 0.65})),
             (&["shaded-relief-texture"], "raster.symbology", json!({"type": "hillshade", "texture": "1"})),
             (&[], "raster.symbology", json!({"type": "shadedRelief", "texture": null})),
@@ -7608,6 +8023,14 @@ mod tests {
             // A gradient along a line stroke (#2524); a null one draws the line in one colour.
             (&["line-gradients"], "layer.lineStrokes", json!({"strokes": [{"gradient": {"from": "#FF0000", "to": "#0000FF"}}]})),
             (&[], "layer.lineStrokes", json!({"strokes": [{"gradient": null}]})),
+            // And its colours by expression; one removed asks for nothing.
+            (&["line-gradient-expressions"], "layer.symbolBy", json!({"gradientTo": "'red'"})),
+            (&[], "layer.symbolBy", json!({"stroke": "'red'", "gradientFrom": null, "gradientTo": " "})),
+            // The values a legend of sizes draws (#3388); null and none ask for the legend's own.
+            (&["size-legend-values"], "layer.symbology", json!({"type": "proportional", "field": "pop", "legendValues": [1e6, 5e6]})),
+            (&["size-legend-values"], "layer.sizeBy", json!({"field": "pop", "legendValues": [10]})),
+            (&[], "layer.sizeBy", json!({"field": "pop", "legendValues": null})),
+            (&[], "layer.symbology", json!({"type": "proportional", "field": "pop", "legendValues": []})),
             // A Z factor adjusted to the scale (#4000): only "adjusted", on a Shaded Relief, in a
             // step or a recorded preset; none, null and another renderer are what an older reader runs.
             (&["shaded-relief-z-scaling"], "raster.symbology", json!({"type": "shadedRelief", "zScaling": "adjusted"})),
@@ -7645,6 +8068,12 @@ mod tests {
             (&["table-definition-query"], "layer.definitionQuery", json!({"table": "Stats", "where": ""})),
             (&[], "layer.definitionQuery", json!({"layer": "Cities", "where": "pop > 1"})),
             (&[], "layer.definitionQuery", json!({"table": null, "where": "pop > 1"})),
+            // A selection in a standalone table (#4602), as a definition query on one.
+            (&["select-table"], "select.byAttributes", json!({"table": 1, "where": "v > 5"})),
+            (&[], "select.byAttributes", json!({"layer": "Cities", "where": "pop > 1"})),
+            // Rows deleted from a standalone table (#6501); without one, the selected features are.
+            (&["delete-table-rows"], "edit.delete", json!({"table": 1, "rows": [0]})),
+            (&[], "edit.delete", json!({"table": null})),
             // Needs attention exclusions: commands and `"excluded": true` on `attention.features`.
             (
                 &["attention-exclusions"],
@@ -8077,8 +8506,9 @@ mod tests {
         // The fixtures reach each layout capability this RustGIS reads (#3253 follow-up), not
         // a list kept by hand: one added to `CAPABILITIES` with no fixture fails here. A capability
         // only a command asks for, never a saved layout, is named in `ONLY_FOR_COMMANDS`.
-        const ONLY_FOR_COMMANDS: [&str; 8] = [
+        const ONLY_FOR_COMMANDS: [&str; 9] = [
             "layout-legend-class-texts",
+            "layout-legend-class-fields",
             "layout-publication-language",
             "layout-publication-scale",
             "layout-publication-locator-map",
@@ -11081,6 +11511,7 @@ mod tests {
             "tones",
             "texture",
             "rock_hachures",
+            "stops",
             "sun_color",
             "shadow_color",
         ] {
@@ -11088,6 +11519,7 @@ mod tests {
             value["raster"]["style"]["renderer"]["ShadedRelief"][field] = match field {
                 "rock" => serde_json::to_value(rustgis_map::raster::Rock::DEFAULT).unwrap(),
                 "rock_hachures" => serde_json::to_value(rustgis_map::raster::RockHachures::DEFAULT).unwrap(),
+                "stops" => json!({"at": [[0.0, [0, 0, 0, 255]], [9.0, [255, 255, 255, 255]]]}),
                 "flats" => json!({"amount": 0.0, "size": 6}),
                 "z_adjust" => json!({"power": 0.664, "factor": 0.024}),
                 "tones" => json!({"flat": [1, 2, 3, 255]}),
@@ -11115,6 +11547,7 @@ mod tests {
                     "tones" => "shaded-relief-tones",
                     "texture" => "shaded-relief-texture",
                     "rock_hachures" => "shaded-relief-rock-hachures",
+                    "stops" => "raster-color-stops",
                     "sun_color" | "shadow_color" => "shaded-relief-light-color",
                     _ => "shaded-relief-effects",
                 };

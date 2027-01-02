@@ -230,6 +230,13 @@ pub fn fetch_error(t: &TileLayer) -> Option<String> {
     rustgis_tiles::fetch_error(&spec(t))
 }
 
+/// The zoom range, and the tile size of picture tiles, of the source `t`'s address resolves to
+/// ([`rustgis_tiles::source::range`]), read as drawing it reads it.
+pub fn source_range(t: &TileLayer) -> Option<(u8, u8, Option<u32>)> {
+    let _guard = t.open_guard.enter();
+    rustgis_tiles::source::range(&spec(t))
+}
+
 /// Attribution known for a tile layer without starting network fetches or waiting on disk I/O.
 pub(crate) fn known_attributions(t: &TileLayer) -> rustgis_tiles::source::KnownAttribution {
     let _guard = t.open_guard.enter();
@@ -1421,6 +1428,46 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    /// Auto-refresh asks again for the one picture of a `singleImage` overlay, as the renderer
+    /// asked for it (the view's size, a HiDPI resolution), and not for the basemap's beside it.
+    #[test]
+    fn auto_refresh_asks_for_a_single_images_picture_again() {
+        let _one = ONE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        serve();
+        let address = |layer: &str| {
+            format!(
+                "https://one.test/auto/?SERVICE=WMS&REQUEST=GetMap&LAYERS={layer}&CRS=EPSG:3857&BBOX={{bbox-epsg-3857}}&WIDTH=256&HEIGHT=256"
+            )
+        };
+        let mut m = Map::new("Map");
+        m.graticule = false;
+        for layer in ["base", "radar"] {
+            let mut t = TileLayer::new(layer, TileKind::Raster, address(layer));
+            t.single_image = true;
+            t.overlay = layer == "radar";
+            m.tiles.push(t);
+        }
+        let center = m.to_map(Coord::new(7.4474, 46.948)).unwrap();
+        let view = View {
+            width: 200.0,
+            height: 100.0,
+            pixels_per_point: 2.0,
+            camera: Camera { center, res: 30.0, bearing: 0.0, pitch: 0.0 },
+            sky: false,
+        };
+        let mut asked = || {
+            ASKED_ONE.lock().unwrap().clear();
+            crate::render_png(&mut m, &view).unwrap();
+            std::mem::take(&mut *ASKED_ONE.lock().unwrap())
+        };
+        let first = asked();
+        assert!(first.len() == 2 && first.iter().all(|u| u.contains("&WIDTH=768&HEIGHT=512") && u.contains("&DPI=")), "{first:?}");
+        assert!(asked().is_empty(), "kept between frames");
+        rustgis_tiles::cache::forget_matching(&[&address("radar")]);
+        let again = asked();
+        assert!(again.len() == 1 && again[0].contains("&LAYERS=radar&"), "{again:?}");
     }
 
     /// A WMS layer asked for one picture of the view (#1162): one request for the view, of its

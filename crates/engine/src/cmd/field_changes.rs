@@ -1075,6 +1075,9 @@ fn apply_counting(
             let same_values = same_values && sl.dataset.fields.iter().enumerate().all(|(j, f)| given(f) || row.value(j).is_null());
             if same_place && same_values {
                 gone.insert(g.id);
+                if sl.gpkg.as_ref().is_some_and(|edit| edit.may_hold_more(g.id)) {
+                    done.deleted_stored.push(tag(&name, g.id));
+                }
             } else {
                 done.kept.push(tag(&name, g.id));
                 kept.push(lost(ConflictKind::Kept, g.id, Vec::new(), None));
@@ -1309,6 +1312,8 @@ struct Applied {
     kept: Vec<String>,
     /// Features edited in the field but deleted at home, whose edits were dropped.
     dropped: Vec<String>,
+    /// Features deleted whose GeoPackage may hold more of them ([`super::workspace::warn_deleted_stored`]).
+    deleted_stored: Vec<String>,
     /// Layers changed in the field that the source map no longer has.
     gone: Vec<String>,
 }
@@ -1353,6 +1358,7 @@ impl Applied {
                 false,
             );
         }
+        super::workspace::warn_deleted_stored(s, area, source, &self.deleted_stored, listed);
         if !self.gone.is_empty() {
             s.notify(
                 format!(

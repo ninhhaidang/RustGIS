@@ -222,6 +222,17 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui, c: Coord) {
         crate::navui::seed(app, Some(0), c);
         ui.close();
     }
+    let idle = !crate::geocodeui::finding_address(app);
+    let row = menu_row(ui, "search", tl!("Find Address Here"), "", earth && idle);
+    if row.clicked() {
+        crate::geocodeui::find_address(app, c);
+        ui.close();
+    }
+    row.on_disabled_hover_text(if earth {
+        tl!("An address is being looked up already")
+    } else {
+        tl!("Addresses are found on maps of the Earth only")
+    });
     ui.separator();
     submenu_row(ui, "tools", tl!("Quick Analysis"), |ui| quick_analysis(app, ui, c));
     ui.separator();

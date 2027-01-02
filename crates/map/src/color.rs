@@ -705,13 +705,35 @@ fn past_the_stops(stop: Rgba, round: usize, stops: usize) -> Rgba {
     c.with_alpha(stop.a())
 }
 
+impl Rgba {
+    /// Its red, green and blue as linear light (0 to 1), its alpha left out.
+    pub fn linear(self) -> [f64; 3] {
+        [self.r(), self.g(), self.b()].map(|v| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        })
+    }
+
+    /// The opaque colour of linear light, each of its three clamped to 0 to 1.
+    pub fn from_linear(rgb: [f64; 3]) -> Rgba {
+        let [r, g, b] = rgb.map(|v| {
+            let v = if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * v.max(0.0).powf(1.0 / 2.4) - 0.055 };
+            (v * 255.0).round().clamp(0.0, 255.0) as u8
+        });
+        Rgba::rgb(r, g, b)
+    }
+
+    /// How different two opaque colours look: the distance between them in OKLab, where black
+    /// and white are 100 apart.
+    pub fn distance(self, other: Rgba) -> f64 {
+        let ([l, a, b], [m, c, d]) = (oklab(self), oklab(other));
+        ((l - m).powi(2) + (a - c).powi(2) + (b - d).powi(2)).sqrt() * 100.0
+    }
+}
+
 /// A colour's OKLab coordinates (L, a, b), from its sRGB.
 fn oklab(c: Rgba) -> [f64; 3] {
-    let linear = |v: u8| {
-        let v = f64::from(v) / 255.0;
-        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-    };
-    let (r, g, b) = (linear(c.r()), linear(c.g()), linear(c.b()));
+    let [r, g, b] = c.linear();
     let l = (0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b).cbrt();
     let m = (0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b).cbrt();
     let s = (0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b).cbrt();
@@ -753,16 +775,23 @@ fn from_oklab([l, a, b]: [f64; 3]) -> Rgba {
         }
         rgb = linear_of_oklab([l, a * most, b * most]);
     }
-    let srgb = |v: f64| {
-        let v = if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * v.max(0.0).powf(1.0 / 2.4) - 0.055 };
-        (v * 255.0).round().clamp(0.0, 255.0) as u8
-    };
-    Rgba::rgb(srgb(rgb[0]), srgb(rgb[1]), srgb(rgb[2]))
+    Rgba::from_linear(rgb)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colours_are_compared_by_distance() {
+        let (black, white) = (Rgba::rgb(0, 0, 0), Rgba::rgb(255, 255, 255));
+        assert!((black.distance(white) - 100.0).abs() < 0.01, "{}", black.distance(white));
+        assert_eq!(white.distance(white), 0.0);
+        for v in 0..=255 {
+            let c = Rgba::rgb(v, 255 - v, v / 2);
+            assert_eq!(Rgba::from_linear(c.linear()), c);
+        }
+    }
 
     #[test]
     fn hex_roundtrip_and_ramps() {

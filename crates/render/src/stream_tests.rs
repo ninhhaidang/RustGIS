@@ -2770,6 +2770,19 @@ fn shapefile_draw_fields_match_resident_pixels() {
     assert_eq!(rendered.pixmap.data(), expected.pixmap.data());
 }
 
+#[test]
+fn streamed_label_fields_include_the_guide_key_and_text_expression() {
+    let fields = ["spare", "route", "name"].map(|n| Field::new(n, FieldType::Text));
+    let mut layer = rustgis_map::Layer::new(1, Dataset::new("stops", GeometryType::Point, fields.into()));
+    layer.labels.default.field.clear();
+    layer.labels.default.guide = Some(rustgis_map::LabelGuide { layer: "Routes".into(), field: Some("route".into()) });
+    layer.labels.default.by.text = Some("name".into());
+    layer.labels.enabled = false;
+    assert_eq!(draw_fields(&layer), Some(vec![]));
+    layer.labels.enabled = true;
+    assert_eq!(draw_fields(&layer), Some(vec![1, 2]));
+}
+
 /// A streamed draw reads the fields a label class's callout line starts at (#4558).
 #[test]
 fn a_streamed_draw_reads_the_callout_line_fields() {

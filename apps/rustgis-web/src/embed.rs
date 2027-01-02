@@ -130,7 +130,7 @@ pub fn runnable(command: &str) -> bool {
 }
 
 /// Whether startup query links (`?project=`, `?data=`, `?stac=`, `?style=`, `?tiles=`, `?zarr=`,
-/// `?registry=`) run on page load: never in `?embed`, which starts blank and receives its
+/// `?registry=`, `?setup=`) run on page load: never in `?embed`, which starts blank and receives its
 /// project through `postMessage`.
 pub const fn startup_links_allowed(embedded: bool) -> bool {
     !embedded

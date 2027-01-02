@@ -159,9 +159,16 @@ by its path (`p30/city.xml`). The browser has no folder to unpack to,
 and can't open a `.gdb` folder either: open the package in the desktop app, or convert its data
 to a format the browser reads (such as a GeoPackage) and add that.
 
+On the desktop and the command line, a package on the web is added by its address, with
+**From URL…** or `layer.addUrl`: its file name must be in the address (`…/Chile.ppkx`, whatever query follows).
+It is downloaded whole (512 MB at most), unpacked to the packages folder and added as above, all its datasets, the
+one `"layer"` names or those `"layers"` lists; **From URL…** doesn't list them to choose from. The project keeps the path of the
+data in that folder, not the address, and the same package downloaded again, or opened from a file,
+reuses the folder.
+
 To choose the folder instead, turn **Ask Where to Unpack Packages** on in the Add Data menu of the
 desktop app. It then asks for a folder each time you open a package with Add Data, Open Project, the
-Browser pane, a saved data source or a drop, and unpacks it to a folder of its own inside the one
+Browser pane, a saved data source, **From URL…** (before it is downloaded) or a drop, and unpacks it to a folder of its own inside the one
 chosen. The folder is for that one add. Choose a folder only you can change: a package already
 unpacked there is used as it is. It doesn't ask while `RUSTGIS_PACKAGES_DIR` is set, or for a file
 named on the command line, a script, a model or the Assistant: those use the packages folder.
@@ -637,9 +644,11 @@ time, like a large GeoParquet: the view's box is matched against the column's sp
 when more rows match than a view draws, an evenly spread sample of them is numbered on the server,
 so only those cross the network. Smaller tables are loaded whole, so they can be edited. The
 server converts geometry to longitude/latitude (`ST_Transform`, so every coordinate system in its
-`spatial_ref_sys` works) and curves to lines; give `"crs"` (such as `EPSG:2263`) for a column whose
+`spatial_ref_sys` works) and curves to straight segments. A notice counts features whose arcs became
+straight segments (`approximated.curve`). Give `"crs"` (such as `EPSG:2263`) for a column whose
 geometry doesn't say its coordinate system. A column of mixed geometry types becomes a layer per
-type, points on top, and empty tables (such as the TIGER geocoder's) are left out. Features keep
+type, points on top, and empty tables (such as the TIGER geocoder's) are left out. Adding all the
+tables says how many tables and views were left out for having no geometry column. Features keep
 their ids between views: the table's integer primary key, else the row's place in the table (the
 rows of a view or a partitioned table without a key are numbered as read, so theirs can change
 between views).
@@ -748,7 +757,9 @@ and measures were taken away, but not moved, keeps those the table has, and the 
 edited or new geometry without any would lose them or be given made-up ones: the
 save is refused and nothing is written. So is an edited geometry of a row loaded with only some of
 its parts, such as a collection of a point and a polygon, which the save would reduce to the parts
-loaded. Undo the shape edits to save the rest, or export the layer to a new table (`pg.exportLayer`) or file. A new row
+loaded. A shape edit that would replace a stored curve type also stops the whole save, even
+when all its segments are straight. You can still edit the row's attributes. Undo the shape edits to
+save the rest, or export the layer to a new table (`pg.exportLayer`) or file. A new row
 takes the value of its key field, else the table's default key (`serial`, identity), else its
 feature id, and its feature takes the key it was saved with. A new row's empty fields take their
 column's default, NULL when it has none. Fields the table has no column for
@@ -775,9 +786,15 @@ connect or save at all.
 
 ### Exporting a layer to a new PostGIS table
 
-On the desktop, with a connection (`pg.connect`), `pg.exportLayer` writes a layer to a table that
-doesn't exist yet, as **Export Features** writes a new GeoPackage table. It takes the layer, the
-new `table`, a `schema` (default `public`) and `replace`:
+On the desktop, choose **PostGIS** as the format in **Export Features**, then under **Into** either
+**A new table in PostGIS** or **A table replaced in PostGIS**, and give the schema and the table's
+name. With no database connected, the dialog also asks for the connection (a saved one, or typed as
+in Add From Database) and its password, and connects as it exports. The database stays connected, as
+one with a table loaded for editing does; **Disconnect** in the dialog leaves it for another.
+
+As a command, with a connection (`pg.connect`), `pg.exportLayer` does the same. It takes the layer,
+the new `table`, a `schema` (default `public`), `replace` and `selectedOnly` (only the selected
+features, as **Selected Features Only** does):
 
 ```sh
 rustgis-cli run --data permits.geojson \
@@ -823,7 +840,8 @@ can't. The browser doesn't connect to databases, so there is no export there.
 On the desktop, **Home › Add › Add Data › Edit GeoPackage Table…** (`gpkg.addLayer`) loads one
 feature table of an existing local `.gpkg` for editing. Choose its table with **List Tables**
 when the file has several. The table needs one `INTEGER PRIMARY KEY`. At most 100,000 rows
-are loaded; **Most rows** can lower that limit. Whole numbers may use comma-grouped thousands
+are loaded; **Most rows** can lower that limit, which helps when a table is refused because its
+curves take too much memory. Whole numbers may use comma-grouped thousands
 (for example, `1,000`); fractional values are rejected. The layer keeps the table's own
 coordinates (its `srs_id`), and edits are written back in them. RustGIS does not
 directly edit rows outside that load, including rows with unreadable geometry. File-owned
@@ -854,7 +872,8 @@ used to guess whether a new row was saved before.
 
 Spatial indexes use the final stored geometry after table triggers run. Bounds are refreshed
 from the whole table's readable native extents after inserts, geometry edits or deletes; they
-can shrink, and become NULL when no readable nonempty geometry remains. Attribute-only saves
+can shrink, and become NULL when no readable nonempty geometry remains. While a row's extent
+can't be read, they only grow, unknown ones stay NULL, and a notice says so. Attribute-only saves
 keep known bounds unless a trigger writes feature rows. Such trigger writes require a whole-table
 spatial rebuild in the transaction; unreadable nonempty geometry, including a body hidden behind
 a valid header envelope, makes that rebuild refuse the entire save rather than guess its index
@@ -881,7 +900,11 @@ Single-part columns reject multipart features; collection, curve and surface col
 receive geometry writes. Geometry writes that would lose existing Z/M dimensions, or insert
 geometry into a table requiring them, are refused, as are those to a row loaded with only some of
 its geometry's parts (a collection of a point and a polygon loads with the parts of its first type,
-with a notice); attribute-only edits can still be saved.
+with a notice) or stored as a curve type, even one that holds only straight lines, since it loads as
+straight segments; attribute-only edits and deletes can still be saved. Merge, Split, Explode, Cut
+Polygon and Cut refuse such a feature too, since a later save could delete the only copy of those
+parts or curves. In a project saved without the list of these features, they refuse every loaded row
+until **Discard Edits** loads the table again.
 Read-only files cannot be saved. These editing commands are desktop-only; normal GeoPackage
 reading remains available in the browser.
 
@@ -905,7 +928,7 @@ RustGIS talks to the server itself, with nothing else to install. The connection
 `mysql` client, `localhost`, port 3306 and your login name. **List Tables**
 (`info.databaseTables`) shows the database's tables and views with a geometry column, and every
 one becomes a layer unless one is chosen (`table`, or `table:column` for one of several geometry
-columns). An address without a database lists the tables of every database but the server's own,
+columns). Adding them all says how many tables and views have no geometry column and were left out. An address without a database lists the tables of every database but the server's own,
 as `database.table`. The session is read only, and a server asking for a local file (`LOAD DATA
 LOCAL INFILE`) is sent none.
 
@@ -957,7 +980,8 @@ SQL queries (`layer.addSql`, the SQL pane) don't run on MySQL or MariaDB databas
 columns of SQL Server 2012 or later and Azure SQL tables and views directly, on the desktop.
 Use `mssql://user@host:1433/database`; an empty host means `localhost`, and omitting the database
 uses the login's default database. **List Tables** (`info.databaseTables`) lists spatial columns.
-Choose a table as `table`, `schema.table` or `table:column`, or leave the choice empty to add all.
+Choose a table as `table`, `schema.table` or `table:column`, or leave the choice empty to add all,
+which says how many tables and views have no spatial column and were left out.
 For a named instance, use `?instance=SQLEXPRESS` without a port so SQL Browser can discover it.
 
 The connection is encrypted and its certificate checked against the platform's trust store by
@@ -2012,8 +2036,9 @@ limit only their optional display caches.
 
 This is a budget for installed interaction caches, not a process-RSS or GPU-memory cap.
 Provider decoding scratch, in-flight reads, shared snapshots and explicit full reads are
-outside it. The generic provider adapter probes a small sample and trims the returned
-window; it does not bound the provider's transient decoding allocations. Blocking map
+outside it. GeoPackage, FlatGeobuf and ArcGIS layers count each feature they keep against the
+budget as they read, a curve by its segments. A window from another provider is trimmed after it
+is read, which does not bound the provider's transient decoding allocations. Blocking map
 exports retain their original row limits and reread instead of reusing a budget-reduced
 interaction window. Full-source loading, analysis, editing, data exports and project
 serialization continue to use the original source data and existing read limits.
@@ -2074,6 +2099,9 @@ style draws, or the map can no longer show it (a local engineering drawing and a
 never share a map), and in the web app for a raster read from its address as the map draws (a tiled
 file read in place, or one behind a sign-in or on S3), which can't be checked before it is replaced.
 A GeoPackage coverage's scale and offset are always applied.
+Since a sidecar overrides what the raster itself says, `raster.georeference`, `raster.project`,
+`raster.rasterize` and `raster.mosaic` refuse a `path` with an old one beside it, even one holding
+only statistics: move the `.aux.xml` file away or choose another name.
 A dated series and a data cube's file, drawn as tile layers, keep their stored values and say so,
 unless `"scaled": true` on Add Data or `layer.addUrl` asks for physical units: the map then draws
 their values scaled, and their stretch and a `range` given with it are in those units. Tile layers
@@ -2087,8 +2115,17 @@ dequantised from them. A raster in a project saved before RustGIS
 applied scales (to a raster read in place, before it applied them to those) opens as it was, with
 its stored values. A Zarr store's CF
 `scale_factor` and `add_offset` are applied as it is read, as before, whatever `"scaled"` says.
-Exporting a raster opened from an overview writes that overview; the results of adding and of
-exporting it (`layer.addData`, `share.exportRaster`) give the full size as `overviewOf`, so scripts
+On the desktop, Export Raster of a GeoTIFF on this computer that holds only an overview reads the
+file again and writes its full raster. One too large to hold at once is read a block at a time into a
+tiled GeoTIFF with overviews, in the file's own pixel type where that is 8- or 16-bit whole numbers
+(else 32-bit floats). Where such a file has pixels with no value and no NoData value or alpha can
+mark them, it is written as 32-bit floats, and the export says so. Reading a block at a time refuses
+`"cog"`, any `"noData"`, a `"dataType"` other than the one it writes, and a file with a world file
+beside it. Whatever the raster's size, Export Raster of such a GeoTIFF is refused when run on the
+window's thread (a script step, the Assistant, an attached agent or the phone's Export). Exporting any other raster opened from an overview (a web
+address's, another format's) writes that overview, with an
+[`approximated.overview`](loss-codes.md#approximated.overview) notice. The results of adding and of
+such an export (`layer.addData`, `share.exportRaster`) give the full size as `overviewOf`, so scripts
 and the MCP server see it too. A GeoTIFF read in place that is added before its overview is in
 (the desktop app, the browser) answers `"reading": true`, sized by its header when that is in, and
 with `null` for its size and bands until then.
@@ -2204,14 +2241,22 @@ overview to finish before drawing the layer again.
 Commands that make a raster from a GeoTIFF read in place require the layer's overview to be ready
 before they reread the file as they run: wait for a pending overview to finish, or after Cancel or
 an overview read failure reload a linked local raster (or add a remote COG address again) first.
-**Clip** by an extent reads only the part under the extent, at the file's full resolution
-when that part fits. **Indices**, **Raster Functions** (band math,
+**Clip** by an extent or by polygons reads only the part under them, at the file's full resolution
+when that part fits, or writes it in full-resolution blocks to a tiled GeoTIFF in the results
+folder when it doesn't. **Zonal Statistics** reads the full-resolution blocks under each zone.
+For either command, a striped TIFF held at an overview uses that overview and reports its
+resolution. **Indices**, **Raster Functions** (band math,
 NDVI, remap, threshold, slope, aspect and hillshade, those over a cell's neighbours reading each
 block with the cells around it), the **Function Editor** with those steps, and **Classification
 Tools** (each class's mean summed from the rows of the file under the training polygons, as
 from the whole raster) work a block of tiles at a time at the file's full resolution, as does
-**Process**'s resample. A result of up to 120 million pixels is held, as any other (a
-resample's, 120 million values of all its bands); a larger one is written to a tiled GeoTIFF in
+**Process**'s resample. Standalone **Band Math** can read several rasters this way and resamples
+each additional layer onto the primary layer's full grid as needed. With cubic resampling, it
+first scans the full bands of each tiled input it resamples to find their value ranges. Any
+input held at an overview must be a linked local tiled TIFF for multi-raster Band Math. Band Math
+also writes a linked result when its in-memory result exceeds the memory budget and file writes
+are allowed. A result of up to 120 million pixels is normally held, as any other (a resample's,
+120 million values of all its bands). Larger results are written to a tiled GeoTIFF in
 the project's results folder beside it (`Survey.rgis.data` for `Survey.rgis`), or in RustGIS's
 own folder for a project not saved yet, and the new layer reads it in place; a notice says where
 it is. A resample's file holds its means as 32-bit floats, every band. A chain that remaps or
@@ -2261,6 +2306,21 @@ may choose a different swatch near a boundary than older versions that rounded t
 Classify keeps its explicit class breaks and swatch assignments.
 The output colour channels are still 8-bit; brightness, contrast, gamma and the tone curve apply
 after the ramp.
+
+**Colours at fixed values** (`raster.symbology` `"stops": [[0, "#4E7A52"], [756, "#C9C7A0"], [2700, "#FAF8F2"]]`),
+on a Stretch or a Shaded Relief, colour each cell by its own value, in the band's units, so 756 m
+is the same colour on every elevation model and at every stretch. Give 2 to 64 stops as
+`[value, "#RRGGBB"]`, the values ascending. Between two stops the colours mix; `"stepped": true`
+holds each stop's colour up to the next one instead, as in a layer-tinted map. Below the first stop
+and above the last, their own colours are drawn. The colour ramp, its inversion and the stretch stay
+under the stops without colouring anything, and `"stops": null` goes back to them. Left out, the
+layer's stops are kept, also from a Stretch to a Shaded Relief of the same band. A `"ramp"` given
+without `"stops"`, `layer.ramp`, another band, tones, a grey relief and any other Symbology type
+take them off, and that is said (`dropped.color-stops`). The Layers pane lists the stops' values,
+and a layout's colorbar runs from the first to the last, each labelled with its value (stepped, a
+box for each colour). The Symbology pane keeps a layer's stops and says it has them; they are set
+by the command only. A relief preset saved with stops replaces the layer's, and that is said too. A
+project with stops needs `raster-color-stops`: an older RustGIS refuses it rather than draw the ramp.
 
 **Curve** (`raster.curve`) gives a raster layer a tone curve: points that map the tones it draws
 (0 to 255) to new ones, so you can lift the darkest shadows without greying the lit slopes, or
@@ -2535,6 +2595,8 @@ terrain type, flat-area detail, generalisation, texture shading, light adapted t
 coloured light (the sun and shadow colours), rock and rock hachures. A setting a preset
 leaves out goes to its default, as does one set to `null` (an object's keys too). The colour ramp, band, stretch and
 resampling of a Shaded Relief stay: they belong to the data and the map, the light to the terrain.
+Colours at fixed values (`stops`) are saved with a preset when its relief has them, and applied with
+it; a preset without them leaves the layer's own.
 A layer drawn otherwise becomes a Shaded Relief with its colour ramp, or grey when it has none (an
 RGB image, a colour table) or a qualitative one (Unique Values), and takes the stretch a new Shaded
 Relief has (a stretch of none on more than bytes becomes the default one). **Apply…** offers the built-in presets and those you saved:

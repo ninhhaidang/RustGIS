@@ -46,6 +46,24 @@ pub fn read() -> Result<Map<String, Value>, String> {
     }
 }
 
+/// Setting `key`: a value left to save ([`pending`]), else what is stored; none when it isn't
+/// saved. An error when the file is there but can't be read now, so the setting may be saved. In a
+/// malformed file none is: the next save sets it aside ([`write`]).
+pub fn read_one(key: &str) -> Result<Option<String>, String> {
+    rustgis_data::dirs::config_dir().map_or(Ok(None), |dir| read_one_in(&dir.join(FILE), key))
+}
+
+fn read_one_in(path: &Path, key: &str) -> Result<Option<String>, String> {
+    if let Some(value) = pending_in(path, key) {
+        return Ok(Some(value));
+    }
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(parse_preferences(&bytes).ok().and_then(|map| map.get(key)?.as_str().map(str::to_string))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("could not read preferences: {error}")),
+    }
+}
+
 fn read_at(path: &Path) -> Result<Map<String, Value>, String> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
@@ -99,6 +117,7 @@ fn write_in(path: &Path, key: &str, value: &str) -> Result<Updated, String> {
         },
     );
     let id = (path.to_path_buf(), key.to_string());
+    let waiting = overtaken_waiting(path, key);
     let mut pending = PENDING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut refused = REFUSED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let superseded = pending.remove(&id).is_some();
@@ -106,7 +125,14 @@ fn write_in(path: &Path, key: &str, value: &str) -> Result<Updated, String> {
     let mut bases = BASES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     // A value left to save that this one replaces, failing before the file was replaced: this
     // one is left to save in its place (with the earlier one's baseline), so neither is lost.
-    let keep_left = superseded && done.is_err() && !replaced.get();
+    // So is one whose key, or one read again together with it, waits to be read again
+    // ([`read_overtaken`]): it was chosen after the other copy's, which would else replace it.
+    // Only a choice is saved then: the window's own corrections of such a setting wait
+    // ([`waits_to_be_read_again`]).
+    // Its baseline is the first read that works after it (the retry's, or `read_overtaken`'s),
+    // so a save the other copy makes between this choice and that read can't be told from one
+    // made before it: this choice is then written over it, as there was nothing to compare with.
+    let keep_left = (superseded || waiting) && done.is_err() && !replaced.get();
     // Written, refused or failing here, it is no longer a retry that failed.
     if done != Ok(Updated::Busy) && !keep_left {
         FAILED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id);
@@ -114,6 +140,11 @@ fn write_in(path: &Path, key: &str, value: &str) -> Result<Updated, String> {
     }
     match done {
         Err(_) if keep_left => {
+            // The baseline this write read before the lock, when it could be read. When it
+            // couldn't, the one an earlier value left to save has stays.
+            if let Some(base) = base {
+                bases.insert(id.clone(), base);
+            }
             pending.insert(id, value.to_string());
         }
         // The pre-lock baseline is used only on Busy. An unreadable baseline leaves the
@@ -229,8 +260,31 @@ fn saved_over(base: Option<&Option<Value>>, now: Option<Option<&Value>>, value: 
 static BASES: Mutex<std::collections::BTreeMap<(PathBuf, String), Option<Value>>> = Mutex::new(std::collections::BTreeMap::new());
 
 /// Keys left to save that another copy of RustGIS saved since, so they were dropped and the
-/// other copy's value kept ([`take_overtaken`]).
+/// other copy's value kept ([`read_overtaken`]).
 static OVERTAKEN: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+
+/// Settings the window reads again together when one of them is read again (its look:
+/// `RustGisApp::reload_prefs`, whose test holds it to this list): the theme's three
+/// ([`SAVED_TOGETHER`]) and the interface scale, which is read with the look but saved alone.
+pub const READ_AGAIN_TOGETHER: &[&[&str]] = &[&["theme", "dark", "dark_fallback", "ui_scale"]];
+
+/// Whether `key`, or one the window reads again together with it ([`READ_AGAIN_TOGETHER`]), waits
+/// to be read again from the preferences at `path` ([`read_overtaken`]).
+fn overtaken_waiting(path: &Path, key: &str) -> bool {
+    let group = READ_AGAIN_TOGETHER.iter().find(|group| group.contains(&key)).copied().unwrap_or_default();
+    let overtaken = OVERTAKEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    overtaken.iter().any(|(p, k)| p == path && (k == key || group.contains(&k.as_str())))
+}
+
+/// Whether `key`, or one the window reads again together with it, waits to be read again from
+/// the preferences ([`read_overtaken`]). The window doesn't save its own correction of such a
+/// setting meanwhile: a failed save of it would be kept as a choice (see `write_in`).
+pub fn waits_to_be_read_again(key: &str) -> bool {
+    rustgis_data::dirs::config_dir().is_some_and(|dir| overtaken_waiting(&dir.join(FILE), key))
+}
+
+/// Why [`read_overtaken`] couldn't read the preferences at each path when last asked.
+static UNREAD: Mutex<std::collections::BTreeMap<PathBuf, String>> = Mutex::new(std::collections::BTreeMap::new());
 
 /// What the preferences at `path` hold for `key`, read without the lock: `Some(None)` when the
 /// key isn't there (or there is no file yet); none when the file can't be read or parsed.
@@ -242,18 +296,65 @@ fn stored_value(path: &Path, key: &str) -> Option<Option<Value>> {
     }
 }
 
-/// The keys whose change left to save here was dropped since the last call, as another copy of
-/// RustGIS saved them meanwhile ([`Retried::Overtaken`]): what the app keeps of them in memory
-/// is read again from the preferences, so a later save doesn't write the dropped value back.
-pub fn take_overtaken() -> Vec<String> {
-    rustgis_data::dirs::config_dir().map(|dir| take_overtaken_in(&dir.join(FILE))).unwrap_or_default()
+/// Settings whose change left to save here was dropped, as another copy of RustGIS saved them
+/// meanwhile ([`Retried::Overtaken`]), with the preferences that copy left.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Overtaken {
+    pub keys: Vec<String>,
+    /// The whole file, from the one read that worked: a key it lacks isn't set.
+    pub stored: Map<String, Value>,
 }
 
-fn take_overtaken_in(path: &Path) -> Vec<String> {
+impl Overtaken {
+    /// What setting `key` is now: a value left to save since ([`pending`]), else what is stored.
+    pub fn load(&self, key: &str) -> Option<String> {
+        pending(key).or_else(|| self.stored.get(key).and_then(Value::as_str).map(str::to_string))
+    }
+}
+
+/// Why [`read_overtaken`] can't give the settings yet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unread {
+    pub error: String,
+    /// Whether it is another reason than the last call's, or the first since one that read: said
+    /// and logged then, not on every try. A failed save isn't counted, even one with the same
+    /// error: that is said as a failed save.
+    pub changed: bool,
+}
+
+/// The settings overtaken since the last call that gave them, if any: what the app keeps of them
+/// in memory is read again from what it gives, so a later save doesn't write the dropped value
+/// back. When the preferences can't be read (why), the keys are kept for the next call: a read
+/// that fails isn't a setting that was removed. Reads no file when no key is waiting.
+pub fn read_overtaken() -> Result<Option<Overtaken>, Unread> {
+    rustgis_data::dirs::config_dir().map_or(Ok(None), |dir| read_overtaken_in(&dir.join(FILE)))
+}
+
+fn read_overtaken_in(path: &Path) -> Result<Option<Overtaken>, Unread> {
+    // Held through the read: a key added after it would be given with what it read before.
     let mut overtaken = OVERTAKEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !overtaken.iter().any(|(p, _)| p == path) {
+        return Ok(None);
+    }
+    let mut unread = UNREAD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let stored = read_at(path).map_err(|error| {
+        let changed = unread.insert(path.to_path_buf(), error.clone()).as_ref() != Some(&error);
+        Unread { error, changed }
+    })?;
+    unread.remove(path);
+    // A value left to save with no baseline, as the file couldn't be read when it was left (one
+    // chosen here while these waited, [`write_in`]), takes this read's unless the retry took one
+    // first: another copy's save after it is then caught by the retry like any other, not
+    // written over. One that copy made before this read, after the choice, can't be told apart.
+    let pending = PENDING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut bases = BASES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for (id, _) in pending.iter().filter(|((p, key), _)| p == path && DROPPED_WHEN_OVERTAKEN.contains(&key.as_str())) {
+        bases.entry(id.clone()).or_insert_with(|| stored.get(&id.1).cloned());
+    }
+    drop((pending, bases));
     let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *overtaken).into_iter().partition(|(p, _)| p == path);
     *overtaken = rest;
-    mine.into_iter().map(|(_, key)| key).collect()
+    Ok(Some(Overtaken { keys: mine.into_iter().map(|(_, key)| key).collect(), stored }))
 }
 
 /// Keys whose refusal ([`newer_notice`]) has been said, so each is said once a session.
@@ -307,7 +408,7 @@ pub enum Retried {
     /// changes) or a newer RustGIS's setting (refused for good).
     Failed(String),
     /// Not saved, as another copy of RustGIS saved this key since the change was made here: that
-    /// copy's value is kept and this one dropped ([`take_overtaken`]).
+    /// copy's value is kept and this one dropped ([`read_overtaken`]).
     Overtaken(String),
 }
 
@@ -377,7 +478,12 @@ fn retry_passes_in(only: Option<&Path>, wait: std::time::Duration) -> (Vec<Retri
                 if !PENDING.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains_key(&id) {
                     continue;
                 }
-                let base = BASES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&id).cloned();
+                // A value left with no baseline (the file couldn't be read when it was left) takes
+                // one now, before the lock is tried, as `write_in` does: a save another copy makes
+                // after this read, or while it holds the lock, is then caught, not written over.
+                let kept = BASES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&id).cloned();
+                let read_now = kept.is_none() && DROPPED_WHEN_OVERTAKEN.contains(&key.as_str());
+                let base = kept.or_else(|| read_now.then(|| stored_value(&path, &key)).flatten());
                 let group = SAVED_TOGETHER.iter().find(|group| group.contains(&key.as_str())).copied().unwrap_or_default();
                 let mut overtaken = false;
                 let mut replaced = false;
@@ -421,6 +527,16 @@ fn retry_passes_in(only: Option<&Path>, wait: std::time::Duration) -> (Vec<Retri
                         sync_directory(path)
                     },
                 );
+                // Still left (busy, or failing before the file was replaced): the baseline read now
+                // is kept for the next pass, so a save the lock's holder or another copy makes
+                // meanwhile isn't taken for it.
+                if read_now
+                    && !replaced
+                    && matches!(done, Ok(Updated::Busy) | Err(_))
+                    && let Some(base) = base.clone()
+                {
+                    BASES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id.clone(), base);
+                }
                 if done == Ok(Updated::Busy) {
                     busy = true;
                     break;
@@ -1223,6 +1339,258 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Settings saved together are read again together: the window takes a dropped group whole.
+    #[test]
+    fn settings_saved_together_are_read_again_together() {
+        for group in SAVED_TOGETHER {
+            assert!(READ_AGAIN_TOGETHER.iter().any(|again| group.iter().all(|key| again.contains(key))), "{group:?}");
+        }
+    }
+
+    /// The keys [`read_overtaken_in`] gives, of a file that can be read.
+    fn keys_read_in(path: &Path) -> Vec<String> {
+        read_overtaken_in(path).unwrap().map(|o| o.keys).unwrap_or_default()
+    }
+
+    /// A key another copy saved meanwhile waits while the preferences can't be read, or don't
+    /// parse, and is given once, with what is stored, by the first read that works; one the file
+    /// no longer has is given without a value.
+    #[test]
+    fn overtaken_settings_wait_for_a_read_that_works() {
+        let dir = std::env::temp_dir().join(format!("rustgis-preferences-overtaken-read-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE);
+        let overtaken = |key: &str| OVERTAKEN.lock().unwrap_or_else(|e| e.into_inner()).push((path.clone(), key.to_string()));
+        std::fs::write(&path, r#"{"language":"de"}"#).unwrap();
+        assert_eq!(read_overtaken_in(&path), Ok(None), "nothing waits");
+        overtaken("language");
+        overtaken("start_project");
+        // A folder in the file's place: there, but not readable as a file.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let changed = || read_overtaken_in(&path).unwrap_err().changed;
+        assert_eq!([changed(), changed()], [true, false], "said once");
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, "{").unwrap();
+        assert_eq!([changed(), changed()], [true, false], "said again when it fails otherwise");
+        std::fs::write(&path, r#"{"language":"fr"}"#).unwrap();
+        let read = read_overtaken_in(&path).unwrap().unwrap();
+        assert_eq!(read.keys, ["language", "start_project"]);
+        // From that read, whatever the file becomes.
+        std::fs::write(&path, "{").unwrap();
+        assert_eq!((read.load("language").as_deref(), read.load("start_project")), (Some("fr"), None));
+        assert_eq!(read_overtaken_in(&path), Ok(None), "given once");
+        overtaken("language");
+        assert!(changed(), "said again after a read that worked");
+        keys_read_after(&path, "{}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Windows refuses to read the file while another program has it open for itself: the other
+    /// copy's setting waits, one chosen here meanwhile is kept, and both are there once it is let go.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_another_program_holds_keeps_settings_waiting() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("rustgis-preferences-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE);
+        forget_values(&path);
+        let text = r#"{"language":"fr","theme":"Dark"}"#;
+        std::fs::write(&path, text).unwrap();
+        for key in ["language", "theme"] {
+            OVERTAKEN.lock().unwrap_or_else(|e| e.into_inner()).push((path.clone(), key.to_string()));
+        }
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        assert!(read_overtaken_in(&path).unwrap_err().changed);
+        assert!(!read_overtaken_in(&path).unwrap_err().changed, "said once");
+        assert!(write_in(&path, "language", "it").is_err());
+        let (_, left) = retry_pending_in(Some(&path), std::time::Duration::ZERO);
+        assert!(left, "the choice is still left to save");
+        drop(held);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "nothing written over it");
+        assert_eq!(retry_pending_in(Some(&path), std::time::Duration::ZERO), (vec![Retried::Saved(None)], false));
+        let read = read_overtaken_in(&path).unwrap().unwrap();
+        assert_eq!(read.keys, ["language", "theme"]);
+        assert_eq!((&read.stored["language"], &read.stored["theme"]), (&Value::from("it"), &Value::from("Dark")));
+        forget_values(&path);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A setting of a file that can't be read isn't taken for one that isn't saved; one of a
+    /// missing or a malformed file, which a save starts anew, is.
+    #[test]
+    fn a_setting_that_cant_be_read_is_not_one_that_isnt_saved() {
+        let dir = std::env::temp_dir().join(format!("rustgis-preferences-read-one-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE);
+        assert_eq!(read_one_in(&path, "language"), Ok(None));
+        std::fs::create_dir(&path).unwrap();
+        assert!(read_one_in(&path, "language").is_err());
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, "{").unwrap();
+        assert_eq!(read_one_in(&path, "language"), Ok(None));
+        std::fs::write(&path, r#"{"language":"fr"}"#).unwrap();
+        assert_eq!((read_one_in(&path, "language"), read_one_in(&path, "theme")), (Ok(Some("fr".into())), Ok(None)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Writes `text` to the preferences at `path` and gives what was overtaken.
+    fn keys_read_after(path: &Path, text: &str) -> Vec<String> {
+        std::fs::write(path, text).unwrap();
+        keys_read_in(path)
+    }
+
+    /// The window's order: the retry runs before the read. A choice kept while the file couldn't be
+    /// read, retried while another copy holds the lock, takes its baseline before that try: the
+    /// other copy's save, finished before the window's read, is kept and this choice dropped, not
+    /// written over it.
+    #[test]
+    fn a_kept_choice_retried_while_another_copy_saves_keeps_its_save() {
+        let dir = std::env::temp_dir().join(format!("rustgis-preferences-kept-busy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE);
+        forget_values(&path);
+        OVERTAKEN.lock().unwrap_or_else(|e| e.into_inner()).push((path.clone(), "language".to_string()));
+        std::fs::create_dir(&path).unwrap();
+        assert!(write_in(&path, "language", "it").is_err());
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, r#"{"language":"fr"}"#).unwrap();
+        // The other copy holds the lock while it saves Spanish.
+        let lock = std::fs::File::create(path.with_extension("json.lock")).unwrap();
+        lock.try_lock().unwrap();
+        let (said, left) = retry_pending_in(Some(&path), std::time::Duration::ZERO);
+        assert!(said.is_empty() && left, "busy: {said:?}");
+        std::fs::write(&path, r#"{"language":"es"}"#).unwrap();
+        drop(lock);
+        assert_eq!(keys_read_in(&path), ["language"]);
+        let (said, left) = retry_pending_in(Some(&path), std::time::Duration::ZERO);
+        assert_eq!((said, left), (vec![Retried::Overtaken("language".into())], false));
+        assert_eq!(read_at(&path).unwrap()["language"], "es", "theirs kept");
+        forget_values(&path);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A value that replaces one left to save, and is kept as its own write fails, takes the
+    /// baseline that write read, not the earlier one's: a save another copy made between the two
+    /// was seen by this choice, which is then saved over it.
+    #[cfg(unix)]
+    #[test]
+    fn a_kept_value_takes_the_baseline_its_own_write_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("rustgis-preferences-fresh-base-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE);
+        forget_values(&path);
+        std::fs::write(&path, r#"{"language":"x"}"#).unwrap();
+        let lock = std::fs::File::create(path.with_extension("json.lock")).unwrap();
+        lock.try_lock().unwrap();
+        assert_eq!(write_in(&path, "language", "a"), Ok(Updated::Busy));
+        // Another copy saves; then a write here fails before the file is replaced.
+        std::fs::write(&path, r#"{"language":"y"}"#).unwrap();
+        drop(lock);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let failed = write_in(&path, "language", "b");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(failed.is_err(), "{failed:?}");
+        assert_eq!(pending_in(&path, "language").as_deref(), Some("b"), "kept");
+        let (said, left) = retry_pending_in(Some(&path), std::time::Duration::ZERO);
+        assert_eq!((said, left), (vec![Retried::Saved(None)], false));
+        assert_eq!(read_at(&path).unwrap()["language"], "b");
+        forget_values(&path);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// In the window's order, a choice kept while the file couldn't be read, of a setting the file
+    /// doesn't have, is saved by the first retry once it can be read when no other copy saved it.
+    #[test]
+    fn a_kept_choice_of_a_missing_setting_is_saved() {
+        let dir = std::env::temp_dir().join(format!("rustgis-preferences-kept-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE);
+        forget_values(&path);
+        OVERTAKEN.lock().unwrap_or_else(|e| e.into_inner()).push((path.clone(), "start_project".to_string()));
+        std::fs::create_dir(&path).unwrap();
+        assert!(write_in(&path, "start_project", "last").is_err());
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, r#"{"language":"fr"}"#).unwrap();
+        let (said, left) = retry_pending_in(Some(&path), std::time::Duration::ZERO);
+        assert_eq!((said, left), (vec![Retried::Saved(None)], false));
+        assert_eq!(read_at(&path).unwrap()["start_project"], "last");
+        assert_eq!(keys_read_in(&path), ["start_project"]);
+        forget_values(&path);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A setting chosen here while another copy's value of it waits, kept to save with no baseline
+    /// as the file couldn't be read, takes the baseline of the read that then works: a save the
+    /// other copy makes after that read is kept, and this one dropped and said, not written over it.
+    /// The read comes first here, as it does in the window when the retry before it couldn't write.
+    #[test]
+    fn a_setting_kept_while_unreadable_is_not_written_over_a_later_save() {
+        let dir = std::env::temp_dir().join(format!("rustgis-preferences-kept-unread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE);
+        forget_values(&path);
+        OVERTAKEN.lock().unwrap_or_else(|e| e.into_inner()).push((path.clone(), "language".to_string()));
+        std::fs::create_dir(&path).unwrap();
+        assert!(write_in(&path, "language", "it").is_err());
+        assert_eq!(pending_in(&path, "language").as_deref(), Some("it"), "kept");
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, r#"{"language":"fr"}"#).unwrap();
+        assert_eq!(keys_read_in(&path), ["language"]);
+        // The other copy saves Spanish before this one's retry.
+        std::fs::write(&path, r#"{"language":"es"}"#).unwrap();
+        let (said, _) = retry_pending_in(Some(&path), std::time::Duration::ZERO);
+        assert_eq!(said, [Retried::Overtaken("language".into())]);
+        assert_eq!(read_at(&path).unwrap()["language"], "es", "theirs kept");
+        assert_eq!(keys_read_in(&path), ["language"], "and read again");
+        forget_values(&path);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A setting chosen again here while another copy's value of it waits to be read is left to
+    /// save when the same unreadable file fails its write: it wins over that value and is saved
+    /// once the file can be read. So is one read again together with a setting that waits (the
+    /// theme's, the interface scale); one that has nothing waiting is said and dropped, as before.
+    #[test]
+    fn a_setting_chosen_while_another_copys_waits_is_kept_and_saved() {
+        let dir = std::env::temp_dir().join(format!("rustgis-preferences-chosen-again-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE);
+        forget_values(&path);
+        let unreadable = || {
+            let _ = std::fs::remove_file(&path);
+            std::fs::create_dir(&path).unwrap();
+        };
+        for (waits, key) in [("language", "language"), ("theme", "dark"), ("dark", "theme"), ("theme", "ui_scale")] {
+            OVERTAKEN.lock().unwrap_or_else(|e| e.into_inner()).push((path.clone(), waits.to_string()));
+            unreadable();
+            assert!(write_in(&path, key, "mine").is_err());
+            assert!(write_in(&path, "sharp_tiles", "on").is_err());
+            assert_eq!(pending_in(&path, key).as_deref(), Some("mine"), "{waits} waits, {key} chosen");
+            assert_eq!(pending_in(&path, "sharp_tiles"), None, "nothing of it waits");
+            assert!(read_overtaken_in(&path).is_err());
+            std::fs::remove_dir(&path).unwrap();
+            // What the other copy saved, that waits to be read: no save of its after this choice.
+            std::fs::write(&path, format!(r#"{{"{key}":"theirs"}}"#)).unwrap();
+            let (said, left) = retry_pending_in(Some(&path), std::time::Duration::ZERO);
+            assert!(!left && said.contains(&Retried::Saved(None)), "{said:?}");
+            let read = read_overtaken_in(&path).unwrap().unwrap();
+            assert_eq!((read.keys.as_slice(), &read.stored[key]), ([waits.to_string()].as_slice(), &Value::from("mine")));
+        }
+        forget_values(&path);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A change left to save while another copy saves is dropped when that copy saved the same
     /// key since: its value stays, the drop is said and kept for the app to read the key again.
     /// A change made here after that copy's save is written over it, as is one retried with no
@@ -1253,8 +1621,8 @@ mod tests {
         assert_eq!(theme(&path), Some(Value::from("blue")), "the other copy's later value stays");
         assert_eq!(read_at(&path).unwrap().get("size").and_then(Value::as_str), Some("2"), "a key it didn't save is written");
         assert_eq!(pending_in(&path, "theme"), None, "read as what is stored");
-        assert_eq!(take_overtaken_in(&path), ["theme"]);
-        assert!(take_overtaken_in(&path).is_empty());
+        assert_eq!(keys_read_in(&path), ["theme"]);
+        assert!(keys_read_in(&path).is_empty());
         // A change made here after the other copy's save is over that save: written.
         let held = lock(&path).unwrap();
         assert_eq!(write_in(&path, "theme", "dark").unwrap(), Updated::Busy);
@@ -1297,7 +1665,7 @@ mod tests {
         let (said, _) = retry(&path);
         assert_eq!(said, [Retried::Overtaken("dark".into())]);
         assert_eq!(read_at(&path).unwrap().get("dark"), Some(&Value::Bool(false)));
-        assert_eq!(take_overtaken_in(&path), ["dark"]);
+        assert_eq!(keys_read_in(&path), ["dark"]);
         // A setting saved whole from what the window holds (connections) isn't dropped: retried
         // as before, written over the other copy's.
         std::fs::write(&path, r#"{"connections":"ours then"}"#).unwrap();
@@ -1308,7 +1676,7 @@ mod tests {
         let (said, _) = retry(&path);
         assert_eq!(said, [Retried::Saved(None)]);
         assert_eq!(read_at(&path).unwrap().get("connections").and_then(Value::as_str), Some("ours"));
-        assert!(take_overtaken_in(&path).is_empty());
+        assert!(keys_read_in(&path).is_empty());
         forget_values(&path);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1346,7 +1714,7 @@ mod tests {
         assert_eq!(get(&path, "dark").as_deref(), Some("false"), "not this copy's \"auto\" beside the other's theme");
         assert_eq!(get(&path, "dark_fallback"), None);
         assert_eq!(get(&path, "size").as_deref(), Some("2"), "a setting outside the group is written");
-        let mut reread = take_overtaken_in(&path);
+        let mut reread = keys_read_in(&path);
         reread.sort_unstable();
         assert_eq!(reread, ["dark", "dark_fallback", "theme"]);
         // Another copy saved only a setting outside the group: the three are written.
@@ -1362,7 +1730,7 @@ mod tests {
         assert_eq!(get(&path, "theme").as_deref(), Some(""));
         assert_eq!(get(&path, "dark").as_deref(), Some("auto"));
         assert_eq!(get(&path, "dark_fallback").as_deref(), Some("false"));
-        assert!(take_overtaken_in(&path).is_empty());
+        assert!(keys_read_in(&path).is_empty());
         forget_values(&path);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1412,7 +1780,7 @@ mod tests {
         assert_eq!(get(&path, "theme").as_deref(), Some("Light"), "not this copy's \"\" beside the other's dark look");
         assert_eq!(get(&path, "dark").as_deref(), Some("true"));
         assert_eq!(get(&path, "dark_fallback"), None);
-        let mut reread = take_overtaken_in(&path);
+        let mut reread = keys_read_in(&path);
         reread.sort_unstable();
         assert_eq!(reread, ["dark", "dark_fallback", "theme"]);
         forget_values(&path);

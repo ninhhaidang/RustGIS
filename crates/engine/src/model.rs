@@ -341,7 +341,7 @@ pub fn topological_order(g: &ModelGraph) -> Option<Vec<usize>> {
 }
 
 /// Places nodes into columns from `depth`, keeping each column's current top-to-bottom order
-/// (or `order_pos` for columns that hold tools when preserving order around unwired tools).
+/// (or `order_pos` for columns that hold tools, when the run order depends on it).
 fn place_columns(g: &mut ModelGraph, depth: &[usize], order_pos: Option<&[usize]>) {
     let mut columns: Vec<Vec<usize>> = Vec::new();
     for (i, d) in depth.iter().enumerate() {
@@ -382,8 +382,49 @@ fn tool_has_unwired_input(g: &ModelGraph, n: &ModelNode) -> bool {
             .any(|port| !g.edges.iter().any(|e| e.to == n.id && e.to_port == port.id) && is_set(n.params.get(port.id)))
 }
 
-/// Lays out nodes in `order` along the flow: each wired node sits after its upstream edges,
-/// and unwired tools stay at or after earlier tools' columns so execution order is preserved.
+/// The layers each node reads, by node, with whether it changes the layer in the map; `None` when no
+/// tool of the graph changes one. A layer of the project goes by `=` and its name in ASCII lowercase,
+/// as layers are found, and a tool's result by `%` and the tool's id.
+fn layers_read(g: &ModelGraph) -> Option<Vec<Vec<(String, bool)>>> {
+    // The port of the layer a tool changes, rather than making a new one.
+    let changed =
+        |n: &ModelNode| tool_of(n).filter(|_| n.kind == ModelNodeKind::Tool).and_then(|t| crate::cmd::gp::changed_input(t.id, &n.params));
+    if !g.nodes.iter().any(|n| changed(n).is_some()) {
+        return None;
+    }
+    let named = |name: &str| format!("={}", name.trim().to_ascii_lowercase());
+    let input_names: HashMap<&str, String> = g
+        .nodes
+        .iter()
+        .filter(|n| n.kind == ModelNodeKind::Input)
+        .map(|n| (n.id.as_str(), named(n.layer.as_deref().unwrap_or_default())))
+        .collect();
+    let of_node = |n: &ModelNode| {
+        let port_changed = changed(n);
+        let mut reads = Vec::new();
+        for port in input_ports(n) {
+            let changes = port_changed == Some(port.id);
+            let before = reads.len();
+            let wires = g.edges.iter().filter(|e| e.to == n.id && e.to_port == port.id);
+            reads.extend(wires.map(|e| (input_names.get(e.from.as_str()).cloned().unwrap_or_else(|| format!("%{}", e.from)), changes)));
+            // A layer typed in the tool's parameters, which an edge would replace.
+            if reads.len() == before {
+                for input in n.params.get(port.id).into_iter().flat_map(|v| inputs::step_inputs(v, port.many)) {
+                    if let Input::Layer(name) = input {
+                        reads.push((named(name), changes));
+                    }
+                }
+            }
+        }
+        reads
+    };
+    Some(g.nodes.iter().map(of_node).collect())
+}
+
+/// Lays out nodes in `order` along the flow: each wired node sits after its upstream edges, and
+/// unwired tools stay at or after earlier tools' columns so execution order is preserved. No edge
+/// says that a tool reads a layer before or after another one changes it in the map (#6402): the
+/// later of the two stays at or after the other's column, and the tools after it at or after its own.
 fn layout_in_order(g: &mut ModelGraph, order: &[usize]) {
     let index: HashMap<String, usize> = g.nodes.iter().enumerate().map(|(i, n)| (n.id.clone(), i)).collect();
     let has_inputs = g.nodes.iter().any(|n| n.kind == ModelNodeKind::Input);
@@ -391,6 +432,10 @@ fn layout_in_order(g: &mut ModelGraph, order: &[usize]) {
     let mut depth: Vec<usize> = g.nodes.iter().enumerate().map(|(i, _)| usize::from(has_inputs && unwired.contains(&i))).collect();
     let mut max_tool_depth = 0usize;
     let mut floor = 0usize;
+    // The deepest column so far of the tools that read each layer, and of those that change it.
+    let mut read: HashMap<&str, usize> = HashMap::new();
+    let mut changed: HashMap<&str, usize> = HashMap::new();
+    let layers = layers_read(g);
     for &i in order {
         if g.nodes.get(i).is_some_and(|n| n.kind == ModelNodeKind::Tool) {
             if unwired.contains(&i) {
@@ -398,6 +443,24 @@ fn layout_in_order(g: &mut ModelGraph, order: &[usize]) {
             }
             if let Some(d) = depth.get_mut(i) {
                 *d = (*d).max(floor).min(MAX_NODES);
+            }
+            let layers = layers.as_ref().and_then(|l| l.get(i)).map(Vec::as_slice).unwrap_or_default();
+            if let Some(d) = depth.get_mut(i) {
+                for (layer, changes) in layers {
+                    let before = if *changes { read.get(layer.as_str()) } else { changed.get(layer.as_str()) };
+                    if let Some(&before) = before.filter(|before| **before > *d) {
+                        *d = before;
+                        // Any later tool may read by name a table this one makes: that name is a layer of
+                        // the project here, with nothing to say which tool makes it.
+                        floor = floor.max(before);
+                    }
+                }
+                for (layer, changes) in layers {
+                    for columns in [Some(&mut read), changes.then_some(&mut changed)].into_iter().flatten() {
+                        let last = columns.entry(layer.as_str()).or_default();
+                        *last = (*last).max(*d);
+                    }
+                }
             }
             max_tool_depth = max_tool_depth.max(depth.get(i).copied().unwrap_or(0));
         }
@@ -409,7 +472,7 @@ fn layout_in_order(g: &mut ModelGraph, order: &[usize]) {
             }
         }
     }
-    let order_pos = (!unwired.is_empty()).then(|| {
+    let order_pos = (layers.is_some() || !unwired.is_empty()).then(|| {
         let mut pos = vec![usize::MAX; g.nodes.len()];
         for (rank, &i) in order.iter().enumerate() {
             if let Some(slot) = pos.get_mut(i) {
@@ -423,7 +486,8 @@ fn layout_in_order(g: &mut ModelGraph, order: &[usize]) {
 }
 
 /// Lays the nodes out along the flow: each wired node in the column of its longest path from an
-/// input, and any unwired tool at or after earlier tools in the current run order.
+/// input, and any unwired tool at or after earlier tools in the current run order, which tools that
+/// read a layer another one changes keep too.
 pub fn layout(g: &mut ModelGraph) {
     let order = topological_order(g).unwrap_or_else(|| (0..g.nodes.len()).collect());
     layout_in_order(g, &order);

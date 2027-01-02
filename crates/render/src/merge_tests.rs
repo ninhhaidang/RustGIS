@@ -152,8 +152,15 @@ fn a_layer_extruded_or_proportional_draws_apart_saying_why() {
     assert!(merged_said(&notes, "extruded"), "{notes:?}");
     let mut m = parcels("a", "a", true);
     let base = m.layers[0].symbol(0);
-    m.layers[0].renderer =
-        rustgis_map::Renderer::Proportional { field: "k".into(), base, min_size: 4.0, max_size: 20.0, min: 0.0, max: 1.0 };
+    m.layers[0].renderer = rustgis_map::Renderer::Proportional {
+        field: "k".into(),
+        base,
+        min_size: 4.0,
+        max_size: 20.0,
+        min: 0.0,
+        max: 1.0,
+        legend_values: Vec::new(),
+    };
     render(&mut m, &view()).unwrap();
     let notes = approximations::take();
     assert!(merged_said(&notes, "Proportional Symbols"), "{notes:?}");

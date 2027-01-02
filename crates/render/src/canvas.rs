@@ -205,6 +205,22 @@ impl Canvas {
         try_canvas_pixmap(width, height).map(Canvas::recording_on)
     }
 
+    /// A canvas that records, with the picture `pm` on it. It takes the pixels of `pm` for its own,
+    /// so a large picture isn't held twice. `None` when the picture can't be compressed, so that a
+    /// map is never lost without a word; one with nothing showing is a canvas with nothing on it.
+    pub(crate) fn recording_of(mut pm: Pixmap) -> Option<Canvas> {
+        let picture = vector::Pixels::new(pm.as_ref());
+        if picture.is_none() && pm.pixels().iter().any(|p| p.alpha() != 0) {
+            return None;
+        }
+        pm.fill(tiny_skia::Color::TRANSPARENT);
+        let mut c = Canvas::recording_on(pm);
+        if let (Some(r), Some(picture)) = (&mut c.rec, picture) {
+            r.drawing.image_compressed(picture, Transform::identity(), 1.0, false);
+        }
+        Some(c)
+    }
+
     /// A canvas that records, the size of `pm`, which it draws onto before placing (see the
     /// module); `pm` is transparent.
     pub(crate) fn recording_on(pm: Pixmap) -> Canvas {

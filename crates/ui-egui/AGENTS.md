@@ -9,7 +9,7 @@ These rules add to the root [AGENTS.md](../../AGENTS.md).
   translate their own labels. You needn't add strings to `src/i18n/*.tsv`: the maintainer translates
   before each release.
 - **Ribbon placement** follows the
-  [ribbon guidelines](../../docs/contributing.md#ribbon-guidelines).
+  [ribbon guidelines](../../docs/ribbon-guidelines.md).
 - **A menu holds no dropdown or colour button** (`ComboBox`, or a colour button in any
   `Popup::menu`): egui keeps one popup open, so the menu closes.
   - Put a list in the menu's rows or a submenu. One that can outgrow the window goes in a ribbon menu
@@ -20,6 +20,8 @@ These rules add to the root [AGENTS.md](../../AGENTS.md).
 - **Every control can be reached**: add a new pane, dialog, main view or sheet to the lists in
   `src/layout_reach/desktop.rs` or `crates/ui-touch/src/layout_reach.rs`; the tests see only what
   those name. A control drawn by hand gives itself a role and name (`widget_info`).
+- **A UI regression test drives the real app frame** and the widget that does the work, found by
+  role and accessible name. It must fail without the fix.
 
 ## Looking at the app
 - `cargo run --release -p rustgis` opens the World Atlas sample.

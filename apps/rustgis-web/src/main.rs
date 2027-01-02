@@ -7,7 +7,8 @@
 //! Differences from the desktop app: Open and Add Data use the browser's file picker (a
 //! Shapefile's files are picked or dropped together, or zipped), files can be dropped on the page,
 //! and Save and Export download. URL flags: `?webgl` forces WebGL2; `?blank` starts an empty project;
-//! `?lang=de` sets the interface language; `?project=<url>` opens a project by its web address;
+//! `?lang=de` sets the interface language; `?setup=<url>` starts with a setup;
+//! `?project=<url>` opens a project by its web address;
 //! `?embed` runs it inside another page (see `embed.rs`). A page that hosts the stock bundle can
 //! supply Open and Save itself through `window.rustgisHost` (see `host.rs`).
 //! The GeoLibre tools run in the browser through geolibre-rust's WASI runner, loaded on demand

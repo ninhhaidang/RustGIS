@@ -3,28 +3,47 @@
 
 #[path = "../common/mod.rs"]
 mod common;
+mod layer_masks_and_fill;
+mod streamed_layer_display;
+mod symbol_and_raster_styles;
+mod terrain_water_and_walls;
 use common::*;
 use rustgis_engine::{Project, Session, sample};
 use serde_json::{Value, json};
 
+mod layer_editing_and_display;
+mod layer_ids;
+mod map_and_label_commands;
+mod map_view_commands;
+mod vector_style_commands;
+
 mod area_selection;
+mod check_colors;
 mod class_alpha;
+mod clear_form_text;
 mod elevation_tiles;
+mod gpkg_not_whole;
+mod gradient_expressions;
 mod heights_edits;
 mod label_lock_pictures;
 mod labels_convert;
 mod layer_credit;
 mod layer_order;
+mod legend_values;
 mod map_credits;
 mod message_runs;
+#[path = "../../../../tests/support/ogc_server.rs"]
+mod ogc_server;
 #[path = "../common/range_server_fixture.rs"]
 mod range_server_fixture;
 mod raster_palette;
+mod raster_stops;
 #[cfg(not(target_arch = "wasm32"))]
 mod refused_first_read;
 #[cfg(not(target_arch = "wasm32"))]
 mod remembered_database;
 mod sde_connections;
+mod slid_labels;
 mod symbology_copy;
 #[path = "../common/symbology_dem.rs"]
 mod symbology_dem;
@@ -5707,7 +5726,7 @@ fn labels_move_takes_a_row_names_the_label_and_says_when_hidden() {
     let mark = s.notice_mark();
     let r = s.run("labels.move", &json!({"layer": id, "row": 3, "to": [1, 2]})).unwrap();
     assert_eq!(r, json!({"feature": fid, "label": name}));
-    assert_eq!(moved(&s), vec![rustgis_map::symbology::MovedLabel { id: fid, at: [1.0, 2.0] }]);
+    assert_eq!(moved(&s), vec![rustgis_map::symbology::MovedLabel { id: fid, at: [1.0, 2.0], line: None }]);
     assert!(!hidden(&s, mark), "drawn: no notice");
     // By its id, the same answer.
     let r = s.run("labels.move", &json!({"layer": id, "feature": fid, "to": [1, 3]})).unwrap();
@@ -5774,7 +5793,8 @@ fn moved_labels_preserve_off_window_features_at_the_cap() {
     let fid = s.map().layer(id).unwrap().dataset.features.first().unwrap().id;
     let layer = s.map_mut().layer_mut(id).unwrap();
     layer.dataset.windowed = true;
-    layer.labels.default.moved = (0..MAX_MOVED_LABELS).map(|i| MovedLabel { id: 1_000_000 + i as u64, at: [1.0, 1.0] }).collect();
+    layer.labels.default.moved =
+        (0..MAX_MOVED_LABELS).map(|i| MovedLabel { id: 1_000_000 + i as u64, at: [1.0, 1.0], line: None }).collect();
     let error = s.run("labels.move", &json!({"layer": id, "feature": fid, "to": [2, 2]})).unwrap_err();
     assert!(error.contains("at most"), "{error}");
     assert_eq!(s.map().layer(id).unwrap().labels.default.moved.len(), MAX_MOVED_LABELS);
@@ -5791,7 +5811,8 @@ fn moved_labels_of_removed_features_make_room_with_a_notice() {
     let id = s.map().layer_by_name("Cities").unwrap().id;
     let fid = s.map().layer(id).unwrap().dataset.features.first().unwrap().id;
     let layer = s.map_mut().layer_mut(id).unwrap();
-    layer.labels.default.moved = (0..MAX_MOVED_LABELS).map(|i| MovedLabel { id: 1_000_000 + i as u64, at: [1.0, 1.0] }).collect();
+    layer.labels.default.moved =
+        (0..MAX_MOVED_LABELS).map(|i| MovedLabel { id: 1_000_000 + i as u64, at: [1.0, 1.0], line: None }).collect();
     let mark = s.notice_mark();
     s.run("labels.move", &json!({"layer": id, "feature": fid, "to": [2, 2]})).unwrap();
     assert_eq!(s.map().layer(id).unwrap().labels.default.moved.len(), 1);
@@ -5826,7 +5847,7 @@ fn labels_are_moved_by_command_and_reset() {
     let fid = s.map().layer(id).unwrap().dataset.features.first().unwrap().id;
     let moved = |s: &Session| s.map().layer(id).unwrap().labels.default.moved.clone();
     s.run("labels.move", &json!({"layer": id, "feature": fid, "to": [12.5, 41.9]})).unwrap();
-    assert_eq!(moved(&s), vec![rustgis_map::symbology::MovedLabel { id: fid, at: [12.5, 41.9] }]);
+    assert_eq!(moved(&s), vec![rustgis_map::symbology::MovedLabel { id: fid, at: [12.5, 41.9], line: None }]);
     // By the class's name too (Default's); again moves it again.
     let name = s.map().layer(id).unwrap().labels.default.name.clone();
     s.run("labels.move", &json!({"layer": id, "class": name, "feature": fid, "to": [13.0, 42.0]})).unwrap();
@@ -5889,7 +5910,7 @@ fn labels_are_moved_by_command_and_reset() {
         _ => None,
     };
     let put = a.dataset.features.iter().find(|f| at(&f.geometry) == Some([2.0, 2.0])).expect("the moved one's annotation");
-    assert_eq!(a.labels.default.moved, vec![rustgis_map::symbology::MovedLabel { id: put.id, at: [2.0, 2.0] }]);
+    assert_eq!(a.labels.default.moved, vec![rustgis_map::symbology::MovedLabel { id: put.id, at: [2.0, 2.0], line: None }]);
     // The tool by its code.
     s.run("tool.set", &json!({"tool": "moveLabel"})).unwrap();
     assert_eq!(s.tool, rustgis_engine::Tool::MoveLabel);
@@ -11756,17 +11777,19 @@ fn a_viewshed_says_what_ground_with_no_data_it_saw_across() {
         assert!(across > 100 && across <= v["visibleCells"].as_u64().unwrap(), "{heights}: {v}");
         assert!(walled_across > 0 && walled_across + 100 < across, "{heights}: {walled_across} of {across}");
         let said: Vec<&str> = s.notices_since(mark).iter().map(|n| n.text.as_str()).collect();
-        assert!(
-            said.iter().any(|t| t.contains(&format!("{across} cell(s) of the viewshed were seen across ground with no data"))),
-            "{heights}: {said:?}"
-        );
+        let expected_gap = if heights == "bilinear" {
+            format!("up to {across} cell(s) of the viewshed may depend on ground with no data")
+        } else {
+            format!("{across} cell(s) of the viewshed were seen across ground with no data")
+        };
+        assert!(said.iter().any(|t| t.contains(&expected_gap)), "{heights}: {said:?}");
         let nearest = v["readNearest"].as_u64().unwrap();
         if heights == "nearest" {
             assert_eq!(nearest, 0);
         } else {
             assert!(nearest > 100, "{v}");
             assert!(
-                said.iter().any(|t| t.contains(&format!("{nearest} cell(s) were worked out with the nearest cell's height"))),
+                said.iter().any(|t| t.contains(&format!("up to {nearest} cell(s) may have used the nearest cell's height"))),
                 "{said:?}"
             );
         }

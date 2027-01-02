@@ -700,6 +700,15 @@ impl Features {
         RowsIter(Rows::new(&self.table))
     }
 
+    /// The rows in the parts whose ids and shapes aren't shared with `other`, a copy of these rows made before
+    /// a change or the other way round: each row whose id or shape differs, among those beside it.
+    pub fn rows_apart_from<'a>(&'a self, other: &Features) -> impl Iterator<Item = RowRef<'a>> + use<'a> {
+        let held = |p: &crate::columns::Part| (std::sync::Arc::as_ptr(&p.ids), std::sync::Arc::as_ptr(&p.geoms));
+        let shared: std::collections::HashSet<_> = other.table.parts().iter().map(held).collect();
+        let apart = self.table.parts().iter().filter(move |p| !shared.contains(&held(p)));
+        apart.flat_map(|p| (0..p.len()).map(move |i| RowRef { at: At::Part(p, i) }))
+    }
+
     /// The value of field `field` in row `row`, or Null where there is none: a cell read without
     /// going through the row.
     #[inline]
@@ -1983,6 +1992,25 @@ mod tests {
         for (r, want) in after.iter().enumerate() {
             assert_eq!(ds.features.row(r).unwrap().zm().as_deref(), *want, "edited: row {r}");
         }
+    }
+
+    #[test]
+    fn the_rows_apart_from_a_copy_are_those_beside_a_change() {
+        let mut ds = Dataset::new("t", GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
+        for i in 0..10_000 {
+            ds.push(Some(Geometry::Point(rustgis_geom::Coord::new(f64::from(i), 0.0))), vec![Value::Int(1)]);
+        }
+        let ids = |a: &Features, b: &Features| a.rows_apart_from(b).map(|r| r.id()).collect::<Vec<_>>();
+        let mut copy = ds.features.clone();
+        copy.set_value(5000, 0, Value::Int(2));
+        assert!(ids(&copy, &ds.features).is_empty() && ids(&ds.features, &copy).is_empty());
+        copy.set_geometry(5000, None, &mut crate::ZmDrops::default());
+        let part: Vec<u64> = (4097..=8192).collect();
+        assert_eq!((ids(&copy, &ds.features), ids(&ds.features, &copy)), (part.clone(), part));
+        // Every row one has and the other hasn't.
+        copy.remove_row(0);
+        copy.push_row(Feature::new(20_000, None, vec![Value::Null]));
+        assert!(ids(&ds.features, &copy).contains(&1) && ids(&copy, &ds.features).contains(&20_000));
     }
 
     #[test]

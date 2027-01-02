@@ -448,8 +448,8 @@ Learning**: a large run shows its progress, and **Cancel** stops it within a mom
 its rows. Neither does `rustgis-cli run` typed at a terminal, which Ctrl-C stops. Where a run can't
 be stopped while it goes (a script, a model, the AI Assistant, Python, the web app, and `rustgis-cli
 run` called from another program, such as an agent or a CI job, which may wait with a timeout),
-Viewshed, IDW Interpolation and Kriging refuse a run that would take more than a second or two of
-work on one thread (a ray step, a cell-point pair), Kernel Density one whose points' search windows
+IDW Interpolation and Kriging refuse a run that would take more than a second or two of
+work on one thread (a cell-point pair), Kernel Density one whose points' search windows
 (the square around each point's radius) cover more than 50 million cells, and Deep Learning a model
 too large for its raster; its training fits a share of the sampled pixels, or fewer epochs, instead,
 and says how many of each it trained on (`"limited"` in `dl.train`'s and `dl.classify`'s answer). A task or model recorded from a pane run keeps these limits
@@ -460,16 +460,17 @@ times more work as the threads it runs on. Threads share cores and memory, so a 
 can take up to about twice as long as a one-thread run at its own (measured on one machine, a Xeon
 Silver 4114; it can be longer on others); in the web app, on one thread, the limits stay as they
 are. The error names the limit on this computer and the threads it counted. The limits on memory
-(the cells a grid may have, and those on the following pages) hold everywhere. Viewshed has no limit
-on its window (a radius past the raster's diagonal is taken as the diagonal), only on its ray steps,
-counted before it starts as the most it can take: each cell within the radius a step per cell
-between it and the observer (two with bilinear heights), though a ray stops where the ground first
-hides its cell and a cell with no data walks none. With no radius it covers the whole raster, so
-on a large one it can be refused where a run can't be stopped (listed above); a smaller radius, or
-a run from its pane on the desktop or with `rustgis-cli run` typed at a terminal, gets it through.
-Nothing caps it there, so a whole-raster viewshed of a large DEM can take long: its steps are at
-most its cells times the raster's longer side (counted twice with bilinear heights). Its progress
-shows, and **Cancel** stops it. A tool's own default cell size still follows the one-thread limit,
+(the cells a grid may have, and those on the following pages) hold everywhere. Default
+(`bilinear`) Viewshed uses an O(R²) reference-plane sweep (visiting each cell within the radius
+once, bounded by the raster's cells), so it has no ray-step work cap and does not refuse
+whole-raster requests; on the desktop its four quadrants around the observer run on up to 4
+threads (an edge observer uses 2 quadrants/threads and a corner observer uses 1). In `nearest`
+mode, Viewshed traces each cell's own sightline and keeps a thread-scaled ray-step work limit for
+runs that can't be stopped (refusing runs that exceed it, with a suggestion to use a smaller
+radius or bilinear heights). A radius past the raster's diagonal covers the whole raster; only the
+raster's memory limits and the observer height range (0 to 10,000 m) apply. On the desktop its
+progress shows, and **Cancel** stops it.
+A tool's own default cell size still follows the one-thread limit,
 so it makes the same grid on any computer and from any caller; a finer cell size given is what a
 larger limit, or none, lets through.
 
@@ -2521,7 +2522,7 @@ click them on the map:
 | Process | Clips a raster to the view or to a polygon layer, or resamples it ([below](#zonal-statistics-and-polygon-clipping)) |
 | Mosaic Rasters | Joins tiles of one grid into one raster, in the order listed or by the mean, least or greatest value where they overlap, and can write it to a GeoTIFF ([under Imagery](#imagery)) |
 | Suitability Modeler | Scores rasters 1–10 and adds them with weights |
-| Visibility Analysis | A viewshed from a point on an elevation raster, with the Earth's curvature and the refraction of visible light (1/7, as `gdal_viewshed`). The ground along each ray is read between the cells' centres by default (`heights: "bilinear"`, **Ground heights › Between cells (bilinear)** in the Workflows pane); `heights: "nearest"` (**Ground heights › Nearest cell**) reads the cell each point falls in instead. Both are estimates of the ground between cell centres; between cells is closer on ground that bulges (a hill seen from its top), where the nearest cell can hide cells just inside the horizon. With no radius, or one longer than the raster's diagonal, the viewshed covers the whole raster. The map's **Viewshed N km Here** reads the ground as the Workflows pane's **Ground heights** says. On a raster round the whole Earth the rays don't cross its east–west edge, which the analysis says when the radius reaches it and the way across is shorter: the ground just across the edge is left out, worked out the long way round where the radius reaches the far edge through the raster too (always with no radius), or partly both, near the observer's row and not farther from it. The observer's height must be from 0 to 10,000 m. Ground with no data hides nothing, and next to it bilinear heights take the nearest cell's height; the analysis says how many cells this touched, in a notice. The answer gives both counts (0 when there is nothing to say): `acrossNoData` counts the visible cells whose rays crossed ground with no data (a hidden cell stays hidden whatever that ground is, so it isn't counted, and 0 doesn't mean no ray crossed any); `readNearest` counts every cell, visible or hidden, whose ray took a nearest height next to no data in bilinear mode |
+| Visibility Analysis | A viewshed from a point on an elevation raster, with the Earth's curvature and the refraction of visible light (1/7, as `gdal_viewshed`). The ground along each ray is read between the cells' centres by default (`heights: "bilinear"`, **Ground heights › Between cells (bilinear)** in the Workflows pane); `heights: "nearest"` (**Ground heights › Nearest cell**) reads the cell each point falls in instead. Both are estimates of the ground between cell centres; between cells is closer on ground that bulges (a hill seen from its top), where the nearest cell can hide cells just inside the horizon. With no radius, or one longer than the raster's diagonal, the viewshed covers the whole raster. The map's **Viewshed N km Here** reads the ground as the Workflows pane's **Ground heights** says. On a raster round the whole Earth the rays don't cross its east–west edge, which the analysis says when the radius reaches it and the way across is shorter: the ground just across the edge is left out, worked out the long way round where the radius reaches the far edge through the raster too (always with no radius), or partly both, near the observer's row and not farther from it. The observer's height must be from 0 to 10,000 m. Ground with no data hides nothing, and next to it bilinear heights take the nearest cell's height; the analysis says how many cells this touched, in a notice. The answer gives both counts (0 when there is nothing to say): `acrossNoData` counts the visible cells whose reference-plane predecessors crossed ground with no data (a hidden cell stays hidden whatever that ground is, so it isn't counted, and 0 doesn't mean no sightline crossed any); `readNearest` counts every cell, visible or hidden, whose reference-plane evaluation in bilinear mode depended on a nearest-predecessor fallback next to no data. Under `bilinear`, both counts propagate conservatively across both predecessors' dependency cone as upper bounds (the notice words them as upper bounds), and on the desktop Viewshed sweeps each non-empty quadrant around the observer on its own thread (up to 4 threads, or 1–2 for corner or edge observers). Under `nearest`, each cell walks its own sightline (with a thread-scaled ray-step work limit in non-stoppable runs), so `acrossNoData` counts only cells whose sightline crossed no data and `readNearest` is 0 |
 | Exploratory 3D Analysis | A line of sight between two points, split into seen and hidden parts, with the same curvature and refraction. The ground is read between the cells' centres (bilinear) at 400 points along the line, or at one more point than the line is cells long when that is more (counted along its longer axis on the grid, as the viewshed's rays step), so that each cell along its longer axis is read, as a viewshed's ray reads it (a line clipping a cell's corner can still miss that cell). The points are spread evenly in longitude and latitude; on a projected grid, where that path can bend (a parallel near a pole is an arc on a polar grid), more are read until no two are more than a cell apart. That is at most 10,000 points: a line 10,000 cells long or more on the grid reads them farther apart than a cell, as does a shorter one on a grid whose scale changes a lot along it (Web Mercator toward a pole) where its cells are smallest, and a ridge between two of them can be missed, which a notice ([`approximated.sight-line`](loss-codes.md#approximated.sight-line)) says with the spacing. Points off the raster or on no-data count as hidden and hide nothing behind them, and a notice under the same code says how many. On a raster read in place from a file on this computer, the part of the file under the line is read, at full resolution when it fits what a run holds, in the app on a thread of its own before the line is drawn; read from a coarser level of the file, or from the overview the layer holds where the line crosses 180° or the edge of a raster round the world, or runs on from it, or where the app couldn't read it first (a desktop script's line, the Assistant, or an agent attached to the app), a notice ([`approximated.overview`](loss-codes.md#approximated.overview)) says which level, its size and the raster's |
 | Geostatistical Wizard | An IDW surface from feature values, using 12 nearest neighbours by default |
 | Network Analysis | The shortest (or cheapest, by a cost field) route over a line layer |
@@ -2671,8 +2672,11 @@ on the primary raster (`layer`), whose grid sets the output grid:
   `nearest`, `bilinear`, `cubic`, `average`, or `mode`), with one
   [`approximated.resampled`](loss-codes.md#approximated.resampled) notice naming each resampled
   layer (for example, `"cover resampled onto dem's grid, nearest"`). Cells outside a resampled
-  layer are NoData. Resampled bands and the output must fit within this computer's `rasterSamples`
-  memory budget, and a `layer` too large to read whole at its full size is refused: clip it first.
+  layer are NoData. When an input is a linked local tiled GeoTIFF held at an overview, Band Math
+  reads blocks at full resolution and resamples the windows it needs. Small results stay in
+  memory. Large results go to a linked tiled GeoTIFF with overviews in the project's results
+  folder. If an input held at an overview is striped or remote, or the needed windows exceed
+  the memory budget, clip the input to a smaller extent first.
 
 **Function Chains** (`raster.functionChain`) run 1 to 20 raster function steps in order. By default,
 step 1 reads `layer` and each later step reads the previous step's output. Each step also accepts
@@ -2744,7 +2748,7 @@ beyond the first thread's. A
 GeoTIFF read keeps the default count whatever that budget, as before; only a higher setting is
 bounded by it. **Settings › Performance › Threads** in the desktop app, the command
 line's `--threads` and Python's `Session(threads=…)` set the same count. A lower setting also
-lowers the work limits above that grow with the threads a run takes (Viewshed, IDW, Kriging and
+lowers the work limits above that grow with the threads a run takes (Viewshed in nearest mode, IDW, Kriging and
 Kernel Density): a run that passes on 16 threads can be refused on 4. Only you change it: the AI
 Assistant asks first, and plugins, imported models and tasks, and MCP agents without full access
 can't. `gp.threads`
@@ -2815,7 +2819,9 @@ keeps the project as it is, in memory until it closes, `project.checkpoints` lis
 came since. It keeps the project's file and doesn't save. Files written and edits saved to a
 GeoPackage or PostGIS since then stay as they are, and an agent can't restore over changes you made.
 Up to 10 checkpoints are kept, within a budget of their own the size of `undoBytes`; the oldest are
-dropped, and a message names them.
+dropped, and a message names them. `project.deleteCheckpoint={"name": "before relief"}` deletes one
+you no longer need and frees the memory only it holds. That can't be undone, and an agent can't
+delete a checkpoint you took.
 
 Before an edit of a layer's or table's features or fields, RustGIS checks that this copy fits
 beside what it already holds: the open layers, tables and rasters, what only Undo and Redo keep,
@@ -2865,13 +2871,13 @@ project (New, Open, the sample, a template, or the same one again), from the app
 assistant or an agent, starts the pane blank: the script, its results, the count and the Details
 window go with the old project, and the find bar closes, forgetting what was in it. A script that
 opens a project itself stays, with its results, as the new project's Run #1. On the desktop, a
-script's tools, models, batches, routes and simulations, with selections, layer renames and
-definition queries, the environment, the projection and spectral zones between them, are worked out
-in the background first, so the map and the rest of the window stay in use: the status bar shows
-**Run Script** and **Cancel**, and the results say **Running…** until the run is added. From the
+script's tools, models, batches, routes, simulations and STAC searches, with selections, layer
+renames and definition queries, the environment, the projection and spectral zones between them, are
+worked out in the background first, so the map and the rest of the window stay in use: the status bar
+shows **Run Script** and **Cancel**, and the results say **Running…** until the run is added. From the
 first line of any other kind (an edit, Add Data, a save, an export, a style or a zoom, a plugin
-tool, a tool that writes a file) the rest runs as a script always has, holding the
-window until it finishes. A tool whose inputs change meanwhile runs again as the
+tool, a tool that writes a file, a STAC search that sends a saved login) the rest runs as a script
+always has, holding the window until it finishes. A tool whose inputs change meanwhile runs again as the
 results are added, as in a model's run. It colours the commands as you type, in both
 themes: `#` comments in green italics, the command id, and the JSON's strings, numbers and
 `true`/`false`/`null`; an id no command has, or one that can't run in a script (`ui.*`, `script.*`,
@@ -3091,6 +3097,12 @@ original steps intact. References to a step that is not earlier in the model, or
 output, also stop graph conversion before data can be dropped. Larger models can still run as
 steps or be shared as a web tool.
 
+Among the tools whose connections are ready, a graph runs the one furthest to the left first. Where
+a step changes a layer already on the map (the Select tools, Trace Network's selection, Calculate
+Geometry Attributes), the conversion and **Arrange** keep it in order with the other steps that read
+that layer, so a tool placed after a selection still takes the selected features. Steps that share
+no such layer may change places.
+
 In a multi-layer step, use `["%1", "Countries"]` to combine the first output with Countries.
 The text list `"%1;Countries"` names two layers literally. For tools that accept files on an
 input port (such as Merge, in an array or a semicolon-separated text list, or a GeoLibre tool),
@@ -3130,7 +3142,8 @@ commands described here aren't on the tab or part of the extension, and run whet
 - **Ortho Mapping** and **Reality Mapping** workspaces mosaic georeferenced images into an
   orthomosaic, or elevation rasters into a surface model that exports as a 3D mesh (OBJ).
   A workspace's mosaic is made in the projected coordinate system all its images are in, on cells
-  the size of the finest image's pixel, and the run says so. Set `crs` (`imagery.workspace`,
+  the size of the finest image's pixel, and the run says so. A see-through cell of an image with
+  alpha counts as no data, so the images below show there. Set `crs` (`imagery.workspace`,
   `imagery.workspaceOptions`) to make it in another projected system, or `"EPSG:4326"` for
   degrees; its `cellSize` is then in that system's units. Without a `crs`, a workspace stays in
   degrees, saying why, when its images are in different coordinate systems or when it has a cell
@@ -3167,9 +3180,10 @@ commands described here aren't on the tab or part of the extension, and run whet
   Each output cell is taken back through the fit, after reprojection, to the image and sampled there
   with `nearest`, `bilinear` (the default) or `cubic`; cells that fall outside the image are no
   data, or see-through for a colour image, which gains an alpha band for it (a grey byte image
-  becomes grey with alpha, and the added band uses 0–255). An image warped into a geographic
-  `crs` gets square cells in degrees, and one that would span more than 180° of longitude is
-  refused: give a projected `crs`. The cell is about the source pixel's size on the ground unless
+  becomes grey with alpha). The added band is opaque at the largest value of a whole-number pixel
+  type, 255 for bytes, and at 1 in a floating-point one. An image warped into a geographic `crs`
+  gets square cells in degrees, and one that would span more than 180° of longitude is refused:
+  give a projected `crs`. The cell is about the source pixel's size on the ground unless
   `cellSize` (output units) says otherwise. Without `cellSize`, a warped picture past this computer's
   limit for one raster is made with wider cells, and says so (`approximated.warp-grid`); with one, it
   is refused. The limit follows the free memory, counting a warp still under way, so a second warp may
@@ -3362,7 +3376,13 @@ commands described here aren't on the tab or part of the extension, and run whet
   halves away from zero, and said with a count; a raster resampled in RustGIS may hold decimals
   under such a type, so make it Float32 too to keep them. A see-through cell of an image with
   alpha counts as no data, and a value that comes out equal to the no-data value is said with a
-  count. Its section in the
+  count. When the first input is 8-bit with no no-data value, and every cell is a whole number from 0
+  to 255, the mosaic stays 8-bit: it has no no-data value without gaps, and marks them see-through
+  in a colour image (one without alpha gains it; joined again with three-band
+  images of its type, those count as opaque), or else with a number no cell holds. When none is
+  left it takes -3.4e38, as other types do, and says that its GeoTIFF is Float32. Its colour table is the first
+  input's with the colours of the values only later inputs hold; a value that two inputs hold in
+  different colours keeps the earlier one's, and that is said. Its section in the
   Workflows pane (Analyze › Workflows, or Command Search) lists them in that order: **Add** puts a
   raster layer at the end, **Add File…** a file read as the mosaic runs and not added to the map,
   and ↑ and ↓ move one. **Overlap** is the operator. **Name** is the new layer's (by default the first input's, with
@@ -3379,8 +3399,8 @@ commands described here aren't on the tab or part of the extension, and run whet
   Trend Analysis, or the inputs of a model): `{"layer": "ndvi", "crs": 31983, "cellSize": 100,
   "extent": "Study area", "resampling": "average", "path": "ndvi_100m.tif"}`. It has no pane yet:
   run it from the Script pane, the AI Assistant, the command line or Python. The result is a new
-  layer (`name`, by default the layer's name with "projected"), and with `path` a cloud-optimised
-  GeoTIFF too.
+  layer (`name`, by default the layer's name with "projected"). With `path` it also writes a
+  GeoTIFF, using the cloud-optimised layout when the result is made in memory.
   - **Exactness:** `nearest`, `bilinear` and `cubic` transform some cells of each row exactly and
     interpolate the others, checking along the way that the two agree to about 0.0005 of a pixel of
     the raster (gdalwarp allows 0.125 by default). A cell whose centre lies that near the edge of a
@@ -3423,9 +3443,13 @@ commands described here aren't on the tab or part of the extension, and run whet
     or Córrego Alegre, a few metres from the IBGE's grid shifts), not the transformation for the
     pair that drawing and tools in a projected system use ([Coordinate Systems and
     Accuracy](coordinates.md#transformations-between-systems)).
-  - The result has to fit in memory (120 million values, cells times bands, or more on a computer
-    with more memory; 32 million in the web app): a grid past that is refused, naming the limit. A raster read from its overview is
-    projected at that resolution, and the result says so.
+  - A local tiled GeoTIFF read in place is projected from its full-resolution pixels in blocks.
+    The result is a tiled GeoTIFF with overviews, at `path` if supplied or in the project's results
+    folder. In the desktop app, run Project Raster as a standalone command outside a script or
+    model so you can see its progress and cancel it. If the output's tile rows exceed the memory
+    budget, choose a coarser cell size or a smaller extent. If a source window exceeds the budget,
+    choose a finer cell size or clip the source first. Other inputs still require the result to
+    fit in memory. If one is projected from an overview, the result says which resolution it used.
 - **Polygons to Raster** (`raster.rasterize`) burns a polygon layer onto a grid, so soil,
   geology or land-use units line up cell for cell with rasters put on that grid by Project Raster:
   `{"layer": "Soils", "field": "unit", "grid": "ndvi_100m", "path": "soils_100m.tif"}`. It has no
@@ -3932,8 +3956,10 @@ Zonal Statistics uses the selected polygon features when the layer has a selecti
 original geometries and fields, and reports features with missing or rejected polygon parts.
 If any polygon part fails validation, the feature receives count 0 and null
 statistics. If a part subsequently fails projection onto the raster grid, it is omitted and reported;
-statistics cover the remaining valid parts. Large
-overlapping zones each require a separate pass over their raster window.
+statistics cover the remaining valid parts. On the desktop, Zonal Statistics reads a local tiled
+GeoTIFF held at an overview in bounded blocks at full resolution. Each zone reads its own raster
+window, so overlapping zones may read the same pixels. A striped TIFF uses the held overview and
+the result reports its resolution.
 
 **Process** (`raster.process`, Analyze › Raster) clips a raster to the view, to a box, or to a
 polygon layer's selected or all polygons, with the cells outside them no-data, or resamples it.
@@ -3955,7 +3981,12 @@ only when the chosen layer has a selection, and sends the choice explicitly. Cli
 Statistics share polygon transformation rules so a failed hole cannot silently enlarge the sampled
 area. A malformed ring or a failed projection rejects its complete polygon part in all raster masking
 operations. Clipping skips invalid features and reports their count in the command result;
-its output bounds cover the valid polygons only.
+its output bounds cover the valid polygons only. A clip of a local tiled GeoTIFF held at an
+overview reads the clipped window at full resolution. If it exceeds the memory budget for a
+single read, the clip streams to a tiled GeoTIFF in the project's results folder. A striped TIFF
+uses the held overview and the result reports its resolution. If a desktop script reaches
+these full-resolution reads on the window thread, run the clip or statistics on its own so it
+can run in the background.
 
 An empty band field or `bands: ""` selects band 1. The pane disables calculation when raster
 data is unavailable, shows the available band range for invalid band input, and indicates when

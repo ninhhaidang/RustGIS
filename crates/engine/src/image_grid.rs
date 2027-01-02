@@ -655,6 +655,22 @@ mod tests {
         }
     }
 
+    /// The footprints a script's search adds are the worker's own rows, so what follows is taken.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_script_takes_its_tools_and_grids_after_a_stac_search() {
+        let url = format!("{}/v1", crate::tests::stac_catalog(1));
+        let lines =
+            [format!("stac.search {}", json!({"url": url})), interpolation_line("idwInterpolation", 0.5), grid_line("Surface")].join("\n");
+        let (mut s, _) = interpolation_session();
+        s.statistics_need_read_ahead(true);
+        let ahead = crate::cmd::reads::read_ahead(&mut s, "script.run", &json!({"script": lines})).unwrap();
+        let done = ahead.run(&rustgis_analysis::control::Control::new()).unwrap();
+        crate::cmd::reads::read_land(&mut s, done).unwrap();
+        assert_eq!(s.tools_taken, 1);
+        assert!(s.map().layer_by_name("STAC footprints").is_some() && s.map().layer_by_name("Surface").is_some());
+    }
+
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn annotation_grid_rejected_tool_discards_all_script_grids_and_allows_a_fresh_retry() {

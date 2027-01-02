@@ -334,7 +334,7 @@ fn reload_reopens_fgb_preserving_presentation_and_resets_feature_state_with_undo
     layer.labels.enabled = true;
     layer.labels.default.field = "rank".into();
     layer.labels.default.size = 17.0;
-    layer.labels.default.moved.push(MovedLabel { id: fid, at: [12.0, 34.0] });
+    layer.labels.default.moved.push(MovedLabel { id: fid, at: [12.0, 34.0], line: None });
     layer.selection = vec![0];
     let renderer = serde_json::to_value(&layer.renderer).unwrap();
     let mut labels = layer.labels.clone();

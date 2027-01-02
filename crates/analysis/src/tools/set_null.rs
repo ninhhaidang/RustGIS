@@ -492,7 +492,7 @@ mod tests {
     #[test]
     fn rows_found_a_piece_at_a_time_are_all_made_null_and_only_they() {
         let n = ROWS_AT_ONCE * 2 + 5;
-        let code = |i: usize| i % 7 == 0 || [ROWS_AT_ONCE - 1, ROWS_AT_ONCE, n - 1].contains(&i);
+        let code = |i: usize| i.is_multiple_of(7) || [ROWS_AT_ONCE - 1, ROWS_AT_ONCE, n - 1].contains(&i);
         let mut ds = Dataset::new("d", GeometryType::None, vec![Field::new("n", FieldType::Integer), Field::new("x", FieldType::Double)]);
         for i in 0..=n {
             // Every code in turn, so each is looked for from its own place in the order.

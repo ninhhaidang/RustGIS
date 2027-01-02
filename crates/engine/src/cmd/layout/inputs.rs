@@ -175,7 +175,7 @@ fn element_reads(input: &crate::cmd::InputContext<'_>, p: &Value, kind: &str) ->
         && legend_class_labels(input, layout, frame, p)?.is_none()
         && legend_hidden_classes(input, (layout, frame), &HiddenClasses::NONE, p)?.is_none()
         && legend_headings(input, (layout, frame), &[], p)?.is_none_or(|h| h.is_empty())
-        && legend_class_details(input, (layout, frame), p)?.is_none()
+        && named_class_details(input, (layout, frame), p)?.is_none()
         && legend_patches(input, (layout, frame), &LegendPatches::NONE, p)?.is_none()
     {
         let mut inputs = object_inputs(input, p)?;
@@ -205,7 +205,7 @@ fn element_reads(input: &crate::cmd::InputContext<'_>, p: &Value, kind: &str) ->
             legend_hidden_classes(input, (layout, frame), &HiddenClasses::NONE, p)?,
             legend_headings(input, (layout, frame), &[], p)?,
             legend_patches(input, (layout, frame), &LegendPatches::NONE, p)?,
-            legend_class_details(input, (layout, frame), p)?,
+            named_class_details(input, (layout, frame), p)?,
         );
         legend_inputs(&mut inputs, map, names, [order, breaks], labels, classes);
     }
@@ -422,7 +422,7 @@ fn update_reads(input: &crate::cmd::InputContext<'_>, p: &Value) -> Result<crate
                 legend_hidden_classes(input, (l, *frame), hidden_classes, p)?,
                 legend_headings(input, (l, *frame), &headings.list, p)?,
                 legend_patches(input, (l, *frame), patches, p)?,
-                legend_class_details(input, (l, *frame), p)?,
+                named_class_details(input, (l, *frame), p)?,
             );
             let lists = [legend_layer_order(input, l, *frame, p)?, legend_column_breaks(input, l, *frame, p)?];
             let others = names.is_some()
@@ -490,6 +490,24 @@ pub(in crate::cmd::layout) fn object_inputs(input: &crate::cmd::InputContext<'_>
     // A name is approved as the element that has it then.
     if p.get("element").is_some_and(Value::is_string) {
         inputs.state["element"] = json!(element_id(input, p).ok());
+    }
+    Ok(inputs)
+}
+/// `layout.align` and `layout.distribute`: the layout, and the elements their names stand for now,
+/// so an approval is of those elements (#4352).
+pub(in crate::cmd::layout) fn elements_inputs(input: &crate::cmd::InputContext<'_>, p: &Value) -> Result<crate::cmd::Inputs, String> {
+    let mut inputs = object_inputs(input, p)?;
+    let i = index(input, p)?;
+    if let (Some(list), Some(l)) = (p.get("elements").and_then(Value::as_array), input.project.layouts.get(i)) {
+        let ids: Vec<Value> = list
+            .iter()
+            .take(l.elements.len())
+            .map(|v| match v {
+                Value::String(name) => element_named(l, name).ok().map_or(Value::Null, |id| json!(id)),
+                v => v.clone(),
+            })
+            .collect();
+        inputs.state["elements"] = Value::Array(ids);
     }
     Ok(inputs)
 }

@@ -64,6 +64,11 @@ fn ui_commands_handle_hostile_params() {
         json!({"keep": false}),
         json!({"everything": "on"}),
         json!({"leave": true, "keep": true}),
+        json!({"builtIn": ["explore"]}),
+        json!({"mine": "theme"}),
+        json!({"mine": [null, "x".repeat(100_000)]}),
+        json!({"save": true, "tabs": 5}),
+        json!({"save": true, "groups": {"Style": [7]}}),
     ];
     for id in ui_command_ids() {
         let cases = match id {

@@ -178,14 +178,12 @@ pub(in crate::cmd) fn table_work(s: &Session, p: &Value) -> Result<Work, String>
             notes.extend(rustgis_data::io::shapefile_names_note(&ds.fields, &path));
             notes.extend(rustgis_data::io::shapefile_geometry_notes(&ds, &path, rustgis_data::raster::Crs::LonLat));
         }
-        if matches!(ext.as_str(), "parquet" | "geoparquet") {
-            notes.extend(rustgis_data::source::parquet::values_note(&ds, &path));
-        }
         if ext == "gpkg" {
             notes.extend(rustgis_data::io::geopackage_names_note(&ds.fields, &path));
         }
         notes.extend(rustgis_data::io::dates_as_text_note(&ds.fields, &path));
         notes.extend(super::gpkg_dates_note(&ds, &ext, &path));
+        notes.extend(super::export_numbers_notes(&ds, &ext, &path)?);
         let name_field = rustgis_data::io::name_field(&ds);
         notes.extend(rustgis_data::io::export_losses_notes(&ds, &ext, name_field, &path).map_err(|e| e.to_string())?);
         let crs = rustgis_data::raster::Crs::LonLat;

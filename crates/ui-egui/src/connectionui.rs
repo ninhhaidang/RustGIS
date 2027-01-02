@@ -2391,6 +2391,36 @@ fn add_tiles(app: &mut RustGisApp, c: &Connection) -> Result<(), String> {
     crate::connectiontree::add_from(app, &child, None, Some(&c.name), Some(&c.id))
 }
 
+/// Picking a connection without credentials must not inherit another one's activation. An unowned,
+/// explicitly typed address password remains highest priority.
+#[cfg(not(target_arch = "wasm32"))]
+fn drop_other_login(app: &mut RustGisApp, c: &Connection) {
+    if !app.session.database_logins.has_session_password(&c.id)
+        && !c.remembered
+        && let Some((_, key)) = database_key(&c.address)
+    {
+        rustgis_engine::data::source::duckdb::set_connection_password(&key, &c.id, None);
+        app.session.database_logins.drop_activation(&key);
+    }
+}
+
+/// Logs in to the database connection `c` picked in a dialog that has a password box of its own:
+/// with the password kept for it, if any. Refused, the password is the box's to ask for.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn log_in_to_database(app: &mut RustGisApp, c: &Connection) -> Result<(), String> {
+    drop_other_login(app, c);
+    if app.session.database_logins.has_session_password(&c.id) || c.remembered {
+        app.run("connection.login", json!({"id": c.id}))?;
+        crate::connectiontree::refresh(app, Some(&c.id));
+        if let Some(refused) = password_request(app, &c.id) {
+            // Asked for here, so not once more in a dialog of its own (`poll_requests`).
+            app.ui.connection.request = Some(refused);
+            return Err(tl!("The password kept for this connection was refused. Type it below.").to_string());
+        }
+    }
+    Ok(())
+}
+
 pub fn open_connection(app: &mut RustGisApp, c: &Connection) -> Result<(), String> {
     if web::is_service(c)
         && !c.auth.is_empty()
@@ -2417,15 +2447,7 @@ pub fn open_connection(app: &mut RustGisApp, c: &Connection) -> Result<(), Strin
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
-            if !app.session.database_logins.has_session_password(&c.id)
-                && !c.remembered
-                && let Some((_, key)) = database_key(&c.address)
-            {
-                // Picking an ID without credentials must not inherit another ID's activation.
-                // An unowned, explicitly typed address password remains highest priority.
-                rustgis_engine::data::source::duckdb::set_connection_password(&key, &c.id, None);
-                app.session.database_logins.drop_activation(&key);
-            }
+            drop_other_login(app, c);
             ("database", Value::Null)
         }
         "service" => ("service", json!({"type":"auto"})),

@@ -351,6 +351,9 @@ pub(super) fn raster(l: &Layer, loss: &mut Losses<'_>) -> Styled {
     }
     match &st.renderer {
         _ if one_band_of.is_some() => {}
+        RasterRenderer::Stretch { stops: Some(_), .. } => {
+            loss.add("style", LossKind::RasterStyle, "its colours at fixed values aren't published, so it is drawn in grey");
+        }
         RasterRenderer::Stretch { ramp, invert, .. } => {
             // GeoLens's gray runs black to white, as RustGIS's own gray does; Greys runs white to
             // black, so it is GeoLens's gray reversed.
@@ -573,19 +576,24 @@ pub(super) fn vector(l: &Layer, ds: &Dataset, loss: &mut Losses<'_>) -> Result<S
             }
             None => single(&l.renderer.base_symbol(), &mut out, &mut builder),
         },
-        Renderer::Proportional { field, base, min_size, max_size, min, max } => match column(ds, field).filter(|_| kind == Geom::Point) {
-            Some((i, f)) => {
-                config = Some(proportional(f, base, (*min_size, *max_size), (*min, *max), &mut out, loss));
-                if lacks_number(ds, i)? {
-                    loss.add(
-                        "style",
-                        LossKind::SymbolStyle,
-                        "features without a value are hidden in GeoLens and drawn at the base size in RustGIS",
-                    );
+        Renderer::Proportional { field, base, min_size, max_size, min, max, legend_values: _ } => {
+            match column(ds, field).filter(|_| kind == Geom::Point) {
+                Some((i, f)) => {
+                    config = Some(proportional(f, base, (*min_size, *max_size), (*min, *max), &mut out, loss));
+                    if lacks_number(ds, i)? {
+                        loss.add(
+                            "style",
+                            LossKind::SymbolStyle,
+                            "features without a value are hidden in GeoLens and drawn at the base size in RustGIS",
+                        );
+                    }
                 }
+                None => single(base, &mut out, &mut builder),
             }
-            None => single(base, &mut out, &mut builder),
-        },
+        }
+    }
+    if !l.legend_values().is_empty() {
+        loss.add("style", LossKind::SymbolStyle, "the values chosen for its legend of sizes are left out");
     }
     if l.renderer.heading().is_some() {
         loss.add("style", LossKind::SymbolStyle, "the heading over its classes is left out");
@@ -1102,6 +1110,8 @@ fn labels(l: &Layer, ds: &Dataset, kind: Geom, loss: &mut Losses<'_>) -> Option<
         (c.callout.is_some() || c.callout_from.is_some(), "callouts"),
         (c.guide.is_some() || c.square_to.is_some(), "guide lines"),
         (c.show_all, "labels drawn over each other"),
+        (c.slide, "labels that slide along their lines when dragged"),
+        (!c.moved.is_empty(), "the places labels were moved to by hand"),
         (c.priority.is_some() || c.remove_duplicates.is_some() || c.repel.is_some(), "label priority and duplicates"),
     ] {
         if on {
