@@ -2655,21 +2655,54 @@ mod desktop {
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "download");
         }
 
+        /// Another process can recover a live maker's slot once its file is deleted. A reuse here then
+        /// puts its claim in that slot, so the other process's cancellation leaves the file.
         #[test]
         fn a_reuse_claim_follows_a_recovered_slot_even_with_a_local_maker() {
+            use std::io::BufRead;
+            const CHILD: &str = "RUSTGIS_STAC_RECOVERED_SLOT_CHILD_DIR";
+            if let Some(path) = std::env::var_os(CHILD) {
+                let dir = PathBuf::from(path);
+                let (asset, staged) = (dir.join("tile.tif"), dir.join("child.part"));
+                std::fs::write(&staged, "replacement").unwrap();
+                assert!(matches!(claims::publish(&staged, &asset), Ok(claims::Published::Made)));
+                println!("\npublished");
+                // The parent closes this pipe once it has kept the file.
+                std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).unwrap();
+                claims::finish(&asset, true);
+                return;
+            }
+
             let dir = Folder::new("recovered-local-slot");
             let asset = dir.0.join("tile.tif");
             let staged = dir.0.join("tile.part");
             std::fs::write(&staged, "first").unwrap();
             assert!(matches!(claims::publish(&staged, &asset), Ok(claims::Published::Made)));
-            let slot = dir.0.join(".tile.tif.rustgis-download-0");
-            // Another process recovers this same slot while the first maker is still alive.
+            let slot = |i: usize| dir.0.join(format!(".tile.tif.rustgis-download-{i}"));
+            // No slot is free, so the child recovers the first idle one: this process's.
+            for i in 1..8 {
+                std::fs::create_dir(slot(i)).unwrap();
+                std::fs::copy(slot(0).join("owner"), slot(i).join("owner")).unwrap();
+                std::fs::File::create_new(slot(i).join("publishing")).unwrap();
+            }
+            let ticket = std::fs::read(slot(0).join("publishing")).unwrap();
             std::fs::remove_file(&asset).unwrap();
-            std::fs::write(slot.join("publishing"), b"RGISv2: new-owner-ticket").unwrap();
-            std::fs::write(&asset, "replacement").unwrap();
+
+            let test = "cmd::stac_download::desktop::tests::a_reuse_claim_follows_a_recovered_slot_even_with_a_local_maker";
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test, "--nocapture"])
+                .env(CHILD, &dir.0)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+            assert!(lines.any(|line| line.unwrap() == "published"), "the child published nothing");
+            assert_ne!(std::fs::read(slot(0).join("publishing")).unwrap(), ticket, "the child took another slot");
             claims::Claim::take(&asset).unwrap().unwrap().keep();
-            claims::finish(&asset, true);
-            assert!(std::fs::read_dir(slot).unwrap().any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with("keep-")));
+            drop(child.stdin.take());
+            lines.for_each(drop);
+            assert!(child.wait().unwrap().success());
             assert_eq!(std::fs::read(&asset).unwrap(), b"replacement");
         }
 
