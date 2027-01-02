@@ -190,8 +190,15 @@ fn a_block_of_nested_sizes_goes_under_the_names_and_keeps_its_height() {
     }
     let id = map.add_dataset(d);
     let base = rustgis_map::Symbol { size: 6.0, ..rustgis_map::Symbol::default_for(GeometryType::Point, 0) };
-    map.layer_mut(id).unwrap().renderer =
-        rustgis_map::Renderer::Proportional { field: "n".into(), base, min_size: 10.0, max_size: 60.0, min: 1.0, max: 9.0 };
+    map.layer_mut(id).unwrap().renderer = rustgis_map::Renderer::Proportional {
+        field: "n".into(),
+        base,
+        min_size: 10.0,
+        max_size: 60.0,
+        min: 1.0,
+        max: 9.0,
+        legend_values: Vec::new(),
+    };
     let nested = LegendOptions { sizes: rustgis_map::layout::LegendSizes::Nested, ..opts(false) };
     let block = || legend_rows(&map, None, &nested).into_iter().find(|r| matches!(r, LegendRow::Sizes(..))).unwrap();
     let class = || legend_rows(&map, None, &opts(false)).into_iter().find(|r| matches!(r, LegendRow::Class(..))).unwrap();

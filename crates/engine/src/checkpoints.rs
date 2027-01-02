@@ -35,6 +35,9 @@ pub(crate) struct Checkpoint {
     pub(crate) user_steps: u64,
     /// How long [`Session::database_saves`] was when it was taken.
     database_saves: usize,
+    /// Whether an agent or a plugin took it, and so can delete it. One it takes under the name of
+    /// the user's stays the user's.
+    by_agent: bool,
 }
 
 impl Session {
@@ -76,6 +79,7 @@ pub(crate) fn take(s: &mut Session, p: &Value) -> CmdResult {
         memory: undo_memory::SnapshotMemory::of(&project),
         user_steps: s.user_steps,
         database_saves: s.database_saves.len(),
+        by_agent: s.is_agent_caller() && s.undo_memory.checkpoints.iter().all(|c| c.name != name || c.by_agent),
         project,
     };
     let list = &mut s.undo_memory.checkpoints;
@@ -92,6 +96,33 @@ pub(crate) fn take(s: &mut Session, p: &Value) -> CmdResult {
     s.trim_checkpoints();
     s.undo_memory.publish(&s.project, &s.undo, &s.redo, s.state);
     Ok(json!({"name": name, "replaced": replaced, "count": s.undo_memory.checkpoints.len()}))
+}
+
+/// Deletes a named checkpoint (#6077). The project, its Undo steps and the others stay as they are.
+/// A name no checkpoint has is said, not refused: a script made of the session log may delete one
+/// taken before the log began, and its other steps still run.
+pub(crate) fn delete(s: &mut Session, p: &Value) -> CmdResult {
+    let name = name_of(p)?;
+    let list = &mut s.undo_memory.checkpoints;
+    let Some(at) = list.iter().position(|c| c.name == name) else {
+        let count = list.len();
+        s.notify_text(
+            NoticeText::format("No checkpoint is named \"{name}\": nothing was deleted.", [("name", name.clone().into())]),
+            false,
+        );
+        return Ok(json!({"name": name, "deleted": false, "count": count}));
+    };
+    let by_agent = list[at].by_agent;
+    if s.is_agent_caller() && !by_agent {
+        return Err(format!("an agent cannot delete \"{name}\": the user took it"));
+    }
+    s.undo_memory.checkpoints.remove(at);
+    // It stays deleted though a script around this fails, so it stays said.
+    let mark = s.notice_mark();
+    s.notify_text(NoticeText::format("Checkpoint \"{name}\" was deleted.", [("name", name.clone().into())]), false);
+    s.retain_written_notices(mark);
+    s.undo_memory.publish(&s.project, &s.undo, &s.redo, s.state);
+    Ok(json!({"name": name, "deleted": true, "count": s.undo_memory.checkpoints.len()}))
 }
 
 pub(crate) fn list(s: &mut Session, _: &Value) -> CmdResult {

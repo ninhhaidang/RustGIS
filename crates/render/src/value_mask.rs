@@ -38,7 +38,7 @@ pub(crate) fn shares(rl: &RasterLayer, mask: &ValueMask, view: &View, place: Pla
     let grey = |lo: f64, hi: f64, invert: bool| {
         let style = RasterStyle {
             // By its values, whichever way round the raster is drawn (`Raster::white_is_zero`).
-            renderer: RasterRenderer::Stretch { band: 0, ramp: ramp.clone(), invert: invert != data.white_is_zero },
+            renderer: RasterRenderer::Stretch { band: 0, ramp: ramp.clone(), invert: invert != data.white_is_zero, stops: None },
             stretch: Stretch::Custom { min: lo, max: hi, bands: None },
             dra: false,
             resampling: rl.style.resampling,

@@ -43,6 +43,14 @@
           </uap:FileTypeAssociation>
         </uap:Extension>
         <uap:Extension Category="windows.fileTypeAssociation">
+          <uap:FileTypeAssociation Name="rgissetup">
+            <uap:DisplayName>RustGIS setup</uap:DisplayName>
+            <uap:SupportedFileTypes>
+              <uap:FileType>.rgissetup</uap:FileType>
+            </uap:SupportedFileTypes>
+          </uap:FileTypeAssociation>
+        </uap:Extension>
+        <uap:Extension Category="windows.fileTypeAssociation">
           <uap:FileTypeAssociation Name="spatialdata">
             <uap:DisplayName>Spatial data</uap:DisplayName>
             <uap:SupportedFileTypes>

@@ -215,7 +215,10 @@ A field package (`.rgisfield`) carries a map to the phone and its edits back.
    go in a folder beside the project. Nothing else is compared, so a field added on the computer
    meanwhile, or another phone's edits, are left as they are. When one phone deletes a feature
    another phone edited, the order the packages come back in decides: the edit first keeps the
-   feature, the deletion first drops the edit, and either way the notice names the feature.
+   feature, the deletion first drops the edit, and either way the notice names the feature. A warning
+   also names a feature deleted on the phone whose row in a
+   [GeoPackage table](data.md#editing-geopackage-tables) holds curves, or parts that weren't loaded:
+   saving the table then deletes the only copy of them.
 
 When a phone opens a package made on the computer, it keeps a copy of the rows the package gave it
 in the app's own folder (`field bases`), found by the package's identity, so it is still found after

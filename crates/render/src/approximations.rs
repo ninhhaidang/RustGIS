@@ -977,12 +977,21 @@ pub(crate) fn measured_step_widened(asked: f64, drawn: f64, most: usize, across:
     );
 }
 
+/// Begins the kind of [`frame_shape_unmet`]'s notice; the frame's name follows.
+const FRAME_SHAPE_UNMET: &str = "\0frame shape unmet ";
+
+/// Whether the kind `key` of a notice is [`frame_shape_unmet`]'s. What shapes a frame comes and goes
+/// with the selection (#5083), so the page forgets it was said once the frame has its shape again.
+pub fn is_frame_shape_unmet(key: &str) -> bool {
+    key.contains(FRAME_SHAPE_UNMET)
+}
+
 /// A map frame shaped by a layer's polygons (#3457) was drawn as its rectangle, for `why`. One
 /// notice for each layout frame, named as the element drawing it.
 pub(crate) fn frame_shape_unmet(why: &str) {
     let frame = ELEMENT.with_borrow(Clone::clone);
     note_loss(
-        format!("\0frame shape unmet {}", frame.as_deref().unwrap_or_default()),
+        format!("{FRAME_SHAPE_UNMET}{}", frame.as_deref().unwrap_or_default()),
         LossCode::ChangedFrameShape,
         format!(
             "{}the map frame is drawn as its rectangle, not shaped by the layer's polygons: {why}",

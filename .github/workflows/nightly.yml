@@ -105,7 +105,7 @@ jobs:
         with:
           shared-key: android
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2
         with:
           tool: cargo-ndk
       - name: The Android platform
@@ -257,7 +257,7 @@ jobs:
           RUSTGIS_WORKFLOW_DATA: ${{ github.workspace }}/workflow-data
         run: |
           cargo test --locked -p rustgis-engine --test integration workflows:: -- --ignored
-      # The property tests (docs/contributing.md › Property tests), on a new seed each night this
+      # The property tests (docs/building-and-testing.md › Property tests), on a new seed each night this
       # job runs (one with new commits) and more cases than a pull request runs; a failure gives
       # the seed to run again.
       - name: Run the property tests on a new seed

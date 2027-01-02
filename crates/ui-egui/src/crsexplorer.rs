@@ -331,6 +331,13 @@ fn canonical(codes: &[String]) -> Vec<String> {
     out
 }
 
+/// Stars `code` unless it is starred, in whatever spelling.
+pub(crate) fn star(favorites: &mut Vec<String>, code: &str) {
+    if !canonical(favorites).iter().any(|c| c.eq_ignore_ascii_case(code)) {
+        favorites.push(code.to_string());
+    }
+}
+
 /// Stars `code`, or takes its star off; whether it is starred after. A system saved in another
 /// spelling is the same system, so it is taken off together with the catalog's.
 pub(crate) fn toggle(favorites: &mut Vec<String>, code: &str) -> bool {

@@ -1,7 +1,7 @@
 ; setup.exe installer (NSIS 3), built by package.sh. A per-user install that needs no admin
 ; rights, in %LOCALAPPDATA%\Programs\RustGIS: a Start menu shortcut, rustgis-cli on the user's
-; PATH, .rgis/.rgisx projects and .rgispkg project packages opened by RustGIS and RustGIS offered
-; under Open with for .geojson.
+; PATH, .rgis/.rgisx projects, .rgispkg project packages and .rgissetup setups opened by RustGIS and
+; RustGIS offered under Open with for .geojson.
 ; Defines passed with -D: VERSION, VERSION4 (four numbers), STAGE (the folder holding the exes,
 ; LICENSE, THIRD-PARTY-LICENSES.txt and path.ps1), ICON, SIDEBAR (a 164x314 BMP) and OUTFILE.
 
@@ -123,6 +123,10 @@ Section "Install"
   WriteRegStr HKCU "Software\Classes\RustGIS.Package\DefaultIcon" "" '"$INSTDIR\rustgis.exe",0'
   WriteRegStr HKCU "Software\Classes\RustGIS.Package\shell\open\command" "" '"$INSTDIR\rustgis.exe" "%1"'
   WriteRegStr HKCU "Software\Classes\.rgispkg" "" "RustGIS.Package"
+  WriteRegStr HKCU "Software\Classes\RustGIS.Setup" "" "RustGIS setup"
+  WriteRegStr HKCU "Software\Classes\RustGIS.Setup\DefaultIcon" "" '"$INSTDIR\rustgis.exe",0'
+  WriteRegStr HKCU "Software\Classes\RustGIS.Setup\shell\open\command" "" '"$INSTDIR\rustgis.exe" "%1"'
+  WriteRegStr HKCU "Software\Classes\.rgissetup" "" "RustGIS.Setup"
   WriteRegStr HKCU "Software\Classes\.geojson\OpenWithProgids" "RustGIS.Project" ""
   !insertmacro RefreshShell
 
@@ -172,8 +176,12 @@ Section "Uninstall"
   ReadRegStr $0 HKCU "Software\Classes\.rgispkg" ""
   StrCmp $0 "RustGIS.Package" 0 +2
     DeleteRegKey HKCU "Software\Classes\.rgispkg"
+  ReadRegStr $0 HKCU "Software\Classes\.rgissetup" ""
+  StrCmp $0 "RustGIS.Setup" 0 +2
+    DeleteRegKey HKCU "Software\Classes\.rgissetup"
   DeleteRegKey HKCU "Software\Classes\RustGIS.Project"
   DeleteRegKey HKCU "Software\Classes\RustGIS.Package"
+  DeleteRegKey HKCU "Software\Classes\RustGIS.Setup"
   !insertmacro RefreshShell
 
   Delete "$INSTDIR\rustgis.exe"

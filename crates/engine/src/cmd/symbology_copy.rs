@@ -124,27 +124,16 @@ impl Look {
 fn named_fields(l: &Layer, label_expressions: &[String]) -> Vec<(String, FieldType)> {
     let mut names: Vec<&str> = l.renderer.field().into_iter().collect();
     // The fields its expressions read: a text field of that name reads, but draws nothing alike.
-    let by = &l.symbol_by;
-    let own = [&by.size, &by.fill, &by.stroke, &by.stroke_width, &by.angle].into_iter().flatten().map(String::as_str);
-    for e in l.renderer.expression().into_iter().chain(own).chain(label_expressions.iter().map(String::as_str)) {
+    for e in l.renderer.expression().into_iter().chain(l.symbol_by.texts()).chain(label_expressions.iter().map(String::as_str)) {
         if let Ok(parsed) = rustgis_data::query::parse_fields(e, &l.dataset) {
             let read = l.dataset.fields.iter().enumerate().filter(|(i, _)| rustgis_data::query::reads_field(&parsed, *i));
             names.extend(read.map(|(_, f)| f.name.as_str()));
         }
     }
-    names.extend(l.size_by.iter().map(|z| z.field.as_str()));
-    names.extend(l.diagram.iter().flat_map(|d| d.categories.iter().map(|c| c.field.as_str())));
-    names.extend(l.marker_rotation.iter().map(|r| r.field.as_str()));
+    names.extend(l.symbol_numbers());
     if l.labels.enabled {
-        for c in std::iter::once(&l.labels.default).chain(&l.labels.classes) {
-            if c.by.text.is_none() {
-                names.push(&c.field);
-            }
-            names.extend(c.guide.iter().filter_map(|g| g.field.as_deref()));
-            // (With callouts off a class draws no line, so it needs no line fields.)
-            if c.callout.is_some() {
-                names.extend(c.callout_from.iter().flatten().map(String::as_str));
-            }
+        for class in std::iter::once(&l.labels.default).chain(&l.labels.classes) {
+            names.extend(class.named_fields().filter(|f| !matches!(f, rustgis_map::FieldRead::Fallback(_))).map(|f| f.name()));
         }
     }
     let mut fields: Vec<(String, FieldType)> = Vec::new();
@@ -171,9 +160,7 @@ fn label_reads(l: &Layer) -> Vec<String> {
     let reads = |e: &str| rustgis_data::query::parse_fields(e, &l.dataset).is_ok();
     let mut expressions = Vec::new();
     for c in std::iter::once(&l.labels.default).chain(&l.labels.classes) {
-        let by = &c.by;
-        let texts = c.where_.iter().chain([&by.text, &by.size, &by.color, &by.angle, &c.priority].into_iter().flatten());
-        expressions.extend(texts.filter(|t| !t.trim().is_empty() && reads(t)).cloned());
+        expressions.extend(c.expressions().filter(|t| !t.trim().is_empty() && reads(t)).map(str::to_owned));
     }
     expressions
 }
@@ -265,12 +252,7 @@ fn refusal(l: &Layer, clip: &SymbologyClip) -> Option<String> {
             }
             // Expressions read their fields as they are drawn: one the target can't read draws as if
             // it weren't set, so the target is refused, as for a field.
-            let by = &look.symbol_by;
-            let expressions = look
-                .renderer
-                .expression()
-                .into_iter()
-                .chain([&by.size, &by.fill, &by.stroke, &by.stroke_width, &by.angle].into_iter().filter_map(|e| e.as_deref()));
+            let expressions = look.renderer.expression().into_iter().chain(look.symbol_by.texts());
             expressions.filter_map(|e| rustgis_data::query::parse_fields(e, &l.dataset).err().map(|why| (e, why))).next().map(|(e, why)| {
                 let e = crate::clip(e, 80);
                 format!("{name} can't read the expression '{e}' that the symbology copied from {source} draws by: {why}")
@@ -421,6 +403,9 @@ fn units_of(style: &RasterStyle) -> Vec<&'static str> {
     let mut named = Vec::new();
     if matches!(style.stretch, Stretch::Custom { .. }) {
         named.push("stretch limits");
+    }
+    if style.renderer.stops().is_some() {
+        named.push("color stops");
     }
     match style.renderer {
         RasterRenderer::Classify { .. } => named.push("class breaks"),

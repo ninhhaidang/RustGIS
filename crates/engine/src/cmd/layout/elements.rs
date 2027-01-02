@@ -581,6 +581,8 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
     let mut chart_said: Vec<String> = Vec::new();
     // Whether a new colorbar's layer has a longer name than its title takes.
     let mut title_cut = false;
+    // What a new legend says of the class details it reads from fields (#5196).
+    let mut details_said = DetailsSaid::new();
     // A profile reads its own keys (#2863 part 2), several of them other kinds' too.
     if kind == "profile" {
         // A scale bar's division (#3741), even null, is no profile's: refused, not ignored.
@@ -840,11 +842,13 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
                 None => HiddenClasses::default(),
             };
             let headings = LegendHeadings::new(legend_headings(s, (l, frame), &[], p)?.unwrap_or_default());
-            let class_details = match legend_class_details(s, (l, frame), p)? {
+            let (read, said) = read_class_details(s, (l, frame), p)?;
+            let class_details = match legend_class_details(s, (l, frame), &read)? {
                 Some(given) => with_class_details(&ClassDetails::default(), given)?,
                 None => ClassDetails::default(),
             };
-            titles_beside_labels(p, &class_labels, &class_details)?;
+            titles_beside_labels(&read, &class_labels, &class_details)?;
+            details_said = said;
             let patches = match legend_patches(s, (l, frame), &LegendPatches::NONE, p)? {
                 Some(given) => with_patches(&LegendPatches::default(), given)?,
                 None => LegendPatches::default(),
@@ -1284,6 +1288,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
     if tells_legend_fit(s, i, id, p, true) {
         say_legend_fit(s, i, id);
     }
+    say_details_read(s, details_said);
     if kind == "legend" {
         say_raster_keys(s, i, id);
     }

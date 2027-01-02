@@ -929,17 +929,21 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
             _ => None,
         }
     };
-    // And its classes' details (#5196), a class's in place of its own.
+    // And its classes' details (#5196), a class's in place of its own, and what is said of those read
+    // from fields.
+    let mut details_said = DetailsSaid::new();
     let new_class_details = {
         let l = s.project.layouts.get(li).ok_or("no layout")?;
         match l.element(id).map(|e| &e.kind) {
             Some(ElementKind::Legend { frame, class_labels, class_details, .. }) => {
-                let new = match legend_class_details(s, (l, *frame), p)? {
+                let (read, said) = read_class_details(s, (l, *frame), p)?;
+                details_said = said;
+                let new = match legend_class_details(s, (l, *frame), &read)? {
                     Some(given) => Some(with_class_details(class_details, given)?),
                     None => None,
                 };
                 if new.is_some() || new_class_labels.is_some() {
-                    titles_beside_labels(p, new_class_labels.as_ref().unwrap_or(class_labels), new.as_ref().unwrap_or(class_details))?;
+                    titles_beside_labels(&read, new_class_labels.as_ref().unwrap_or(class_labels), new.as_ref().unwrap_or(class_details))?;
                 }
                 new
             }
@@ -1619,6 +1623,7 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
     for said in [fields_dropped, sort_dropped].into_iter().flatten() {
         s.notify(said, false);
     }
+    say_details_read(s, details_said);
     if tells_legend_fit(s, li, id, p, false) {
         say_legend_fit(s, li, id);
     } else if headed {

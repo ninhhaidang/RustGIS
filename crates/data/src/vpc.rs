@@ -564,9 +564,8 @@ fn listed_crs(
     }
 }
 
-/// The tile files a list names, by their paths, for one that keeps what it read of the list (Add
-/// Data's opening made ahead) only while they are as they were ([`tile_stamps`]). `None` when
-/// the list can't be read.
+/// The tile paths alone, or `None` when the list can't be read. To open the same tiles,
+/// use [`crate::source::lidar::LidarSource::open_vpc_ahead`] so the list is parsed once.
 pub fn tile_paths(path: &Path) -> Option<Vec<PathBuf>> {
     // Checked as the reader checks it, under a run's guard (#5300).
     crate::open_guard::check(path).ok()?;
@@ -713,6 +712,39 @@ fn allocate(counts: &[u64], max: u64) -> Vec<u64> {
 /// Below this many points to read or decompress in all, a list's tiles are read on one thread.
 const THREADS_FROM: u64 = 200_000;
 
+/// The indices only the caller may take, those any thread may take, and the total
+/// number of readers (including the caller).
+fn tile_readers(shares: &[Share], threads: usize, scratch: usize) -> (Vec<usize>, Vec<usize>, usize) {
+    // A LAZ decoder reads the chunk table before the first point. Its allocation isn't
+    // bounded by the tile's share, so only the calling thread may create one. Other threads
+    // can read LAS tiles alongside it. Once done the caller joins them, or does all their
+    // work itself if the OS refused the threads.
+    let mut caller = Vec::new();
+    let mut parallel = Vec::new();
+    let mut each = 0;
+    for (i, share) in shares.iter().enumerate() {
+        let bytes = crate::lidar::las_scratch(share.points);
+        if share.decompress.is_some() || bytes > scratch {
+            caller.push(i);
+        } else {
+            parallel.push(i);
+            each = each.max(bytes);
+        }
+    }
+    // The scratch limit covers allocations beyond those of one reader. If the caller
+    // has tiles of its own, every plain tile can be assigned to an extra worker.
+    let available = parallel.len() + usize::from(!caller.is_empty());
+    let extra = scratch.checked_div(each).unwrap_or(0);
+    let readers = threads.min(available).min(extra.saturating_add(1)).max(1);
+    if readers == 1 {
+        // Keep file and progress order on the serial path.
+        caller.clear();
+        caller.extend(0..shares.len());
+        parallel.clear();
+    }
+    (caller, parallel, readers)
+}
+
 /// Reads each tile's sample on up to `threads` threads, giving them in the order of the tiles
 /// whichever finishes first, so the cloud is the same on any number. Counts a tile as each is
 /// read; a Cancel stops every thread. The threads carry the run's guard and record the files they
@@ -720,20 +752,33 @@ const THREADS_FROM: u64 = 200_000;
 fn read_tiles(ready: &[Ready], shares: &[Share], over: Option<Crs>, threads: usize) -> Result<Vec<Result<Points>>> {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    let (caller, parallel, readers) = tile_readers(shares, threads, crate::memory::thread_scratch());
+    // A WKT parse, LAZ decoder or oversized sample can use the one reader outside the
+    // scratch budget. None of those can overlap, even when the caller joins the LAS queue.
+    let unrestricted = Mutex::new(());
+    let borrow = || unrestricted.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let next = AtomicUsize::new(0);
     let slots: Mutex<Vec<Option<Result<Points>>>> = Mutex::new(ready.iter().map(|_| None).collect());
     let inputs = Mutex::new(Vec::new());
     let (probe, guard, capture) = (crate::progress::current(), crate::open_guard::current(), crate::provenance::active());
-    let work = || {
+    let work = |only: &[usize]| {
+        let mut own = only.iter().copied();
         let _probe = crate::progress::install(probe.clone());
         crate::open_guard::with_guard(guard.clone(), || {
             let capture = capture.then(crate::provenance::Capture::start);
             while crate::progress::check().is_ok() {
-                let i = next.fetch_add(1, Ordering::Relaxed);
+                let exclusive = own.next();
+                let Some(i) = exclusive.or_else(|| parallel.get(next.fetch_add(1, Ordering::Relaxed)).copied()) else { break };
                 let (Some(r), Some(share)) = (ready.get(i), shares.get(i)) else { break };
                 // The tile's own progress would restart the count: it still stops on Cancel.
                 let read = crate::progress::without_counting(|| -> Result<Points> {
-                    let given = Given { over, listed: r.tile.crs, listed_notes: &r.tile.crs_notes };
+                    let _slot = exclusive.map(|_| borrow());
+                    let given = Given {
+                        over,
+                        listed: r.tile.crs,
+                        listed_notes: &r.tile.crs_notes,
+                        wkt_slot: exclusive.is_none().then_some(&borrow),
+                    };
                     crate::lidar::read_tile(BufReader::new(open_unchanged(&r.tile.path, r.stamp)?), &r.tile.name, given, *share)
                 });
                 let cancelled = matches!(read, Err(DataError::Cancelled));
@@ -752,8 +797,8 @@ fn read_tiles(ready: &[Ready], shares: &[Share], over: Option<Crs>, threads: usi
         });
     };
     std::thread::scope(|scope| {
-        let others: Vec<_> = (1..threads).filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok()).collect();
-        work();
+        let others: Vec<_> = (1..readers).filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, || work(&[])).ok()).collect();
+        work(&caller);
         for h in others {
             if let Err(p) = h.join() {
                 std::panic::resume_unwind(p);
@@ -814,6 +859,16 @@ impl Limits {
 
 /// [`read`] within `limits`.
 fn read_within(path: &Path, name: &str, crs: Option<Crs>, limits: Limits) -> Result<Cloud> {
+    read_list(path, name, crs, limits, None)
+}
+
+/// Gives the worker the tile paths after parsing the list, before reading the first header.
+pub(crate) fn read_ahead(path: &Path, name: &str, crs: Option<Crs>, mut stamp: impl FnMut(Vec<PathBuf>)) -> Result<Cloud> {
+    read_list(path, name, crs, Limits::READ, Some(&mut stamp))
+}
+
+fn read_list(path: &Path, name: &str, crs: Option<Crs>, limits: Limits, stamp: Option<&mut dyn FnMut(Vec<PathBuf>)>) -> Result<Cloud> {
+    crate::open_guard::check(path)?;
     regular(path).map_err(|e| bad(name, e))?;
     let mut text = Vec::new();
     crate::provenance::open(path)?.take(MAX_VPC_BYTES + 1).read_to_end(&mut text)?;
@@ -822,6 +877,9 @@ fn read_within(path: &Path, name: &str, crs: Option<Crs>, limits: Limits) -> Res
     }
     let (found, mut left) = tiles(&text, name, path.parent().unwrap_or(Path::new(".")))?;
     drop(text);
+    if let Some(stamp) = stamp {
+        stamp(found.iter().map(|tile| tile.path.clone()).collect());
+    }
     let mut readable: Vec<Ready> = Vec::with_capacity(found.len());
     let mut has_rgb = false;
     // A tile named twice is read once: its points would be shown, and counted, twice.
@@ -853,10 +911,9 @@ fn read_within(path: &Path, name: &str, crs: Option<Crs>, limits: Limits) -> Res
     let shares: Vec<Share> = readable
         .iter()
         .zip(shown_shares.iter().zip(&budget))
-        .map(|(r, (&points, &decompress))| Share { points, decompress: if r.compressed { decompress } else { u64::MAX } })
+        .map(|(r, (&points, &decompress))| Share { points, decompress: r.compressed.then_some(decompress) })
         .collect();
-    let work =
-        readable.iter().zip(&shares).fold(0u64, |sum, (r, s)| sum.saturating_add(if r.compressed { s.decompress } else { s.points }));
+    let work = shares.iter().fold(0u64, |sum, s| sum.saturating_add(s.decompress.unwrap_or(s.points)));
     let threads = limits.threads.unwrap_or_else(|| if work < THREADS_FROM { 1 } else { crate::threads::for_items(readable.len()) });
     crate::progress::begin(readable.len());
     let reads = read_tiles(&readable, &shares, crs, threads)?;
@@ -892,7 +949,7 @@ fn read_within(path: &Path, name: &str, crs: Option<Crs>, limits: Limits) -> Res
     // empty tiles is kept).
     let mut first: Option<(String, System)> = None;
     let (mut held, mut held_first) = (None, None);
-    let (mut counted, mut read_tiles, mut sampled) = (0u64, 0usize, false);
+    let (mut counted, mut unread, mut read_tiles, mut sampled) = (0u64, 0u64, 0usize, false);
     for (r, read) in readable.into_iter().zip(reads) {
         crate::progress::check()?;
         let Ready { tile, count, .. } = r;
@@ -934,6 +991,7 @@ fn read_within(path: &Path, name: &str, crs: Option<Crs>, limits: Limits) -> Res
             held.get_or_insert(held_here);
         }
         counted = counted.saturating_add(p.count);
+        unread = unread.saturating_add(p.unread);
         read_tiles += 1;
         sampled |= (p.points.len() as u64) < p.count;
         report.skipped += p.report.skipped;
@@ -1049,7 +1107,7 @@ fn read_within(path: &Path, name: &str, crs: Option<Crs>, limits: Limits) -> Res
     }
     // The tiles left out count too, so a partial cloud is never taken as read whole.
     let count = left.iter().fold(counted, |sum, l| sum.saturating_add(l.points));
-    Ok(Cloud { ds, report, count, places })
+    Ok(Cloud { ds, report, count, unread, places })
 }
 
 #[cfg(test)]
@@ -1499,6 +1557,25 @@ mod tests {
         assert_eq!((whole.ds.features.len(), losses(&whole).len()), (20, 0));
     }
 
+    #[test]
+    fn only_plain_tiles_that_fit_the_extra_scratch_go_to_workers() {
+        let las = Share { points: 100, decompress: None };
+        let laz = Share { points: 0, decompress: Some(0) };
+        let large = Share { points: 300, decompress: None };
+        let each = crate::lidar::las_scratch(100);
+        let mixed = [las, laz, large, las];
+        assert_eq!(tile_readers(&mixed, 4, each - 1), (vec![0, 1, 2, 3], vec![], 1));
+        assert_eq!(tile_readers(&mixed, 4, each), (vec![1, 2], vec![0, 3], 2));
+        assert_eq!(tile_readers(&[laz; 3], 4, usize::MAX), (vec![0, 1, 2], vec![], 1));
+        assert_eq!(tile_readers(&[las; 4], 4, 2 * each - 1).2, 2);
+        assert_eq!(tile_readers(&[las; 4], 4, 2 * each).2, 3);
+        assert_eq!(tile_readers(&[las; 4], 2, usize::MAX).2, 2);
+        assert_eq!(tile_readers(&[las; 2], 4, usize::MAX).2, 2);
+        assert_eq!(tile_readers(&[las, laz], 4, each).2, 2);
+        assert_eq!(tile_readers(&mixed, 1, usize::MAX), (vec![0, 1, 2, 3], vec![], 1));
+        assert_eq!(tile_readers(&[], 4, 0).2, 1);
+    }
+
     /// The tiles read on several threads give the same cloud, notices and places as on one (#4966).
     #[test]
     fn the_threads_read_the_same_cloud_as_one() {
@@ -1506,7 +1583,8 @@ mod tests {
         let mut hrefs = Vec::new();
         for t in 0..6u32 {
             let points: Vec<_> = (0..20 + t * 7).map(|i| (500_000.0 + f64::from(i * 10 + t), 4_200_000.0, 1.0, 2)).collect();
-            let plain = las(2, if t % 2 == 0 { 2 } else { 0 }, &points, None);
+            // Both the caller's LAZ tiles and workers' LAS tiles read a CRS record.
+            let plain = las(2, if t % 2 == 0 { 2 } else { 0 }, &points, Some("EPSG:32616"));
             let (name, bytes) =
                 if t % 3 == 0 { (format!("t{t}.laz"), crate::lidar::tests::laz(&plain, 8)) } else { (format!("t{t}.las"), plain) };
             std::fs::write(dir.0.join("tiles").join(&name), bytes).unwrap();
@@ -1514,14 +1592,48 @@ mod tests {
         }
         hrefs.push("../tiles/gone.las".into());
         let list = dir.list(&hrefs.iter().map(String::as_str).collect::<Vec<_>>());
+        let on = |threads| {
+            read_within(&list, "area", None, Limits { points: 60, decompress: 100, threads: Some(threads), colours: false }).unwrap()
+        };
+        let (one, four) = (on(1), on(4));
+        assert_eq!(one.ds.crs, Crs::from_epsg(32616));
+        assert_eq!(one.ds.features, four.ds.features);
+        assert_eq!(one.report.messages, four.report.messages);
+        assert_eq!(one.places, four.places);
+        assert_eq!(one.count, four.count);
+        assert_eq!(one.places.as_ref().map(Vec::len), Some(60));
+        assert!(
+            losses(&one).iter().any(|(code, text)| *code == LossCode::DroppedFeature && text.contains("gone.las")),
+            "{:?}",
+            losses(&one)
+        );
+        assert_eq!(one.ds.features.len(), 60);
+    }
+
+    /// A LAS-only list gives the same features, notices and places with several workers.
+    #[test]
+    fn las_only_tiles_read_the_same_cloud_as_one() {
+        let dir = Dir::new("las-threads");
+        let mut hrefs = Vec::new();
+        for t in 0..6u32 {
+            let points: Vec<_> = (0..20 + t * 7).map(|i| (500_000.0 + f64::from(i * 10 + t), 4_200_000.0, 1.0, 2)).collect();
+            let name = format!("t{t}.las");
+            let format = if t % 2 == 0 { 2 } else { 0 };
+            std::fs::write(dir.0.join("tiles").join(&name), las(2, format, &points, None)).unwrap();
+            hrefs.push(format!("../tiles/{name}"));
+        }
+        let list = dir.list(&hrefs.iter().map(String::as_str).collect::<Vec<_>>());
         let utm = Crs::from_epsg(32616);
         let on = |threads| {
             read_within(&list, "area", utm, Limits { points: 60, decompress: 100, threads: Some(threads), colours: false }).unwrap()
         };
         let (one, four) = (on(1), on(4));
         assert_eq!(one.ds.features, four.ds.features);
-        assert_eq!(one.report.messages.texts().collect::<Vec<_>>(), four.report.messages.texts().collect::<Vec<_>>());
-        assert_eq!((one.count, one.places.as_ref().map(Vec::len)), (four.count, four.places.as_ref().map(Vec::len)));
+        assert_eq!(one.report.messages, four.report.messages);
+        assert_eq!(one.places, four.places);
+        assert_eq!(one.count, four.count);
+        assert_eq!(one.places.as_ref().map(Vec::len), Some(60));
+        assert!(losses(&one).iter().any(|(code, _)| *code == LossCode::DroppedOverLimit), "{:?}", losses(&one));
         assert_eq!(one.ds.features.len(), 60);
     }
 
@@ -1744,6 +1856,22 @@ mod tests {
         let changed = tile_stamps(&list, &paths);
         dir.tile("gone.las", &[(1.0, 2.0, 3.0, 2)], 0);
         assert_ne!(tile_stamps(&list, &paths), changed);
+    }
+
+    /// Rewrite the list between stamping and reading its tiles. A second parse would fail.
+    #[test]
+    fn read_ahead_opens_the_tiles_it_stamped() {
+        let dir = Dir::new("prepared");
+        dir.tile("a.las", &[(1.0, 2.0, 3.0, 2)], 0);
+        let list = dir.list(&["../tiles/a.las"]);
+        let mut stamped = Vec::new();
+        let source = LidarSource::open_vpc_ahead(&list, "area", None, |paths| {
+            stamped.extend(tile_stamps(&list, &paths));
+            std::fs::write(&list, "{}").unwrap();
+        })
+        .unwrap();
+        assert_eq!(stamped.len(), 1);
+        assert_eq!(source.info().count, Some(1));
     }
 
     /// Under a run's guard, a protected list isn't read for its tiles, and a protected tile isn't

@@ -48,6 +48,7 @@ mod desktop {
     use sha2::{Digest, Sha256};
 
     use super::super::exports::Wrote;
+    use super::super::server_wait;
     use super::super::stac::public_web;
     use super::*;
     use crate::cmd::{b, ps};
@@ -351,9 +352,6 @@ mod desktop {
     /// enough for a catalog that limits one client's connections. The user's thread setting lowers it.
     const CONNECTIONS: usize = 4;
 
-    /// The longest a server's own "try again in" (a 429 or 503 with a wait) is waited for, once.
-    const MOST_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
-
     #[cfg(test)]
     thread_local! {
         /// For tests: the connections to use in place of [`CONNECTIONS`], set on the test's thread.
@@ -471,8 +469,7 @@ mod desktop {
     }
 
     /// [`one`], and once more after the wait a server asked for (a 429 or 503 saying how long), when it
-    /// is short: several connections at once are likelier to meet one. The wait looks at Cancel and
-    /// request liveness.
+    /// is short: several connections at once are likelier to meet one.
     fn one_waiting(
         given: &Value,
         asset: Option<&str>,
@@ -483,19 +480,8 @@ mod desktop {
     ) -> Fetched {
         let got = one(given, asset, folder, anonymous, login, buckets);
         let Err((_, why)) = &got else { return got };
-        let Some(wait) = crate::render::rustgis_tiles::cache::retry_after(why).filter(|w| *w <= MOST_WAIT) else { return got };
-        let until = web_time::Instant::now() + wait;
-        loop {
-            let now = web_time::Instant::now();
-            if now >= until {
-                break;
-            }
-            if rustgis_data::progress::check().is_err() || cache::check_still(&cache::current_still()).is_err() {
-                return got;
-            }
-            std::thread::sleep(until.saturating_duration_since(now).min(Duration::from_millis(100)));
-        }
-        if rustgis_data::progress::check().is_err() || cache::check_still(&cache::current_still()).is_err() {
+        let Some(wait) = server_wait::short_wait(why) else { return got };
+        if server_wait::wait_out(wait).is_err() {
             return got;
         }
         one(given, asset, folder, anonymous, login, buckets)
@@ -575,6 +561,16 @@ mod desktop {
         let reused = files.len().saturating_sub(downloaded);
         // Written while the run can still take its files away: a list that can't be saved fails it.
         let listed = list.map(|name| write_list(folder, name, &files, entries, initial)).transpose()?;
+        // Any pre-existing `.aux.xml` sidecar beside a newly downloaded raster will be read when
+        // that raster is opened; keep it working (it may belong to this asset) and warn (#6623).
+        let mut stale_sidecars = Vec::new();
+        for path in &made.files {
+            for sidecar in existing_aux_sidecars(path, &made.files) {
+                if !stale_sidecars.contains(&sidecar) {
+                    stale_sidecars.push(sidecar);
+                }
+            }
+        }
         // Finished: what it made stays, and what it reused stays claimed.
         made.files.clear();
         made.folders.clear();
@@ -585,6 +581,23 @@ mod desktop {
                 "{reused} file(s) had already been downloaded to {}: kept, not fetched again",
                 folder.display()
             )));
+        }
+        if !stale_sidecars.is_empty() {
+            let text = if stale_sidecars.len() == 1 {
+                format!(
+                    "{} was already in {} and will be read with the newly downloaded file; remove it if it belonged to an earlier file",
+                    stale_sidecars[0],
+                    folder.display()
+                )
+            } else {
+                format!(
+                    "{} .aux.xml sidecar(s) were already in {} and will be read with the newly downloaded file(s): {}; remove any that belonged to an earlier file",
+                    stale_sidecars.len(),
+                    folder.display(),
+                    named(&stale_sidecars)
+                )
+            };
+            notes.push(Note::loss(LossCode::ChangedStaleSidecar, text));
         }
         if shortened > 0 {
             notes.push(Note::loss(
@@ -646,6 +659,37 @@ mod desktop {
             text.push_str(&format!("; and {} more", failed.len() - NAMED));
         }
         text
+    }
+
+    /// Names of any `.aux.xml` sidecars already on disk beside a newly downloaded raster file, in
+    /// GDAL precedence order (`<file>.aux.xml`, then `<stem>.aux.xml`). Excludes sidecars created
+    /// in the same run (`made_files`) and non-raster assets (including `.pdf`, which doesn't read
+    /// PAM sidecars). Stat errors other than `NotFound`/`InvalidFilename` are reported rather than
+    /// silently treated as absent.
+    fn existing_aux_sidecars(path: &Path, made_files: &[PathBuf]) -> Vec<String> {
+        let is_raster = path.file_name().and_then(|n| n.to_str()).is_some_and(|name| {
+            (rustgis_data::raster::is_raster_name(name) && !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")))
+                || rustgis_data::raster::is_gdal_raster_name(name)
+        });
+        if !is_raster {
+            return Vec::new();
+        }
+        let mut found = Vec::new();
+        for sidecar in rustgis_data::raster::pam::sidecar_paths(path) {
+            if made_files.iter().any(|m| m == &sidecar) {
+                continue;
+            }
+            let Some(name) = sidecar.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+                continue;
+            };
+            match std::fs::metadata(&sidecar) {
+                Ok(m) if m.is_file() => found.push(name),
+                Ok(_) => {}
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidFilename) => {}
+                Err(e) => found.push(format!("{name} (could not check: {e})")),
+            }
+        }
+        found
     }
 
     /// Combines an item's origin reach with the URL's recorded ceiling without ever widening
@@ -1711,7 +1755,7 @@ mod desktop {
         }
 
         /// A 429 with a short `Retry-After` is waited for once and retried; a wait past
-        /// `MOST_WAIT` fails at once without a second request; Cancel stops the wait promptly.
+        /// the 30 s limit fails at once without a second request; Cancel stops the wait promptly.
         #[test]
         fn retry_after_waits_once_skips_long_waits_and_honors_cancel() {
             use std::sync::atomic::AtomicUsize;
@@ -1779,7 +1823,7 @@ mod desktop {
             assert_eq!(short_hits.load(Ordering::SeqCst), 2);
             assert_eq!(ok.answer["downloaded"], 1);
 
-            // 2) Wait longer than MOST_WAIT (60 s > 30 s): fails immediately with no retry.
+            // 2) Wait longer than the limit (60 s > 30 s): fails immediately with no retry.
             let started = std::time::Instant::now();
             let err = download_on(&server, &["long"], &base.join("long"), 1);
             assert!(err.is_err());
@@ -2296,6 +2340,34 @@ mod desktop {
             assert!(entry.collection_omitted);
             assert!(entry.value.get("collection").is_none(), "{}", entry.value);
             assert_eq!(entry.value["links"], json!([]), "{}", entry.value);
+        }
+
+        #[test]
+        fn existing_aux_sidecars_skips_same_run_and_non_raster_files() {
+            let dir = std::env::temp_dir().join(format!("rustgis-stac-aux-unit-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+
+            let tif = dir.join("scene.tif");
+            let long = dir.join("scene.tif.aux.xml");
+            let short = dir.join("scene.aux.xml");
+            std::fs::write(&long, "<PAMDataset/>").unwrap();
+            std::fs::write(&short, "<PAMDataset/>").unwrap();
+
+            // Pre-existing sidecars are reported in GDAL precedence order.
+            assert_eq!(existing_aux_sidecars(&tif, &[]), vec!["scene.tif.aux.xml", "scene.aux.xml"]);
+            // A sidecar created in the same run is excluded.
+            assert_eq!(existing_aux_sidecars(&tif, std::slice::from_ref(&long)), vec!["scene.aux.xml"]);
+            assert!(existing_aux_sidecars(&tif, &[long.clone(), short.clone()]).is_empty());
+
+            // Non-raster files (point clouds, PDFs) don't read PAM sidecars.
+            assert!(existing_aux_sidecars(&dir.join("scene.laz"), &[]).is_empty());
+            assert!(existing_aux_sidecars(&dir.join("scene.pdf"), &[]).is_empty());
+
+            // GDAL raster formats (e.g. JP2) are also checked.
+            assert_eq!(existing_aux_sidecars(&dir.join("scene.jp2"), &[]), vec!["scene.aux.xml"]);
+
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 }

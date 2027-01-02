@@ -513,7 +513,7 @@ fn for_download<'a>(command: &str, p: &'a Value) -> Result<(Cow<'a, Value>, Vec<
         match named.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
             "gpkg" => {
                 return Err(format!(
-                    "{path}: the web app can't write GeoPackage files; export to .geojson, .csv, .fgb, .parquet, .zip (a Shapefile), .kml, .kmz or .gpx, which it downloads, or use the desktop app"
+                    "{path}: the web app can't write GeoPackage files; export to .geojson, .csv, .fgb, .parquet, .zip (a Shapefile), .kml, .kmz, .gpx or .xlsx, which it downloads, or use the desktop app"
                 ));
             }
             "shp" => {
@@ -904,6 +904,45 @@ pub(crate) fn not_own_source(s: &Session, path: Option<&str>) -> Result<(), Stri
     #[cfg(target_arch = "wasm32")]
     let _ = (s, path);
     Ok(())
+}
+
+/// Refuses a `path` a raster would be written at when an `.aux.xml` sidecar is beside it already, which
+/// would override what the file says when it is opened again. Said before anything is made;
+/// [`refuse_sidecar`] looks again as the file lands. The browser writes no file there.
+pub(crate) fn no_old_sidecar(path: Option<&str>) -> Result<(), String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(path) = path {
+        let file = std::path::Path::new(path);
+        refuse_sidecar(file, false)?;
+        // A link's file is the one written over, there yet or not, and may have a sidecar of its own.
+        let target = rustgis_data::io::link_target(file).map_err(|e| io_error(&e, path))?;
+        if target != file {
+            refuse_sidecar(&target, false)?;
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = path;
+    Ok(())
+}
+
+/// Refuses to put a raster at `path` under an `.aux.xml` sidecar, by either name one is read by:
+/// one that was there, or one that appeared as the file was made (`landing`).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn refuse_sidecar(path: &std::path::Path, landing: bool) -> Result<(), String> {
+    use rustgis_data::raster::pam;
+    let shown = path.display().to_string();
+    let revision = pam::Revision::of(path).map_err(|e| {
+        let error = io_error(&e, &shown);
+        format!("{error}; could not check for an .aux.xml sidecar. Choose another output name and retry")
+    })?;
+    if revision == pam::Revision::embedded_only() {
+        return Ok(());
+    }
+    Err(if landing {
+        format!("{shown}: an .aux.xml sidecar appeared during writing. Move it aside or choose another output name and retry")
+    } else {
+        format!("{shown}: an .aux.xml sidecar beside it would override the new file. Move it aside or choose another output name")
+    })
 }
 
 /// Keeps a completed file visible when its result cannot be delivered to the session.

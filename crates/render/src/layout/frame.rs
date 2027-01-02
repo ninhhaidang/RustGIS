@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex, Weak};
 
 use super::*;
+use crate::terrain::Picks;
 
 /// A map frame's map, `w` × `h` points at `ppp` pixels a point, labels and attribution included:
 /// what a frame shows before its grid, indicator and outline. It waits for the map's tiles, as a
@@ -33,7 +34,7 @@ pub fn frame_labels(
     e: &rustgis_map::layout::Element,
     map: &mut Map,
 ) -> Result<(crate::LabelCensus, rustgis_map::Camera, (f64, f64)), String> {
-    let ElementKind::MapFrame { center, scale, bearing, pitch, .. } = &e.kind else {
+    let ElementKind::MapFrame { center, scale, bearing, pitch, shape, .. } = &e.kind else {
         return Err(format!("element {} isn't a map frame", e.id));
     };
     let (w, h) = (e.w * PT_PER_MM, e.h * PT_PER_MM);
@@ -43,7 +44,13 @@ pub fn frame_labels(
     let camera = frame_camera(map, *center, *scale, *bearing, *pitch);
     let view = View { width: w, height: h, pixels_per_point: 1.0, camera, sky: false };
     let grids: Vec<Grid> = drawn_grids(e).cloned().collect();
-    let over = FrameOver { grids: &grids, comma: layout.decimal_comma, hide_graticule: e.kind.hides_graticule(), ..FrameOver::default() };
+    let over = FrameOver {
+        grids: &grids,
+        comma: layout.decimal_comma,
+        hide_graticule: e.kind.hides_graticule(),
+        shaped_by_selection: shaped_by_selection(shape),
+        ..FrameOver::default()
+    };
     let mut allocation_failed = false;
     let (drawn, census) = crate::label_census(|| {
         frame_canvas(map, &view, false, (&mut false, &mut false), over, &mut None, &mut allocation_failed, &Env::default())
@@ -73,6 +80,41 @@ pub(super) struct FrameOver<'a> {
     pub(super) shape: Option<Drawn<'a>>,
     /// Its map's own graticule is left out (#3261).
     pub(super) hide_graticule: bool,
+    /// The layer whose selection shapes it, not highlighted in it ([`without_shape_selection`]).
+    pub(super) shaped_by_selection: Option<&'a str>,
+}
+
+/// The layer whose selected features alone give `shape`, if they do (#5083).
+pub(super) fn shaped_by_selection(shape: &FrameShape) -> Option<&str> {
+    match shape {
+        FrameShape::Layer { layer, selected_only: true, .. } => Some(layer),
+        _ => None,
+    }
+}
+
+/// `draw` on `map` with nothing selected in the layer whose selected features shape a frame, when
+/// `shape` is so (#5083): the selection is the frame's shape there, and its highlight would tint
+/// all the frame shows and run along its edge. Put back after, a panic in the drawing included.
+pub fn without_shape_selection<T>(map: &mut Map, shape: &FrameShape, draw: impl FnOnce(&mut Map) -> T) -> T {
+    without_selection(map, shaped_by_selection(shape), draw)
+}
+
+/// [`without_shape_selection`] for the layer named.
+fn without_selection<T>(map: &mut Map, layer: Option<&str>, draw: impl FnOnce(&mut Map) -> T) -> T {
+    struct Aside<'a>(&'a mut Map, Option<(u32, Vec<usize>)>);
+    impl Drop for Aside<'_> {
+        fn drop(&mut self) {
+            if let Some((id, rows)) = self.1.take()
+                && let Some(l) = self.0.layer_mut(id)
+            {
+                l.selection = rows;
+            }
+        }
+    }
+    let id = layer.and_then(|name| crate::terrain::walls_layer(map, name)).map(|l| l.id);
+    let was = id.and_then(|id| map.layer_mut(id).map(|l| (id, std::mem::take(&mut l.selection))));
+    let aside = Aside(map, was);
+    draw(aside.0)
 }
 
 /// `draw` on `map` with its graticule off when `hide`, for a frame that leaves it out (#3261); put
@@ -111,6 +153,13 @@ impl Drawn<'_> {
     }
 }
 
+/// The layer a frame's `shape` takes its polygons from, which of them, and the buffer round them (mm);
+/// `None` for any other shape.
+fn polygons_of(shape: &FrameShape) -> Option<(&str, Picks<'_>, f64)> {
+    let FrameShape::Layer { layer, filter, buffer, selected_only } = shape else { return None };
+    Some((layer, Picks { filter: filter.as_deref(), selected_only: *selected_only }, *buffer))
+}
+
 /// The rings of the polygons a frame `shape`d by a layer of `map` takes (#3457), as the frame drawn
 /// for `view` shows them, in its unit square: [`crate::terrain::Outline::of`]'s, a block diagram's
 /// cut, or ones thinned for the frame where those are too coarse for it ([`fine_enough`]); outer
@@ -123,8 +172,8 @@ impl Drawn<'_> {
 // shortcut: the outline is in Web Mercator, so it stops at 85.05° north and south; a globe's
 // frame isn't shaped yet. A buffer is worked out again at each draw.
 pub(super) fn layer_rings(map: &Map, view: &View, shape: &FrameShape, size: (f64, f64)) -> Option<Result<Vec<Vec<(f64, f64)>>, String>> {
-    let FrameShape::Layer { layer, filter, buffer } = shape else { return None };
-    Some(placed_rings(map, view, layer, filter.as_deref(), *buffer, size).map(|(rings, lost)| {
+    let (layer, picks, buffer) = polygons_of(shape)?;
+    Some(placed_rings(map, view, layer, picks, buffer, size).map(|(rings, lost)| {
         // Said at each draw and export.
         if let Some(lost) = lost {
             crate::approximations::frame_shape_thinned(&lost);
@@ -193,11 +242,16 @@ fn page_spacing(map: &Map, view: &View, outline: &crate::terrain::Outline, (w, h
         .unwrap_or(f64::INFINITY)
 }
 
-/// What an outline made for a frame depends on, besides the layer's rows: its name and queries, the
-/// system its coordinates are held in (Define Projection gives another to the same rows) and the
-/// map's projection, the view's camera, and its size, the frame's and the buffer.
-type FramedBy =
-    ((String, Option<String>, Option<String>), (rustgis_data::raster::Crs, rustgis_map::Projection), rustgis_map::Camera, [f64; 5]);
+/// What an outline made for a frame depends on, besides the layer's rows: its name, queries and
+/// selection when only that is taken, the system its coordinates are held in (Define Projection
+/// gives another to the same rows) and the map's projection, the view's camera, and its size, the
+/// frame's and the buffer.
+type FramedBy = (
+    (String, [Option<String>; 2], Option<(usize, u64)>),
+    (rustgis_data::raster::Crs, rustgis_map::Projection),
+    rustgis_map::Camera,
+    [f64; 5],
+);
 
 /// The outlines made last for frames ([`on_frame`]), with the rows each was made of, so a page drawn
 /// again reads the layer again only after an edit, or with the frame's map moved or the frame resized
@@ -219,14 +273,14 @@ fn on_frame(
     map: &Map,
     view: &View,
     layer: &str,
-    filter: Option<&str>,
+    picks: Picks<'_>,
     buffer: f64,
     (w, h): (f64, f64),
 ) -> Option<Arc<crate::terrain::Outline>> {
     let l = crate::terrain::walls_layer(map, layer)?;
     let rows = l.dataset.features.allocation_key();
     let sizes = [view.width, view.height, w, h, buffer];
-    let queries = (l.name.clone(), l.definition_query.clone(), filter.map(str::to_string));
+    let queries = (l.name.clone(), [l.definition_query.clone(), picks.filter.map(str::to_string)], picks.selection_key(l));
     let by = (queries, (l.dataset.coord_crs(), map.projection.clone()), view.camera, sizes);
     if let Some(o) = FRAMED.lock().ok().and_then(|kept| kept.iter().find(|k| k.0.ptr_eq(&rows) && k.1 == by).map(|k| k.2.clone())) {
         return o;
@@ -241,7 +295,7 @@ fn on_frame(
         }
         ring.into_iter().map(|c| placed(map, view, c).map(|(x, y)| Coord::new(x * w, -y * h))).collect()
     };
-    let o = crate::terrain::Outline::on_page(map, (layer, filter), around, FRAME_SPACING_MM, place, stopped).map(Arc::new);
+    let o = crate::terrain::Outline::on_page(map, (layer, picks), around, FRAME_SPACING_MM, place, stopped).map(Arc::new);
     // Stopped, it may lack the rows after.
     if stopped() {
         return None;
@@ -265,17 +319,16 @@ fn stopped() -> bool {
 /// as far as their outline says before the frame is drawn: what only its drawing can tell (polygons
 /// outside it, or thinned at its own scale) is said then. Nothing for any other shape.
 pub fn frame_shape_lost(map: &Map, e: &rustgis_map::layout::Element) -> Option<Result<String, String>> {
-    let ElementKind::MapFrame { center, scale, bearing, pitch, shape: FrameShape::Layer { layer, filter, buffer }, .. } = &e.kind else {
-        return None;
-    };
+    let ElementKind::MapFrame { center, scale, bearing, pitch, shape, .. } = &e.kind else { return None };
+    let (layer, picks, buffer) = polygons_of(shape)?;
     if map.projection.is_globe() {
         return Some(Err(GLOBE_UNSHAPED.into()));
     }
-    let (filter, view) = (filter.as_deref(), shape_view(e, rustgis_map::layout::frame_camera(map, *center, *scale, *bearing, *pitch)));
-    let Some(outline) = crate::terrain::Outline::of(map, layer, filter) else {
+    let view = shape_view(e, rustgis_map::layout::frame_camera(map, *center, *scale, *bearing, *pitch));
+    let Some(outline) = crate::terrain::Outline::of(map, layer, picks) else {
         // Polygons all too narrow for that one can still shape the frame, as its drawing finds.
-        let own = on_frame(map, &view, layer, filter, *buffer, (e.w, e.h));
-        return own.is_none().then(|| Err(unshaped_reason(map, layer, filter)));
+        let own = on_frame(map, &view, layer, picks, buffer, (e.w, e.h));
+        return own.is_none().then(|| Err(unshaped_reason(map, layer, picks)));
     };
     fine_enough(map, &view, &outline, (e.w, e.h)).then(|| outline.simplified(layer, "map frame"))?.map(Ok)
 }
@@ -288,8 +341,9 @@ fn shape_view(e: &rustgis_map::layout::Element, camera: rustgis_map::Camera) -> 
 /// The rings a layer's polygons shape the map frame `e` by, seen by `camera`, as [`layer_rings`] but
 /// saying nothing; `None` for any other shape, and where it is drawn as its rectangle.
 pub(super) fn shape_rings(map: &Map, e: &rustgis_map::layout::Element, camera: rustgis_map::Camera) -> Option<Vec<Vec<(f64, f64)>>> {
-    let ElementKind::MapFrame { shape: FrameShape::Layer { layer, filter, buffer }, .. } = &e.kind else { return None };
-    placed_rings(map, &shape_view(e, camera), layer, filter.as_deref(), *buffer, (e.w, e.h)).ok().map(|(rings, _)| rings)
+    let ElementKind::MapFrame { shape, .. } = &e.kind else { return None };
+    let (layer, picks, buffer) = polygons_of(shape)?;
+    placed_rings(map, &shape_view(e, camera), layer, picks, buffer, (e.w, e.h)).ok().map(|(rings, _)| rings)
 }
 
 /// Why a frame on a globe is drawn as its rectangle.
@@ -300,14 +354,14 @@ fn placed_rings(
     map: &Map,
     view: &View,
     layer: &str,
-    filter: Option<&str>,
+    picks: Picks<'_>,
     buffer: f64,
     size: (f64, f64),
 ) -> Result<(Vec<Vec<(f64, f64)>>, Option<String>), String> {
     if map.projection.is_globe() {
         return Err(GLOBE_UNSHAPED.into());
     }
-    let block = crate::terrain::Outline::of(map, layer, filter);
+    let block = crate::terrain::Outline::of(map, layer, picks);
     let mut rings = Vec::new();
     let edge = map_edge(map);
     for ring in block.iter().flat_map(|outline| outline.rings()) {
@@ -326,7 +380,7 @@ fn placed_rings(
     // again for it, as it shows them.
     let mut lost = Vec::new();
     let fine = block.as_ref().is_some_and(|outline| fine_enough(map, view, outline, size));
-    let own = (!fine).then(|| on_frame(map, view, layer, filter, buffer, size)).flatten();
+    let own = (!fine).then(|| on_frame(map, view, layer, picks, buffer, size)).flatten();
     let outline = match (&own, &block) {
         (Some(own), _) => {
             let (w, h) = (size.0.max(1e-9), size.1.max(1e-9));
@@ -351,7 +405,7 @@ fn placed_rings(
             }
             block
         }
-        (None, None) => return Err(unshaped_reason(map, layer, filter)),
+        (None, None) => return Err(unshaped_reason(map, layer, picks)),
     };
     // Only an inward buffer takes off the frame polygons that were on it.
     let shrunk_off = buffer < 0.0 && in_box(&rings).1.abs() > 1e-9;
@@ -631,15 +685,24 @@ pub(super) fn crosses_edge(lonlat: &[Coord], edge: &rustgis_map::projection::Edg
 
 /// Why `map` gives no polygons of `layer` that `filter` picks to shape a frame (#3457): as
 /// [`crate::terrain::walls_layer`] and [`crate::terrain::Outline::of`] take them.
-pub fn unshaped_reason(map: &Map, layer: &str, filter: Option<&str>) -> String {
+pub fn unshaped_reason<'a>(map: &Map, layer: &str, picks: impl Into<Picks<'a>>) -> String {
+    let picks = picks.into();
     let named: Vec<_> = map.layers.iter().filter(|l| l.name.eq_ignore_ascii_case(layer)).collect();
     match named.as_slice() {
         [] => format!("the frame's map has no layer named '{layer}'"),
         [l] if l.geometry_type() != rustgis_data::GeometryType::Polygon => format!("'{layer}' isn't a polygon layer"),
         [l] if l.is_streamed() => format!("'{layer}' is read in place, so not all its polygons are loaded"),
         [l] if l.dataset.shown_conversion().is_err() => format!("'{layer}''s coordinates can't be given in longitude/latitude"),
-        [l] => match filter.map(|f| rustgis_data::rows::Query::compile(Some(f), &l.dataset)) {
+        [l] => match picks.filter.map(|f| rustgis_data::rows::Query::compile(Some(f), &l.dataset)) {
             Some(Err(e)) => format!("the filter on '{layer}' doesn't read: {e}"),
+            _ if picks.selected_only && l.selection.is_empty() => format!("no feature of '{layer}' is selected"),
+            // Either the filter or the layer's definition query may leave them out.
+            Some(Ok(_)) if picks.selected_only => {
+                format!("none of the selected features of '{layer}' is a polygon with an area that the map draws and the filter picks")
+            }
+            None if picks.selected_only => {
+                format!("none of the selected features of '{layer}' is a polygon with an area that the map draws")
+            }
             Some(Ok(_)) => format!("the filter picks no polygon of '{layer}' with an area"),
             None => format!("'{layer}' has no polygon with an area"),
         },
@@ -670,7 +733,9 @@ pub(super) fn frame_canvas(
     // `crate::shadows_said`).
     let ((img, shadows), failed) = crate::with_fallible_render_canvas(|| {
         without_graticule(map, over.hide_graticule, |map| {
-            crate::frame_with_shadows_to_come(|| crate::complete(map, view, record, failed_source, env))
+            without_selection(map, over.shaped_by_selection, |map| {
+                crate::frame_with_shadows_to_come(|| crate::complete(map, view, record, failed_source, env))
+            })
         })
     });
     if failed {
@@ -1137,10 +1202,9 @@ pub fn frame_viewports(layout: &Layout, maps: &[Map], dpi: f64) -> Georeferenced
         // its layer's polygons can't shape is drawn as its rectangle (#3457).
         let shaped = || match shape {
             FrameShape::Rectangle => false,
-            FrameShape::Layer { layer, filter, buffer } => map_index(maps, map).and_then(|i| maps.get(i)).is_some_and(|m| {
-                let view = shape_view(e, rustgis_map::layout::frame_camera(m, *center, *scale, *bearing, *pitch));
-                placed_rings(m, &view, layer, filter.as_deref(), *buffer, (e.w, e.h)).is_ok()
-            }),
+            FrameShape::Layer { .. } => map_index(maps, map)
+                .and_then(|i| maps.get(i))
+                .is_some_and(|m| shape_rings(m, e, rustgis_map::layout::frame_camera(m, *center, *scale, *bearing, *pitch)).is_some()),
             _ => true,
         };
         let over =

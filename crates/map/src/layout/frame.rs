@@ -33,6 +33,10 @@ pub enum FrameShape {
         filter: Option<String>,
         #[serde(default, skip_serializing_if = "super::is_zero")]
         buffer: f64,
+        /// Only the layer's selected features (#5083), of those `filter` picks, so the frame
+        /// follows the selection.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        selected_only: bool,
     },
 }
 

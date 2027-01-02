@@ -442,7 +442,7 @@ fn resolve(app: &mut RustGisApp, row: usize) {
     }
     match Geocoder::new(None, None) {
         Ok(g) => {
-            let slot = fetch(&g.url(&text, 5));
+            let slot = crate::geocodeui::fetch(&mut app.ui.geocode.nominatim, &g, &g.url(&text, 5));
             st.lookup = Some((row, text, st.points.len(), g, slot));
             st.last_lookup = Some(Instant::now());
             st.matches = None;

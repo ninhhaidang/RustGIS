@@ -887,6 +887,26 @@ fn a_tiled_file_is_read_in_place_after_its_project_shows() {
     panic!("the in-place reader was never asked for the tiled file as its project opened");
 }
 
+/// Export Raster on the window's thread of a tiled file whose overview is still being read is
+/// refused, rather than waiting for it and then reading the whole file there.
+#[test]
+fn export_raster_on_the_window_thread_refuses_a_tiled_file_still_being_read() {
+    let dir = dir("export-tiled-pending");
+    let _held = super::tiled_files::HeldWhole::at(1_000_000);
+    let path = saved_tiled_project(&dir);
+    let out = dir.0.join("out.tif");
+    let (mut s, release) = window_with_a_tiled_file(&dir, &path, false);
+    s.on_window_thread = true;
+    assert!(raster(&s).data.is_none() && raster(&s).is_reading());
+    let refused = s.run("share.exportRaster", &json!({"path": out}));
+    // An export that waited has landed the read and dropped its hold: nothing left to release.
+    let _ = release.send(());
+    frames_until_landed(&mut s);
+    let refused = refused.unwrap_err();
+    assert!(refused.contains("from the ribbon"), "{refused}");
+    assert!(!out.exists(), "a refused export wrote its file");
+}
+
 /// A large tiled GeoTIFF whose in-place read fails after its project shows is read whole off the
 /// window, as a waited read falls back to reading it whole, so the layer has its pixels rather
 /// than an error (#4383). The in-place reader is the whole process's: this test's fails its own

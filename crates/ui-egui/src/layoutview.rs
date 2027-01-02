@@ -8,7 +8,7 @@ use crate::RustGisApp;
 use crate::theme::{Tokens, regular, semibold};
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use rustgis_engine::map::layout::{ElementKind, FrameShape, Layout, PT_PER_MM, frame_camera, line_length};
-use rustgis_engine::render::layout::{frame_map_preview_with, without_graticule};
+use rustgis_engine::render::layout::{frame_map_preview_with, without_graticule, without_shape_selection};
 use serde_json::json;
 
 mod actions;
@@ -82,6 +82,17 @@ pub(crate) fn say_frame_shadows(app: &mut RustGisApp, said: &rustgis_engine::ren
             app.session.say_warning(e.clone());
         }
     }
+}
+
+/// Forgets that the page's frames were said to be drawn as their rectangles once they have their
+/// shapes again, so it is said the next time: a frame shaped by the selected features loses its
+/// shape whenever nothing is selected (#5083).
+fn forget_shaped_frames(app: &mut RustGisApp, said: &rustgis_engine::render::ShadowsSaid) {
+    let unmet: Vec<String> = said.keys.iter().filter(|k| rustgis_engine::render::is_frame_shape_unmet(k)).cloned().collect();
+    for key in std::mem::take(&mut app.layout.unshaped_frames).iter().filter(|k| !unmet.contains(k)) {
+        app.map.tile_errors.remove(key);
+    }
+    app.layout.unshaped_frames = unmet;
 }
 
 /// Says `notices`, what is said of the pictures a page draws as a grey box (see
@@ -196,6 +207,9 @@ pub struct LayoutView {
     section_gaps: Option<((u64, u64, (u64, u32)), std::rc::Rc<Vec<rustgis_engine::render::layout::SectionGap>>)>,
     /// The last notice of the pictures the page draws as a grey box.
     picture_warning: Option<String>,
+    /// The kinds of the notices of frames the page last drew as their rectangles
+    /// ([`forget_shaped_frames`]).
+    unshaped_frames: Vec<String>,
     /// Why the page couldn't be drawn, as last said; none once it is drawn.
     page_error: Option<String>,
     /// The layout (by its index) and the project revision its pictures were last checked at
@@ -278,9 +292,9 @@ pub const NUDGE_MM: f64 = 1.0;
 pub const NUDGE_FAST_MM: f64 = 10.0;
 
 impl LayoutView {
-    /// The undo key for an arrow key nudging element `id` of layout `layout_id` at `now` (seconds): the
-    /// last nudge's while the same element keeps being nudged, at most a second apart, so a held
-    /// key (or quick taps) is one step to undo.
+    /// The undo key for an arrow key nudging element `id` of layout `layout_id` (or a label of layer `id`
+    /// of a map) at `now` (seconds): the last nudge's while the same one keeps being nudged, at most a
+    /// second apart, so a held key (or quick taps) is one step to undo.
     pub fn nudge_key(&mut self, layout_id: u64, id: u32, now: f64) -> String {
         let same = self.nudged.is_some_and(|(l, i, t)| l == layout_id && i == id && (0.0..=1.0).contains(&(now - t)));
         if !same {
@@ -396,11 +410,11 @@ fn pan_pixmap(
     (w, h, ppp): (f64, f64, f64),
 ) -> Option<rustgis_engine::render::Pixmap> {
     let kind = &layout.element(id)?.kind;
-    let ElementKind::MapFrame { map, center, scale, bearing, pitch, .. } = kind else { return None };
+    let ElementKind::MapFrame { map, center, scale, bearing, pitch, shape, .. } = kind else { return None };
     let env = rustgis_engine::render::layout::series_env(layout, maps).ok()?;
     let m = maps.iter_mut().find(|m| m.is_called(map))?;
     let cam = frame_camera(m, *center, *scale, *bearing, *pitch);
-    without_graticule(m, kind.hides_graticule(), |m| frame_map_preview_with(m, cam, w, h, ppp, &env))
+    without_graticule(m, kind.hides_graticule(), |m| without_shape_selection(m, shape, |m| frame_map_preview_with(m, cam, w, h, ppp, &env)))
 }
 
 fn pan_texture(ctx: &egui::Context, pm: &rustgis_engine::render::Pixmap) -> egui::TextureHandle {
@@ -588,6 +602,7 @@ fn show_page(
     if let Some(layout) = app.session.project.layouts.get(li) {
         app.layout.worker.said_failures.remove(&layout.instance_id());
     }
+    forget_shaped_frames(app, &drawn.shadows);
     say_frame_shadows(app, &drawn.shadows);
     say_texts(app, ctx, li, drawn.text_losses, drawn.text_note);
     if drawn.section_note != app.layout.section_warning {
@@ -1084,7 +1099,9 @@ fn save_fields(app: &mut RustGisApp, keys: Vec<format::DraftKey>) {
         let shape_layer = match field {
             Field::Own(format::SHAPE_FILTER) => {
                 app.session.project.layouts.get(*l).and_then(|x| x.element(*id)).and_then(|e| match &e.kind {
-                    ElementKind::MapFrame { shape: FrameShape::Layer { layer, buffer, .. }, .. } => Some((layer.clone(), *buffer)),
+                    ElementKind::MapFrame { shape: FrameShape::Layer { layer, buffer, selected_only, .. }, .. } => {
+                        Some((layer.clone(), *buffer, *selected_only))
+                    }
                     _ => None,
                 })
             }
@@ -1093,7 +1110,7 @@ fn save_fields(app: &mut RustGisApp, keys: Vec<format::DraftKey>) {
         if let Some(text) = format::send(app, &key, &current, text) {
             let settles = format::order_settles(field, &current, &text);
             let mut p = match shape_layer {
-                Some((layer, buffer)) => json!({"shape": {"layer": layer, "where": text, "buffer": buffer}}),
+                Some((layer, buffer, only)) => json!({"shape": {"layer": layer, "where": text, "buffer": buffer, "selectedOnly": only}}),
                 None => format::field_change(&key.2, &current, text, place),
             };
             p["layout"] = json!(key.0);

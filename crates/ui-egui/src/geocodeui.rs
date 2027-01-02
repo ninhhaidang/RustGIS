@@ -1,7 +1,12 @@
 //! Find Place and Geocode Addresses: geocoding off the frame, one request at a time (as the
 //! public servers ask), through the tile cache's downloads (a thread natively, fetch on the web).
 
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use egui::vec2;
+use rustgis_engine::geom::{Coord, wgs84_distance_m};
 use rustgis_engine::render::rustgis_tiles::{
     cache,
     geocode::{Geocoder, Kind, Place, short_address},
@@ -25,11 +30,75 @@ pub struct State {
     pub found_by: Option<Kind>,
     /// Whether a search is under way.
     pub searching: bool,
+    /// The map menu's Find Address Here, waiting for its answer.
+    reverse: Option<Reverse>,
     job: Option<Job>,
+    /// What the app last asked the public Nominatim, which Find Address Here waits on.
+    pub(crate) nominatim: Nominatim,
     /// Batch pacing survives completion and cancellation, so a restart cannot reset it.
     sent: Option<Instant>,
     /// A cancelled run's request must finish before another batch can send anything.
     cancelled: Option<Answer>,
+}
+
+/// The address at a clicked point, being looked up.
+struct Reverse {
+    g: Geocoder,
+    at: Coord,
+    /// The project it was asked in.
+    opened: u64,
+    /// The request's answer, once it has had its turn.
+    answer: Answer,
+}
+
+/// Whether an address is being looked up.
+pub(crate) fn finding_address(app: &RustGisApp) -> bool {
+    app.ui.geocode.reverse.is_some()
+}
+
+/// Looks up the address at `at` with OpenStreetMap's Nominatim: asked in its turn among the app's
+/// requests there, and said by [`poll`].
+pub(crate) fn find_address(app: &mut RustGisApp, at: Coord) {
+    match Geocoder::new(None, None).and_then(|g| g.reverse_url(at.x, at.y).map(|url| (g, url))) {
+        Ok((g, url)) => {
+            // One asked before and not yet sent is given up.
+            app.ui.geocode.reverse = None;
+            let answer = fetch(&mut app.ui.geocode.nominatim, &g, &url);
+            app.ui.geocode.reverse = Some(Reverse { g, at, opened: app.session.opened, answer });
+        }
+        Err(e) => app.session.notify(ui_error(e), true),
+    }
+}
+
+/// Says what the lookup answered.
+fn poll_reverse(app: &mut RustGisApp, ctx: &egui::Context) {
+    let st = &mut app.ui.geocode;
+    let Some(r) = &st.reverse else { return };
+    let Some(answer) = take(&r.answer) else {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        return;
+    };
+    let Some(r) = st.reverse.take() else { return };
+    say_address(app, &r.g, r.at, answer);
+}
+
+/// The notice for a lookup's answer.
+fn say_address(app: &mut RustGisApp, g: &Geocoder, at: Coord, answer: Result<Vec<u8>, String>) {
+    let coords = format!("{:.6}, {:.6}", at.y, at.x);
+    match answer.and_then(|b| g.read_reverse(&b)) {
+        Ok(Some(p)) => {
+            let distance = format!("{:.0}", wgs84_distance_m(at, Coord::new(p.lon, p.lat)));
+            let said = i18n::fmt(
+                "Address at {coords}: {address} ({distance} m away)",
+                &[("coords", &coords), ("address", &p.name), ("distance", &distance)],
+            );
+            app.session.notify(format!("{said}. {}", tl!("Search results © OpenStreetMap contributors")), false);
+        }
+        Ok(None) => app.session.notify(i18n::fmt("No address found at {coords}", &[("coords", &coords)]), false),
+        Err(e) => app
+            .session
+            .notify(i18n::fmt("Couldn't find the address at {coords}: {error}", &[("coords", &coords), ("error", tl_raw!(&e))]), true),
+    }
 }
 
 /// A table's addresses being geocoded.
@@ -52,10 +121,77 @@ struct Job {
     limited: usize,
 }
 
-fn fetch(url: &str) -> Answer {
+/// The app's requests to OpenStreetMap's public Nominatim, whoever sends them: when the last went
+/// out and how many are unanswered, whether or not anything still waits for the answer.
+#[derive(Default)]
+pub(crate) struct Nominatim {
+    sent: Option<Instant>,
+    open: Arc<AtomicUsize>,
+    /// Requests asked for while it couldn't take one, in the order asked.
+    queued: VecDeque<(String, Answer)>,
+    /// A shorter wait for an answer than [`ANSWER_WITHIN`] (tests).
+    timeout: Option<std::time::Duration>,
+}
+
+/// How long the public Nominatim may take to answer before its request is given up: the others
+/// wait behind it. The browser's fetch keeps its own limit.
+const ANSWER_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
+
+impl Nominatim {
+    /// Whether a request made now would go straight out, none waiting ahead of it.
+    fn ready(&self) -> bool {
+        self.queued.is_empty() && self.clear()
+    }
+
+    /// Whether its usage policy lets another request go out: none unanswered, and over a second
+    /// since the last.
+    fn clear(&self) -> bool {
+        self.open.load(Ordering::Acquire) == 0 && self.sent.is_none_or(|t| t.elapsed().as_millis() >= 1100)
+    }
+
+    fn send(&mut self, url: &str, slot: Answer) {
+        self.sent = Some(Instant::now());
+        self.open.fetch_add(1, Ordering::AcqRel);
+        let open = self.open.clone();
+        cache::download_within(
+            url,
+            cache::MAX_DOWNLOAD,
+            self.timeout.unwrap_or(ANSWER_WITHIN),
+            Box::new(move |r| {
+                open.fetch_sub(1, Ordering::AcqRel);
+                *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+            }),
+        );
+    }
+
+    /// Sends the next request waiting, once it may go.
+    fn pump(&mut self) {
+        // One whose asker has let go of its answer (a newer search, say) isn't sent.
+        self.queued.retain(|(_, slot)| Arc::strong_count(slot) > 1);
+        if self.clear()
+            && let Some((url, slot)) = self.queued.pop_front()
+        {
+            self.send(&url, slot);
+        }
+    }
+}
+
+fn is_public_nominatim(g: &Geocoder) -> bool {
+    g.kind == Kind::Nominatim && g.asks_light_use()
+}
+
+/// Asks `g` for `url`. The public Nominatim's requests go one at a time and a second apart: one
+/// asked for too soon waits its turn, sent by [`poll`], and its answer lands in the same place.
+pub(crate) fn fetch(nominatim: &mut Nominatim, g: &Geocoder, url: &str) -> Answer {
     let slot: Answer = Slot::default();
     let land = slot.clone();
-    cache::download(url, Box::new(move |r| *land.lock().unwrap_or_else(|e| e.into_inner()) = Some(r)));
+    if !is_public_nominatim(g) {
+        cache::download(url, Box::new(move |r| *land.lock().unwrap_or_else(|e| e.into_inner()) = Some(r)));
+    } else if nominatim.ready() {
+        nominatim.send(url, land);
+    } else {
+        nominatim.queued.push_back((url.to_string(), land));
+    }
     slot
 }
 
@@ -65,6 +201,15 @@ fn take(slot: &Answer) -> Option<Result<Vec<u8>, String>> {
 
 /// Lands searches and moves geocoding runs along.
 pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
+    // Another project opened: the point was on its predecessor's map. Dropped before the queue
+    // moves, so a lookup still waiting there is never sent.
+    let opened = app.session.opened;
+    app.ui.geocode.reverse.take_if(|r| r.opened != opened);
+    app.ui.geocode.nominatim.pump();
+    if !app.ui.geocode.nominatim.queued.is_empty() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
+    poll_reverse(app, ctx);
     let st = &mut app.ui.geocode;
     if let Some((g, slot)) = &st.search {
         match take(slot) {
@@ -176,9 +321,10 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
             ctx.request_repaint();
             return;
         }
-        let due = st.sent.is_none_or(|t| t.elapsed().as_millis() as u64 >= job.g.spacing_ms());
+        let due = st.sent.is_none_or(|t| t.elapsed().as_millis() as u64 >= job.g.spacing_ms())
+            && (!is_public_nominatim(&job.g) || st.nominatim.ready());
         if due {
-            job.waiting = Some((q.clone(), fetch(&job.g.url(q, 1))));
+            job.waiting = Some((q.clone(), fetch(&mut st.nominatim, &job.g, &job.g.url(q, 1))));
             st.sent = Some(Instant::now());
             job.next += 1;
         }
@@ -272,6 +418,10 @@ fn ui_error(error: String) -> String {
 /// answer already in flight: its download may finish, but cannot add a layer. A restarted batch
 /// waits for that download and keeps the previous request's pacing timestamp.
 pub fn status(app: &mut RustGisApp, ui: &mut egui::Ui) {
+    if app.ui.geocode.reverse.is_some() {
+        ui.separator();
+        ui.label(tl!("Searching…"));
+    }
     let Some(job) = &app.ui.geocode.job else { return };
     ui.separator();
     ui.label(tl!("Geocoding…"));
@@ -326,7 +476,7 @@ pub fn find_place(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
             Ok(g)
         }) {
             Ok(g) => {
-                let slot = fetch(&g.url(&app.dialogs.a, 8));
+                let slot = fetch(&mut app.ui.geocode.nominatim, &g, &g.url(&app.dialogs.a, 8));
                 app.ui.geocode.search = Some((g, slot));
                 app.ui.geocode.searching = true;
                 app.ui.geocode.places.clear();
@@ -507,6 +657,159 @@ pub fn geocode(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The requests a test's geocoder got, and the callbacks still waiting for an answer.
+    #[derive(Clone, Default)]
+    struct Held(std::sync::Arc<std::sync::Mutex<(Vec<String>, Vec<cache::Done>)>>);
+
+    /// Answers what is still held, so no download stays counted as under way for later tests.
+    /// Declare it after the app and the fetcher's turn, so it drops before them.
+    impl Drop for Held {
+        fn drop(&mut self) {
+            let waiting = std::mem::take(&mut self.0.lock().unwrap_or_else(|e| e.into_inner()).1);
+            for done in waiting {
+                done(Err("the test ended".into()));
+            }
+        }
+    }
+
+    /// Holds every request instead of sending it (while [`crate::fetching::turn`] is held).
+    fn hold_requests() -> Held {
+        let held = Held::default();
+        let got = held.0.clone();
+        cache::set_fetcher(move |url, done| {
+            let mut got = got.lock().unwrap();
+            got.0.push(cache::split_download_limit(&url).0.to_string());
+            got.1.push(done);
+        });
+        held
+    }
+
+    fn requests(held: &Held) -> usize {
+        held.0.lock().unwrap().0.len()
+    }
+
+    #[test]
+    fn another_geocoders_batch_does_not_postpone_find_address() {
+        let _turn = crate::fetching::turn();
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let held = hold_requests();
+        // A PDOK or own-server batch sent a moment ago.
+        app.ui.geocode.sent = Some(Instant::now());
+        find_address(&mut app, Coord::new(2.0, 48.0));
+        poll(&mut app, &egui::Context::default());
+        assert_eq!(requests(&held), 1);
+    }
+
+    #[test]
+    fn find_address_waits_for_the_request_of_a_project_since_replaced() {
+        let _turn = crate::fetching::turn();
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let held = hold_requests();
+        let ctx = egui::Context::default();
+        find_address(&mut app, Coord::new(2.0, 48.0));
+        poll(&mut app, &ctx);
+        app.session.opened += 1;
+        poll(&mut app, &ctx);
+        find_address(&mut app, Coord::new(3.0, 48.0));
+        // The pacing interval is over: only the unanswered request holds the next one back.
+        app.ui.geocode.nominatim.sent = Some(Instant::now() - std::time::Duration::from_secs(2));
+        poll(&mut app, &ctx);
+        assert_eq!(requests(&held), 1, "one request at a time");
+        let first = held.0.lock().unwrap().1.remove(0);
+        first(Ok(b"{}".to_vec()));
+        poll(&mut app, &ctx);
+        assert_eq!(requests(&held), 2);
+    }
+
+    #[test]
+    fn find_address_waits_its_turn_after_find_place() {
+        use egui_kittest::kittest::Queryable;
+        let _turn = crate::fetching::turn();
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        app.dialogs.open("findPlace", &app.session).unwrap();
+        app.dialogs.a = "Paris".into();
+        let mut h = egui_kittest::Harness::builder().build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                find_place(app, ui);
+            },
+            app,
+        );
+        let held = hold_requests();
+        h.step();
+        h.get_by_label("Search").click();
+        h.step();
+        assert_eq!(requests(&held), 1);
+        find_address(h.state_mut(), Coord::new(2.0, 48.0));
+        poll(h.state_mut(), &egui::Context::default());
+        assert_eq!(requests(&held), 1, "Find Place's request is still unanswered");
+    }
+
+    #[test]
+    fn a_lookup_behind_another_waits_its_turn() {
+        let _turn = crate::fetching::turn();
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let held = hold_requests();
+        let g = Geocoder::new(None, None).unwrap();
+        find_address(&mut app, Coord::new(2.0, 48.0));
+        poll(&mut app, &egui::Context::default());
+        // What Find Place, the search box and Directions send through; the first is given up.
+        drop(fetch(&mut app.ui.geocode.nominatim, &g, &g.url("given up", 1)));
+        let _wanted = fetch(&mut app.ui.geocode.nominatim, &g, &g.url("wanted", 1));
+        assert_eq!(requests(&held), 1, "one at a time");
+        let done = held.0.lock().unwrap().1.remove(0);
+        done(Ok(br#"{"error":"Unable to geocode"}"#.to_vec()));
+        poll(&mut app, &egui::Context::default());
+        assert_eq!(requests(&held), 1, "and a second apart");
+        app.ui.geocode.nominatim.sent = Some(Instant::now() - std::time::Duration::from_secs(2));
+        poll(&mut app, &egui::Context::default());
+        assert_eq!(requests(&held), 2);
+        assert!(held.0.lock().unwrap().0[1].contains("q=wanted"));
+    }
+
+    #[test]
+    fn find_address_keeps_its_place_in_the_queue() {
+        let _turn = crate::fetching::turn();
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let held = hold_requests();
+        let g = Geocoder::new(None, None).unwrap();
+        let _first = fetch(&mut app.ui.geocode.nominatim, &g, &g.url("first", 1));
+        find_address(&mut app, Coord::new(2.0, 48.0));
+        let _later = fetch(&mut app.ui.geocode.nominatim, &g, &g.url("later", 1));
+        let next = |app: &mut RustGisApp| {
+            let done = held.0.lock().unwrap().1.remove(0);
+            done(Ok(b"[]".to_vec()));
+            app.ui.geocode.nominatim.sent = Some(Instant::now() - std::time::Duration::from_secs(2));
+            poll(app, &egui::Context::default());
+            held.0.lock().unwrap().0.last().unwrap().clone()
+        };
+        let second = next(&mut app);
+        assert!(second.contains("/reverse?"), "asked before the later search: {second}");
+        // One still queued when another project opens is never sent.
+        find_address(&mut app, Coord::new(3.0, 48.0));
+        app.session.opened += 1;
+        let third = next(&mut app);
+        assert!(third.contains("q=later"), "{third}");
+        let done = held.0.lock().unwrap().1.remove(0);
+        done(Ok(b"[]".to_vec()));
+        app.ui.geocode.nominatim.sent = Some(Instant::now() - std::time::Duration::from_secs(2));
+        poll(&mut app, &egui::Context::default());
+        assert_eq!(requests(&held), 3, "the replaced project's point stays here");
+    }
+
+    #[test]
+    fn an_unanswered_request_is_given_up_so_the_next_can_go() {
+        let _turn = crate::fetching::turn();
+        // Takes the connection and never answers.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut nominatim = Nominatim { timeout: Some(std::time::Duration::from_millis(200)), ..Nominatim::default() };
+        let slot = Answer::default();
+        nominatim.send(&format!("http://{}/reverse", silent.local_addr().unwrap()), slot.clone());
+        cache::wait(std::time::Duration::from_secs(10));
+        assert!(matches!(take(&slot), Some(Err(_))), "given up");
+        nominatim.sent = None;
+        assert!(nominatim.ready());
+    }
 
     /// The actual status bar owns Cancel, even when the original dialog is closed. A late
     /// network answer cannot resume the cancelled job or install its partial output.

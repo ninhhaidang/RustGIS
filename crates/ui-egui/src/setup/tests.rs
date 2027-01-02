@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use rustgis_engine::data::error::ErrorCode;
 use rustgis_engine::map::Basemap;
 use serde_json::{Value, json};
 
@@ -21,6 +22,233 @@ fn leaving_a_setup_goes_back_to_the_language_of_the_visit() {
     assert_eq!(app.ui.language, "pt");
     app.run("ui.setup", json!({"leave": true})).unwrap();
     assert_eq!(app.ui.language, "de");
+}
+
+/// A setup from a web address (`?setup=`) is there as the app starts, named after its file when
+/// it has no name; one that doesn't come, or isn't a setup, is said once and changes nothing.
+#[test]
+fn a_setup_from_a_web_address_is_what_the_app_starts_with() {
+    let url = "https://example.org/class/lesson1.rgissetup?key=s3cret#top";
+    let mut file = lesson();
+    file.as_object_mut().unwrap().remove("name");
+    let mut app = started(&prefs(&[]));
+    app.open_setup_link(url, Ok(file.to_string().into_bytes()), None);
+    app.start(&crate::Start::default()).unwrap();
+    assert_eq!(app.setup.name(), Some("lesson1"));
+    assert_eq!(app.session.map().basemap, Basemap::Blank);
+    assert!(app.session.map().layers.is_empty(), "the setup starts with a blank map");
+
+    let huge = vec![b' '; crate::SETUP_MAX_BYTES + 1];
+    for (fetched, why) in [
+        (Err("HTTP 404".to_string()), "HTTP 404"),
+        (Err(format!("{url}: no answer from {url}")), "no answer from"),
+        (Err(ErrorCode::NetworkUnreachable.message("no route")), "no route"),
+        (Ok(b"<html>".to_vec()), "can't be opened"),
+        (Ok(vec![0xff]), "can't be opened"),
+        (Ok(huge), "too large"),
+    ] {
+        let mut app = started(&prefs(&[]));
+        let before = set_now(&app);
+        app.open_setup_link(url, fetched, None);
+        let said: Vec<&str> = app.session.notices.iter().filter(|n| n.error).map(|n| n.text.as_str()).collect();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains(why) && said[0].contains("lesson1.rgissetup"), "{said:?}");
+        assert!(!said[0].contains("s3cret"), "{said:?}");
+        assert!(!said[0].contains("opened, so nothing changed: https"), "the address is said once: {said:?}");
+        assert!(said[0].find("[error.").is_none_or(|at| at == 0), "a code leads the notice: {said:?}");
+        assert_eq!((set_now(&app), app.setup.name()), (before, None));
+    }
+}
+
+/// The map a setup asks for is the first one, whatever Settings › Start-up holds: its basemap, view
+/// and project are the setup's until it is left. What the setup leaves out stays the user's own.
+#[test]
+fn the_first_map_is_the_setups_over_the_users_own_start_up() {
+    let own = [
+        ("start_basemap", "midnight"),
+        ("start_projection", "EPSG:3857"),
+        ("start_extent", "100,0,120,20"),
+        ("start_project", "file:/no/such/own.rgis"),
+    ];
+    let mut app = started(&prefs(&own));
+    assert_eq!(app.ui.start_basemap.map(|(b, _)| b), Some(Basemap::Midnight), "the user's own is read");
+    assert!(app.ui.start_with.opens_a_file());
+    open(&mut app, lesson()).unwrap();
+    app.start(&crate::Start::default()).unwrap();
+    let map = app.session.map();
+    assert_eq!((map.basemap, map.projection.code().as_str(), map.layers.len()), (Basemap::Blank, "EPSG:3035", 0));
+    assert!(!app.session.notices.iter().any(|n| n.error), "the user's own project isn't asked for");
+
+    let mut app = started(&prefs(&own[..1]));
+    open(&mut app, setup(json!({"map": {"projection": "EPSG:3035"}}))).unwrap();
+    app.start(&crate::Start::default()).unwrap();
+    let map = app.session.map();
+    assert_eq!((map.basemap, map.projection.code().as_str()), (Basemap::Midnight, "EPSG:3035"));
+}
+
+/// The language a link asks for itself is the visit's, whatever the setup says, and still is
+/// once the setup is left. A name taken from the address has its escapes read.
+#[test]
+fn the_links_own_language_comes_before_the_setups() {
+    let mut file = lesson();
+    file.as_object_mut().unwrap().remove("name");
+    assert_eq!(file["settings"]["language"], "pt");
+    let mut app = started(&prefs(&[]));
+    app.ui.language = "ja".into();
+    let url = "https://example.org/Aula%201%20%C3%A1rea.rgissetup";
+    app.open_setup_link(url, Ok(file.to_string().into_bytes()), crate::i18n::Lang::from_code("ja"));
+    assert_eq!((app.ui.language.as_str(), app.setup.name()), ("ja", Some("Aula 1 área")));
+    app.run("ui.setup", json!({"leave": true})).unwrap();
+    assert_eq!(app.ui.language, "ja");
+}
+
+/// A setup with no name of its own isn't named after the folder or the host it came from.
+#[test]
+fn an_address_without_a_setup_file_gives_no_name() {
+    let mut file = lesson();
+    file.as_object_mut().unwrap().remove("name");
+    let bytes = file.to_string().into_bytes();
+    for (url, name) in [
+        ("https://example.org/class/lesson1.rgissetup?key=1", "lesson1"),
+        ("https://example.org/", "Setup"),
+        ("https://example.org", "Setup"),
+        ("https://example.org/class/", "Setup"),
+        ("https://example.org/download?id=3", "Setup"),
+    ] {
+        let mut app = started(&prefs(&[]));
+        super::open_link(&mut app, url, Ok(bytes.clone())).unwrap();
+        assert_eq!(app.setup.name(), Some(name), "{url}");
+    }
+}
+
+/// Each built-in setup shows its own tabs and Settings and Help, and is left as a file's is.
+#[test]
+fn the_built_in_setups_show_their_tabs() {
+    for (id, name, tabs) in super::BUILT_IN {
+        let mut app = started(&prefs(&[("hidden_tabs", "Edit"), ("hidden_groups", r#"[["Home","Inspect"]]"#)]));
+        app.run("ui.setup", json!({"builtIn": id})).unwrap();
+        assert!(app.ui.hidden_groups.is_empty(), "its tabs are whole");
+        assert_eq!(app.setup.name(), Some(name));
+        let shown: Vec<String> = ribbon::all_tabs(&app).into_iter().map(|(t, _)| t).filter(|t| !app.ui.hidden_tabs.contains(t)).collect();
+        let own: Vec<&str> = shown.iter().map(String::as_str).filter(|t| !ribbon::FIXED_TABS.contains(t)).collect();
+        assert_eq!(own, tabs, "every tab it names is here, and no other shows");
+        assert!(ribbon::FIXED_TABS.iter().all(|t| shown.iter().any(|s| s == t)));
+        app.run("ui.setup", json!({"leave": true})).unwrap();
+        assert_eq!(app.ui.hidden_tabs, ["Edit"]);
+    }
+    let mut app = started(&prefs(&[]));
+    let why = app.run("ui.setup", json!({"builtIn": "exam"})).unwrap_err();
+    assert!(why.contains("explore, make"), "{why}");
+}
+
+/// What the user keeps as their own stays as it is when a setup names it, with a notice, and the
+/// rest of the setup applies. The choice is saved as theirs, also with a setup in use.
+#[test]
+fn a_setup_leaves_alone_what_is_always_mine() {
+    let saved = prefs(&[("language", "de"), ("ui_scale", "1.5")]);
+    let mut app = started(&saved);
+    let scale = app.ui.interface_scale;
+    open(&mut app, setup(json!({"map": {"basemap": "blank"}}))).unwrap();
+    app.run("ui.setup", json!({"mine": ["language", "scale", "language"]})).unwrap();
+    assert_eq!(saved.lock().unwrap().get(super::MINE).map(String::as_str), Some("scale,language"));
+
+    open(&mut app, lesson()).unwrap();
+    assert_eq!((app.ui.language.as_str(), app.ui.interface_scale), ("de", scale));
+    assert!(app.ui.measurement_imperial, "the rest is the setup's");
+    let said = app.session.notices.iter().filter(|n| n.text.contains("Kept as yours")).count();
+    assert_eq!(said, 1);
+    // Kept, the setup's settings become the user's, but not those.
+    app.run("ui.setup", json!({"keep": true})).unwrap();
+    assert_eq!(saved.lock().unwrap().get("language").map(String::as_str), Some("de"));
+
+    app.run("ui.setup", json!({"mine": []})).unwrap();
+    open(&mut app, lesson()).unwrap();
+    assert_eq!(app.ui.language, "pt");
+    assert!(app.run("ui.setup", json!({"mine": ["extensions"]})).is_err(), "only what a person's own needs decide");
+}
+
+/// Without saved preferences (a shell with none), the choice lasts while the app is open.
+#[test]
+fn what_is_always_mine_holds_without_saved_preferences() {
+    let mut app = RustGisApp::with_sample();
+    app.ui.language = "de".into();
+    app.run("ui.setup", json!({"mine": ["language"]})).unwrap();
+    open(&mut app, lesson()).unwrap();
+    assert_eq!(app.ui.language, "de");
+}
+
+/// A part of a newer version's list stays in it when the user changes theirs here.
+#[test]
+fn what_a_newer_version_keeps_as_mine_stays() {
+    let saved = prefs(&[(super::MINE, "theme,font")]);
+    let mut app = started(&saved);
+    assert_eq!(app.run("ui.setup", json!({"mine": ["language"]})).unwrap()["mine"], json!(["language"]));
+    assert_eq!(saved.lock().unwrap()[super::MINE], "language,font");
+}
+
+/// A choice the shell couldn't save (a browser with its storage full) still counts while the app is
+/// open, over the older one it has saved.
+#[test]
+fn what_is_always_mine_holds_when_it_cannot_be_saved() {
+    let mut app = RustGisApp::with_sample().with_services(crate::Services {
+        load_pref: Some(Box::new(|key| (key == super::MINE).then(String::new))),
+        save_pref: Some(Box::new(|_, _| {})),
+        ..Default::default()
+    });
+    app.ui.language = "de".into();
+    assert_eq!(app.run("ui.setup", json!({"mine": ["language"]})).unwrap()["mine"], json!(["language"]));
+    open(&mut app, lesson()).unwrap();
+    assert_eq!(app.ui.language, "de");
+}
+
+/// What the command names stands in for the user's own ribbon: a group they hide is in the file as
+/// shown, and with only tabs or only groups, nothing of the other kind is hidden.
+#[test]
+fn a_saved_ribbon_takes_nothing_from_the_users_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lesson.rgissetup").display().to_string();
+    let mut app = started(&prefs(&[("hidden_tabs", "Edit"), ("hidden_groups", r#"[["Home","Inspect"]]"#)]));
+    assert_eq!(app.ui.hidden_groups.len(), 1);
+    let mut save = |p: Value| -> Value {
+        let mut p = p;
+        p["save"] = json!(path);
+        app.run("ui.setup", p).unwrap();
+        serde_json::from_str::<Value>(&std::fs::read_to_string(&path).unwrap()).unwrap()["interface"].clone()
+    };
+    let own = save(json!({}));
+    assert!(!own["tabs"].to_string().contains("Edit") && own["groups"].get("Home").is_some(), "{own}");
+    let tabs = save(json!({"tabs": ["Home", "Edit"]}));
+    assert_eq!((&tabs["tabs"], &tabs["groups"]), (&json!(["Home", "Edit"]), &json!({})));
+    let groups = save(json!({"groups": {"Style": ["Effects"]}}));
+    assert!(groups["tabs"].to_string().contains("Edit"), "{groups}");
+    assert_eq!(groups["groups"], json!({"Style": ["Effects"]}));
+}
+
+/// The command saves the tabs and groups it is given, not the ribbon's; a name that isn't here, or
+/// tabs without the ribbon part, saves nothing.
+#[test]
+fn a_setup_is_saved_with_the_tabs_and_groups_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lesson.rgissetup").display().to_string();
+    let mut app = started(&prefs(&[("hidden_tabs", "Edit")]));
+    for bad in [
+        json!({"save": path, "tabs": ["Home", "Hom"]}),
+        json!({"save": path, "groups": {"Style": ["Efects"]}}),
+        json!({"save": path, "tabs": ["Home"], "parts": ["theme"]}),
+        json!({"save": path, "tabs": "Home"}),
+        json!({"save": path, "groups": {"Style": "Effects"}}),
+    ] {
+        assert!(app.run("ui.setup", bad.clone()).is_err(), "{bad}");
+        assert!(!std::path::Path::new(&path).exists());
+    }
+    // A key given as null is one not given: the window opens, as for `{"save": true}` alone.
+    app.run("ui.setup", json!({"save": true, "tabs": null, "parts": null})).unwrap();
+    assert!(app.setup.saving.take().is_some());
+    app.run("ui.setup", json!({"save": path, "tabs": ["Home", "Style"], "groups": {"Style": ["Drawing", "Effects"]}})).unwrap();
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(file["interface"]["tabs"], json!(["Home", "Style"]));
+    assert_eq!(file["interface"]["groups"], json!({"Style": ["Effects", "Drawing"]}));
+    assert_eq!((app.ui.hidden_tabs.as_slice(), app.ui.hidden_groups.len()), (&["Edit".to_string()][..], 0), "the ribbon is as it was");
 }
 
 /// The app as it starts with `prefs`.
@@ -160,6 +388,35 @@ fn a_saved_list_that_cannot_be_read_is_not_written_over_by_keeping_a_setup() {
     assert!(app.session.notices.iter().any(|n| n.text.contains("can't be read, so they are left")));
 }
 
+/// The groups hidden while the saved list can't be read come back after a setup, and after Show
+/// Everything, as they last until the app closes. So do those of a setup kept meanwhile.
+#[test]
+fn groups_hidden_without_a_readable_list_come_back_after_a_setup() {
+    let mut app = started(&prefs(&[("hidden_groups", "not a list")]));
+    app.run("ui.customizeRibbon", json!({"tab": "Home", "group": "Inspect"})).unwrap();
+    let inspect = [("Home".to_string(), "Inspect".to_string())];
+    assert_eq!(app.ui.hidden_groups, inspect);
+    app.run("ui.setup", json!({"builtIn": "make"})).unwrap();
+    assert!(app.ui.hidden_groups.is_empty());
+    app.run("ui.setup", json!({"leave": true})).unwrap();
+    assert_eq!(app.ui.hidden_groups, inspect);
+
+    // A setup that names no groups, under Show Everything.
+    open(&mut app, setup(json!({"interface": {"tabs": ["Home"]}}))).unwrap();
+    for on in [true, false] {
+        app.run("ui.setup", json!({"everything": on})).unwrap();
+        assert_eq!(app.ui.hidden_groups.is_empty(), on);
+    }
+    app.run("ui.setup", json!({"leave": true})).unwrap();
+
+    open(&mut app, setup(json!({"interface": {"groups": {"Home": ["Project"]}}}))).unwrap();
+    let kept = app.ui.hidden_groups.clone();
+    app.run("ui.setup", json!({"keep": true})).unwrap();
+    app.run("ui.setup", json!({"builtIn": "make"})).unwrap();
+    app.run("ui.setup", json!({"leave": true})).unwrap();
+    assert_eq!(app.ui.hidden_groups, kept);
+}
+
 #[test]
 fn show_everything_goes_back_to_the_setup() {
     let mut app = started(&mine());
@@ -170,7 +427,7 @@ fn show_everything_goes_back_to_the_setup() {
         assert!(app.ui.hidden_tabs.is_empty() && app.ui.hidden_groups.is_empty());
         app.ui.tab = "View".into();
     }
-    assert_eq!(app.run("ui.setup", json!({})).unwrap(), json!({"name": "Lesson 1", "everything": true}));
+    assert_eq!(app.run("ui.setup", json!({})).unwrap(), json!({"name": "Lesson 1", "everything": true, "mine": []}));
     app.run("ui.setup", json!({"everything": false})).unwrap();
     assert_eq!((app.ui.hidden_tabs.clone(), app.ui.hidden_groups.clone()), hidden);
     assert_eq!(app.ui.tab, "Home", "not left on a tab that is hidden again");
@@ -394,11 +651,20 @@ fn plugins_are_not_in_a_saved_setup_and_stay_as_the_user_has_them() {
     };
     let places = places(&app);
     assert!(!places.is_empty(), "the plugin has a place on the ribbon");
+    // Save Setup's tree doesn't offer them, and the command refuses them by name.
+    for (tab, group) in &places {
+        assert!(!super::own_groups(&app, tab).iter().any(|(g, _)| g == group && g.starts_with("plugin:")));
+        let name = if tab.starts_with("plugin:") { tab } else { group };
+        for p in [json!({"save": true, "tabs": [name]}), json!({"save": true, "groups": {tab: [group]}})] {
+            let why = app.run("ui.setup", p).unwrap_err();
+            assert!(why.contains(name.as_str()), "{why}");
+        }
+    }
     // A group hidden on each tab, so that all of them are listed.
     app.run("ui.customizeRibbon", json!({"tab": "Plugins", "group": "Plugins"})).unwrap();
     app.ui.tab = places[0].0.clone();
     let every: Vec<&str> = super::PARTS.iter().map(|(id, ..)| *id).collect();
-    let file = super::to_file(&app, "All", &every);
+    let file = super::to_file(&app, "All", &every, &(app.ui.hidden_tabs.clone(), app.ui.hidden_groups.clone()));
     assert!(!file.to_string().contains("plugin:") && !file.to_string().contains(id), "{file}");
     open(&mut app, file).unwrap();
     for (tab, group) in places {
@@ -449,6 +715,9 @@ fn saving_writes_over_only_a_setup_this_version_reads() {
     super::open_bytes(&mut app, "more.rgissetup", more.as_bytes()).unwrap();
     assert!(app.ui.measurement_imperial && app.session.notices.iter().any(|n| n.text.contains("futureOption")));
     app.run("ui.setup.leave", Value::Null).unwrap();
+    // Also in a part the user keeps as their own.
+    app.run("ui.setup", json!({"mine": ["theme"]})).unwrap();
+    let other_theme = r#"{"format":"rustgis-setup","version":1,"settings":{"theme":"Not Here"}}"#;
     let section = r#"{"format":"rustgis-setup","version":1,"holograms":{}}"#;
     // A section or a group of a newer version, though named as or under the tab of an extension that is off.
     let tab_section = r#"{"format":"rustgis-setup","version":1,"extension:imagery":{"future":true}}"#;
@@ -458,6 +727,7 @@ fn saving_writes_over_only_a_setup_this_version_reads() {
         newer,
         &with_mark,
         more,
+        other_theme,
         section,
         tab_section,
         future_group,
@@ -624,4 +894,31 @@ fn a_new_map_says_when_the_setups_extent_is_beyond_its_projection() {
             assert_eq!(beyond, said, "{new}: {map}");
         }
     }
+}
+
+/// A setting another copy of RustGIS saved, read again while a setup is in use, leaves what the
+/// setup names as the setup has it, also what is read again together with that setting.
+#[test]
+fn a_setting_read_again_leaves_what_the_setup_names() {
+    let theirs = |keys: &[&str]| crate::OvertakenPrefs {
+        keys: keys.iter().map(|key| key.to_string()).collect(),
+        load: Box::new(|key| match key {
+            "theme" => Some("Light".into()),
+            "dark" => Some("false".into()),
+            "ui_scale" => Some("1.5".into()),
+            "language" => Some("fr".into()),
+            _ => None,
+        }),
+    };
+    let shown = |app: &RustGisApp| (app.ui.theme_name.clone(), app.ui.dark, app.ui.language.clone());
+    let mut app = started(&prefs(&[]));
+    open(&mut app, setup(json!({"settings": {"theme": "Dark", "language": "pt"}}))).unwrap();
+    let before = shown(&app);
+    assert_eq!(before, ("Dark".into(), true, "pt".into()));
+    app.reload_overtaken(theirs(&["ui_scale", "language"]));
+    assert_eq!(app.ui.interface_scale, 1.5, "the setup names no scale, so theirs is read");
+    assert_eq!(shown(&app), before, "the setup's");
+    app.run("ui.setup", json!({"leave": true})).unwrap();
+    app.reload_overtaken(theirs(&["ui_scale", "language"]));
+    assert_eq!(shown(&app), ("Light".into(), false, "fr".into()), "theirs once the setup is left");
 }

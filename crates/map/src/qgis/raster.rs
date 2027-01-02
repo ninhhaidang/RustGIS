@@ -93,7 +93,10 @@ fn renderer_style(node: Node, pipe: Node, r: Node, kind: &str, layer: &str, repo
             let b = band("grayBand")?;
             let black_to_white = r.attribute("gradient") != Some("WhiteToBlack");
             let ramp = grey(black_to_white)?;
-            (RasterRenderer::Stretch { band: b, ramp, invert: false }, stretch_of(r, child(r, "contrastEnhancement"), &mut mask))
+            (
+                RasterRenderer::Stretch { band: b, ramp, invert: false, stops: None },
+                stretch_of(r, child(r, "contrastEnhancement"), &mut mask),
+            )
         }
         "singlebandpseudocolor" => pseudocolor(r, band("band")?, &mut mask, layer, report)?,
         "paletted" => {
@@ -159,6 +162,7 @@ fn renderer_style(node: Node, pipe: Node, r: Node, kind: &str, layer: &str, repo
                 z_adjust: None,
                 tones: None,
                 rock_hachures: None,
+                stops: None,
             };
             (renderer, Stretch::None)
         }
@@ -339,7 +343,10 @@ fn pseudocolor(r: Node, band: usize, mask: &mut RasterMask, layer: &str, report:
             };
             let ramp = CustomRamp::new("QGIS colour map", RampKind::Sequential, stops).ok()?;
             let (lo, hi) = if hi > lo { (lo, hi) } else { (lo, lo + 1.0) };
-            Some((RasterRenderer::Stretch { band, ramp: Ramp::Custom(Box::new(ramp)), invert: false }, Stretch::custom(lo, hi)))
+            Some((
+                RasterRenderer::Stretch { band, ramp: Ramp::Custom(Box::new(ramp)), invert: false, stops: None },
+                Stretch::custom(lo, hi),
+            ))
         }
     }
 }

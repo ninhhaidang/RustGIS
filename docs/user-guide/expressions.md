@@ -8,7 +8,8 @@ One expression language serves every place that reads values from features:
 - **Calculate Field** and calculation attribute rules use an expression as a value, stored in
   the field after conversion to the field's type.
 - [Symbols by expression](cartography.md#symbols-by-expression) take a value per feature: a
-  marker's size, the fill and outline colours, the outline width and a marker's angle.
+  marker's size, the fill and outline colours, the outline width, a marker's angle and the two
+  colours of a line's gradient.
 - [Labels by expression](cartography.md#labeling) take a label class's text, size, colour and
   angle per feature.
 - [Unique Values](cartography.md) can class features by an expression's value instead of a

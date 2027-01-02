@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   Windows Installer package (WiX 5), built by package.sh. An all-users install in Program Files:
-  a Start menu shortcut, rustgis-cli on the system PATH, .rgis/.rgisx projects and .rgispkg project
-  packages opened by RustGIS and RustGIS offered under Open with for .geojson. Variables passed with
-  -d: Version (three numbers), Stage (the folder holding the exes, LICENSE and
+  a Start menu shortcut, rustgis-cli on the system PATH, .rgis/.rgisx projects, .rgispkg project
+  packages and .rgissetup setups opened by RustGIS and RustGIS offered under Open with for .geojson.
+  Variables passed with -d: Version (three numbers), Stage (the folder holding the exes, LICENSE and
   THIRD-PARTY-LICENSES.txt), Icon, License (RTF), Banner and Dialog (BMPs).
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
@@ -38,6 +38,11 @@
         <!-- A package has a type of its own, so Explorer's Type column tells it from a project. -->
         <ProgId Id="RustGIS.Package" Description="RustGIS project package" Icon="rustgis.exe" IconIndex="0">
           <Extension Id="rgispkg">
+            <Verb Id="open" TargetFile="rustgis.exe" Argument="&quot;%1&quot;" />
+          </Extension>
+        </ProgId>
+        <ProgId Id="RustGIS.Setup" Description="RustGIS setup" Icon="rustgis.exe" IconIndex="0">
+          <Extension Id="rgissetup">
             <Verb Id="open" TargetFile="rustgis.exe" Argument="&quot;%1&quot;" />
           </Extension>
         </ProgId>

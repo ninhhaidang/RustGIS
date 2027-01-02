@@ -816,7 +816,7 @@ impl<'a> Builder<'a> {
                 n.children = self.script(params.get("script").and_then(Value::as_str).ok_or("script is required")?, depth)?
             }
             "task.run" | "notebook.run" | "model.run" if self.strict => self.item(&mut n, id, params, depth)?,
-            "project.importQgis" | "project.importGeolibre" | "map.import" => n.generated = true,
+            "project.importArcgisPro" | "project.importQgis" | "project.importGeolibre" | "map.import" => n.generated = true,
             _ => {}
         }
         // Rename changes a spelling, not the approved object's identity. Later named steps
@@ -1989,6 +1989,7 @@ impl Node {
                 ("it reads files on this computer", vec![])
             }
             "project.importGeolibre" => ("it adds the files and web addresses a GeoLibre project names", vec![]),
+            "project.importArcgisPro" => ("it reads files named by an ArcGIS Pro document", vec![]),
             "project.importQgis" => ("it adds the files and web addresses a QGIS project names", vec![]),
             "layer.addDownload" => ("it completes a download that may import a project and its referenced sources", vec![]),
             // What it excludes and the reason it saves as the user's; the layer is in the card's

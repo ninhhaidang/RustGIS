@@ -38,6 +38,11 @@ pub(super) fn ticks() -> usize {
 pub enum ColorScale {
     /// A continuous ramp from `lo` to `hi`, its colours evenly spaced over the values.
     Ramp { lo: f64, hi: f64, colors: Vec<Rgba> },
+    /// A raster's colours at fixed values (#4002), its `stops` ascending, each labelled. Mixed, the
+    /// bar runs from the first stop to the last, and `colors` are at values along it, every stop's
+    /// own among them, so a colour is drawn at its value however close its neighbours are.
+    /// `stepped`, they are the stops' own, a box each, all as wide, from its value up.
+    Stops { stops: Vec<f64>, colors: Vec<(f64, Rgba)>, stepped: bool },
     /// Classes, each bounded by two of `edges` (one more than there are colours).
     Steps { edges: Vec<f64>, colors: Vec<Rgba> },
     /// A colour per value.
@@ -69,7 +74,10 @@ pub fn colorbar_layer<'a>(map: &'a Map, layer: Option<&str>) -> Option<&'a Layer
         Some(n) => map.layer_by_name(n).filter(|l| colorbar_shows(l)),
         None => map.layers.iter().filter(|l| map.shows(l)).find(|l| {
             l.raster.as_ref().is_some_and(|r| match r.data {
-                None => matches!(r.style.renderer, RasterRenderer::Stretch { .. } | RasterRenderer::ShadedRelief { ramp: Some(_), .. }),
+                None => {
+                    r.style.renderer.stops().is_some()
+                        || matches!(r.style.renderer, RasterRenderer::Stretch { .. } | RasterRenderer::ShadedRelief { ramp: Some(_), .. })
+                }
                 Some(_) => !r.style.renderer.draws_classes() && color_scale(r).is_some(),
             })
         }),
@@ -77,7 +85,8 @@ pub fn colorbar_layer<'a>(map: &'a Map, layer: Option<&str>) -> Option<&'a Layer
 }
 
 /// A raster layer's colour scale as the map draws it (stretch, enhancement and all), or `None`
-/// when it has none: RGB, a hillshade without a tint, or pixels that couldn't be read.
+/// when it has none: RGB, a hillshade with neither a tint nor stops, or pixels that couldn't be
+/// read.
 pub fn color_scale(rl: &RasterLayer) -> Option<ColorScale> {
     let r = rl.preview_ok("drawing the legend's colour scale")?;
     let mask = &rl.style.mask;
@@ -99,6 +108,20 @@ pub fn color_scale(rl: &RasterLayer) -> Option<ColorScale> {
     };
     let at = |v: f64| colorizer.key_color(&[v as f32], shade).map(Rgba);
     match &style.renderer {
+        // Colours at fixed values (#4002), on a grey relief too: from the first to the last,
+        // whatever the stretch, which doesn't set them.
+        renderer if let Some(own) = renderer.stops() => {
+            let stops: Vec<f64> = own.at().iter().map(|(v, _)| *v).collect();
+            let (lo, hi) = (*stops.first()?, *stops.last()?);
+            let mut values = stops.clone();
+            if !own.stepped() {
+                values.extend((1..RAMP_SAMPLES - 1).map(|i| lo + (hi - lo) * i as f64 / (RAMP_SAMPLES - 1) as f64));
+                values.sort_by(f64::total_cmp);
+                values.dedup();
+            }
+            let colors = values.into_iter().map(|v| (v, at(v).unwrap_or_else(|| own.color(v as f32)))).collect();
+            Some(ColorScale::Stops { stops, colors, stepped: own.stepped() })
+        }
         RasterRenderer::Stretch { .. } | RasterRenderer::ShadedRelief { ramp: Some(_), .. } => {
             let n = Normalizer::drawn(&style, r, 0, stats);
             let (lo, hi) = (n.lo, n.hi);

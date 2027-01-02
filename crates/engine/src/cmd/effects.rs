@@ -759,6 +759,7 @@ pub fn commands() -> Vec<C> {
                 }
                 Some(o) => return Err(format!("unknown aggregation shape '{o}'")),
             };
+            let binned = s.map().layer(id).is_some_and(rustgis_map::Layer::bins_points);
             let r = with(s, p, |l| l.aggregation = agg)?;
             if let Some((named, read)) = unchecked {
                 let layer = s.map().layer(id).map(|l| l.name.clone()).unwrap_or_default();
@@ -766,6 +767,10 @@ pub fn commands() -> Vec<C> {
             }
             super::diagram::hidden_notice(s, id);
             super::layer::size_hidden_notice(s, id);
+            // Once, as the points stop showing: not at each change to a heat map or its bins.
+            if !binned {
+                super::layout::bar_settings_notice(s, id);
+            }
             Ok(r)
         })
         .roles(&[])

@@ -160,7 +160,7 @@ pub(crate) enum ScopedRead {
     Package,
     /// Both callers have an export's file written off the window on native targets.
     Export,
-    /// Both callers select a STAC search, or a search area that is widened or read from a file, on native targets.
+    /// Both callers select what asks a STAC server, or a search area that is widened or read from a file, on native targets.
     SearchArea,
 }
 
@@ -660,6 +660,31 @@ pub(crate) fn listed_text(v: Vec<notice_text::NoticeText>) -> notice_text::Notic
     if more > 0 { NoticeText::format("{list}; and {more} more", [("list", shown), ("more", more.to_string().into())]) } else { shown }
 }
 
+/// One layer's heights converted by a less accurate model, for a notice.
+fn heights_said(label: &str) -> notice_text::NoticeText {
+    use notice_text::NoticeText;
+    // Redacted before it is cut, which could leave part of a login that isn't recognised.
+    let clipped = |text: &str| NoticeText::from(clip(Session::redacted(text).as_str(), 80));
+    let Some(said) = rustgis_data::raster::crs::HeightsSaid::read(label) else { return clipped(label) };
+    let system = |name: &str| {
+        if name == rustgis_data::crs_block::CrsBlock::ellipsoidal().label() {
+            NoticeText::term("heights above the ellipsoid")
+        } else {
+            clipped(name)
+        }
+    };
+    NoticeText::format(
+        "{count} of {total} in {layer}, {from} to {to}",
+        [
+            ("count", said.approximated.to_string().into()),
+            ("total", said.heights.to_string().into()),
+            ("layer", clipped(&said.layer)),
+            ("from", system(&said.from)),
+            ("to", system(&said.to)),
+        ],
+    )
+}
+
 /// Layer names for a notice: the first [`NAMES_SAID`], each clipped, and how many more.
 pub(crate) fn names_said(names: &[String]) -> String {
     let shown: Vec<String> = names.iter().take(NAMES_SAID).map(|n| clip(n, 80)).collect();
@@ -678,7 +703,7 @@ pub(crate) fn in_place_overview(d: &rustgis_data::raster::Raster, tools_read_fil
     let (w, h) = (d.width, d.height);
     Some(if tools_read_file {
         format!(
-            "read in place: the map draws its {fw} × {fh} pixels as it needs them, and geoprocessing tools, Line Of Sight (except in the app from a script, the Assistant or an attached agent) and the commands that make a raster read the file (at the finest level they can hold, GeoLibre tools whole), while statistics, histograms, the Profile pane, plugin tools, Build Mosaic, Train Deep Learning Model, Polygons to Raster's template grid and other raster commands read a {w} × {h} overview"
+            "read in place: the map draws its {fw} × {fh} pixels as it needs them, and geoprocessing tools, Line Of Sight (except in the app from a script, the Assistant or an attached agent), Export Raster and the commands that make a raster read the file (at the finest level they can hold, GeoLibre tools whole), while statistics, histograms, the Profile pane, plugin tools, Build Mosaic, Train Deep Learning Model, Polygons to Raster's template grid and other raster commands read a {w} × {h} overview"
         )
     } else {
         format!(
@@ -1483,10 +1508,10 @@ pub struct Session {
     /// The definitions of the systems whose datum grid note this session has said
     /// ([`Session::say_grid_notes`]).
     crs_notes_said: Vec<String>,
-    /// The pairs of systems whose direct operation's grid note this session has said, so their
-    /// grids are asked for again when downloads are turned on ([`Session::want_grids_in_use`]),
-    /// as the systems in use are.
-    grid_pairs: Vec<(rustgis_data::raster::Crs, rustgis_data::raster::Crs)>,
+    /// The direct operations between two systems and the conversions of heights whose grid note this
+    /// session has said, by the key each is noted under, so their grids are asked for again when
+    /// downloads are turned on ([`Session::want_grids_in_use`]), as the systems in use are.
+    grid_needs: Vec<String>,
     /// The coordinate systems a background export or a layout page used on its worker thread, as
     /// (definition, label), for [`Session::say_grid_notes`].
     pub crs_used_elsewhere: Vec<(String, String)>,
@@ -1669,6 +1694,9 @@ pub struct Session {
     /// the command fails ([`PutAside`]); and how deep commands run within commands now.
     put_aside: Option<Box<PutAside>>,
     pub(crate) depth: u32,
+    /// What the labels moved along lines are kept by ([`Session::keep_slid_labels`]), while a command that
+    /// mutates runs.
+    pub(crate) slid_layers: std::sync::Arc<[cmd::labels::SlidLayer]>,
     /// The maps there when the outermost mutating transaction started, or when it replaced the
     /// project: only one of them follows the first layer's coordinate system, not one a step inside
     /// the transaction made ([`cmd::project::first_layer_watch`]).
@@ -1899,6 +1927,12 @@ pub struct Session {
     /// Original grids read by a script worker and consumed at landing without file I/O.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) grids_ahead: Option<image_grid::Ahead>,
+    /// Geocoder answers a script worker fetched, taken as the live script reaches their lines.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) geocodes_ahead: Option<cmd::geocode::Ahead>,
+    /// STAC searches a script worker made, taken as the live script reaches their lines.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) searches_ahead: Option<cmd::stac::Ahead>,
     /// The zones' spectral means a script read on that copy, which its run here takes
     /// ([`cmd::imagery::ZonesAhead`]).
     #[cfg(not(target_arch = "wasm32"))]
@@ -2522,7 +2556,7 @@ impl Session {
             losses_given: Vec::new(),
             beyond_said: None,
             crs_notes_said: Vec::new(),
-            grid_pairs: Vec::new(),
+            grid_needs: Vec::new(),
             crs_used_elsewhere: Vec::new(),
             element_checks: Default::default(),
             crs_converted_elsewhere: Vec::new(),
@@ -2601,6 +2635,7 @@ impl Session {
             merged: None,
             put_aside: None,
             depth: 0,
+            slid_layers: Default::default(),
             first_layer_maps: None,
             diagnostic_source: None,
             run: None,
@@ -2703,6 +2738,10 @@ impl Session {
             files_ahead: None,
             #[cfg(not(target_arch = "wasm32"))]
             grids_ahead: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            geocodes_ahead: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            searches_ahead: None,
             #[cfg(not(target_arch = "wasm32"))]
             zones_ahead: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -3138,6 +3177,15 @@ impl Session {
     /// panic restores it. A command run by itself (not as a part of another) that changes the
     /// project, or reaches a file or a service, goes into the session's log (#797).
     pub fn run(&mut self, id: &str, params: &Value) -> CmdResult {
+        // Before the policy plan or the journal makes a copy of inline document text.
+        if id == crate::cmd::arcgis_pro::ID
+            && let Err(error) = crate::cmd::arcgis_pro::check_size(params)
+        {
+            if self.depth == 0 {
+                self.merge = None;
+            }
+            return Err(error);
+        }
         self.command_epilogue(id, params, |s| {
             let native_maintenance = s.depth == 0 && s.policy_ingress_idle();
             // Before every command, a script's or task's too: one before it in the same script may
@@ -4077,6 +4125,7 @@ impl Session {
         };
         let restores = self.restores;
         let archive_restores = self.archive_restores;
+        let opened = self.opened;
         let run_checked = |s: &mut Session| {
             let res = run(s);
             if res.is_ok() && spec.mutates {
@@ -4093,6 +4142,11 @@ impl Session {
         let unchanged = std::mem::replace(&mut self.request_only, outer);
         let moved = before.is_some_and(|before| self.restored() != before);
         let kept = !spec.atomic || matches!(res, Ok(Ok(_)));
+        // One that failed too, for what it wrote: the next step may look at the labels, or go on from them. And one
+        // that opened a project, whose labels are then the ones to keep.
+        if kept && (spec.mutates || self.opened != opened) {
+            self.keep_slid_labels();
+        }
         let edited = moved || (spec.mutates && kept && !unchanged);
         self.shared_steps.requested |= unchanged;
         self.shared_steps.edited |= edited;
@@ -4134,6 +4188,11 @@ impl Session {
         record_undo: bool,
         f: impl FnOnce(&mut Session) -> CmdResult,
     ) -> CmdResult {
+        if mutates && self.restorable == 0 {
+            self.remember_slid_labels();
+        }
+        // They roll back with the project.
+        let slid_layers = mutates.then(|| self.slid_layers.clone());
         let snapshot = mutates.then(|| self.project.clone());
         let layers_at_start = self.layers_at_start.len();
         self.layers_at_start.extend(snapshot.iter().flat_map(checkpoints::Started::of));
@@ -4194,6 +4253,7 @@ impl Session {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let res = f(self);
             if res.is_ok() && mutates {
+                self.keep_slid_labels();
                 self.settle_frame_themes();
             }
             res
@@ -4309,6 +4369,7 @@ impl Session {
                 // The project as it was before the command, so the layout open then, whatever
                 // the command opened on the way (a task's steps).
                 let committed = std::mem::replace(&mut self.project, snap);
+                self.slid_layers = slid_layers.unwrap_or_default();
                 self.keep_read_notes(&committed);
                 let sync_changed = self.keep_synced(&committed);
                 // Not into another project's: one opened during the command keeps its own items.
@@ -4413,6 +4474,9 @@ impl Session {
             _ => {}
         }
         self.request_only = outer_request_only;
+        if mutates && self.restorable == 0 {
+            self.slid_layers = Default::default();
+        }
         if self.depth == 0 {
             self.attempt.rolled_back = res.is_err() && mutates;
         }
@@ -5275,7 +5339,25 @@ impl Session {
         // Those a command's data went through that a missing grid placed then
         // ([`Self::note_grid_conversions`]): said without asking again.
         let approximated = std::mem::take(&mut self.grid_approximated);
-        let again = std::mem::take(&mut self.grid_again).len();
+        let (heights_again, again): (Vec<String>, Vec<String>) =
+            std::mem::take(&mut self.grid_again).into_iter().partition(|key| rustgis_data::raster::crs::is_of_heights(key));
+        let again = again.len();
+        // Heights said before, as heights and not places, in the one notice of the loss.
+        let with_heights = |notice: Option<notice_text::NoticeText>| {
+            use notice_text::NoticeText;
+            let key = match heights_again.len() {
+                0 => return notice,
+                1 => "{count} conversion of heights used a less accurate geoid model or transformation, for want of a grid, as said before",
+                _ => {
+                    "{count} conversions of heights used a less accurate geoid model or transformation, for want of a grid, as said before"
+                }
+            };
+            let heights = NoticeText::format(key, [("count", heights_again.len().to_string().into())]);
+            Some(match notice {
+                Some(notice) => NoticeText::format("{notice}. {heights}", [("notice", notice), ("heights", heights)]),
+                None => heights,
+            })
+        };
         // Each form a key of its own, to be translated whole.
         let (also, short) = if again == 1 {
             (
@@ -5328,18 +5410,23 @@ impl Session {
         // Without a limit: each system is said once, and their number is bounded by the tables
         // and the custom systems a run keeps.
         if !found.is_empty() {
-            let labels: Vec<String> = found.iter().map(|(_, label)| label.clone()).collect();
+            let labelled = |heights: bool| -> Vec<String> {
+                let of = found.iter().filter(|(d, _)| rustgis_data::raster::crs::is_of_heights(d) == heights);
+                of.map(|(_, label)| label.clone()).collect()
+            };
+            let (labels, heights) = (labelled(false), labelled(true));
             // What gets the grids: the downloads started for them, when the user has them on,
             // else where to turn them on, where this front end has the setting.
             // The systems behind them, by definition, for downloading the grids a note says are missing.
             let behind = self.systems_in_use();
             // And the direct operations between two systems a command converted between (an
-            // export from a layer's system to another), whose grids are their own.
-            let pairs: Vec<(&str, (rustgis_data::raster::Crs, rustgis_data::raster::Crs))> =
-                found.iter().filter_map(|(d, _)| Some((d.as_str(), rustgis_data::raster::crs::pair_systems(d)?))).collect();
-            for (_, pair) in &pairs {
-                if !self.grid_pairs.contains(pair) {
-                    self.grid_pairs.push(*pair);
+            // export from a layer's system to another) and conversions of heights, whose grids are
+            // their own.
+            let pairs: Vec<(&str, rustgis_data::raster::crs::GridsOf)> =
+                found.iter().filter_map(|(d, _)| Some((d.as_str(), rustgis_data::raster::crs::noted_under(d)?))).collect();
+            for (key, _) in &pairs {
+                if !self.grid_needs.iter().any(|k| k == key) {
+                    self.grid_needs.push(key.to_string());
                 }
             }
             let mut coming: Vec<String> = Vec::new();
@@ -5347,7 +5434,7 @@ impl Session {
                 .iter()
                 .filter(|(def, _)| found.iter().any(|(d, _)| d == def))
                 .flat_map(|(_, crs)| crate::grids::want(*crs))
-                .chain(pairs.iter().flat_map(|(_, (a, b))| crate::grids::want_between(*a, *b)));
+                .chain(pairs.iter().flat_map(|(_, of)| crate::grids::want_of(of)));
             for name in wanted {
                 if !coming.contains(&name) {
                     coming.push(name);
@@ -5374,7 +5461,7 @@ impl Session {
             } else if behind
                 .iter()
                 .any(|(d, crs)| found.iter().any(|(f, _)| f == d) && !rustgis_data::raster::crs::missing_grids(*crs).is_empty())
-                || pairs.iter().any(|(_, (a, b))| !rustgis_data::raster::crs::missing_grids_between(*a, *b).is_empty())
+                || pairs.iter().any(|(_, of)| !of.missing().is_empty())
             {
                 ". Settings › Datum Grids › Download Datum Grids gets them from PROJ's grid server".to_string()
             } else {
@@ -5383,18 +5470,39 @@ impl Session {
                 String::new()
             };
             // A few named, each cut, and the rest counted: the notice stays short however many.
+            let places = (!labels.is_empty()).then(|| notice_text::NoticeText::from(grid_notes_text(labels.len(), &names_said(&labels))));
+            let heights = (!heights.is_empty()).then(|| {
+                notice_text::NoticeText::format(
+                    "Heights converted ({names}): the most accurate geoid model or transformation needs a grid RustGIS doesn't have yet, so the next one was used, and they are less accurate",
+                    [("names", notice_text::NoticeText::list_capped(heights.iter().map(|label| heights_said(label)).collect()))],
+                )
+            });
+            let said = match (places, heights) {
+                (Some(places), Some(heights)) => {
+                    notice_text::NoticeText::format("{places}. {heights}", [("places", places), ("heights", heights)])
+                }
+                (places, heights) => places.or(heights).unwrap_or_else(|| String::new().into()),
+            };
             // Those said before that the command went through again are counted in it: one
             // notice of the loss per command.
-            let full: notice_text::NoticeText = format!("{}{tail}", grid_notes_text(labels.len(), &names_said(&labels))).into();
+            let full = if tail.is_empty() {
+                said
+            } else {
+                notice_text::NoticeText::format("{notice}{tail}", [("notice", said), ("tail", tail.into())])
+            };
             let text = match again {
                 0 => full,
                 _ => notice_text::NoticeText::format(also, [("notice", full), ("count", again.to_string().into())]),
             };
-            self.notify_loss(rustgis_data::loss::LossCode::ApproximatedTransformation, text);
+            if let Some(text) = with_heights(Some(text)) {
+                self.notify_loss(rustgis_data::loss::LossCode::ApproximatedTransformation, text);
+            }
             self.crs_notes_said.extend(found.into_iter().map(|(def, _)| def));
-        } else if again > 0 {
-            let text = notice_text::NoticeText::format(short, [("count", again.to_string().into())]);
-            self.notify_loss(rustgis_data::loss::LossCode::ApproximatedTransformation, text);
+        } else {
+            let places = (again > 0).then(|| notice_text::NoticeText::format(short, [("count", again.to_string().into())]));
+            if let Some(text) = with_heights(places) {
+                self.notify_loss(rustgis_data::loss::LossCode::ApproximatedTransformation, text);
+            }
         }
         let (failed, shown) = rustgis_data::raster::crs::rebuild_failures_since(&mut self.rebuild_failures_seen);
         if failed > 0 {
@@ -5477,14 +5585,15 @@ impl Session {
     }
 
     /// Starts downloading the datum grids the systems in use need, and those of the conversions
-    /// between two systems a grid note named, when downloads are on (the
+    /// between two systems and of heights a grid note named, when downloads are on (the
     /// setting turned on, a grid that arrived and brings up the next), and says which: the names of
     /// those on their way.
     pub fn want_grids_in_use(&mut self) -> Vec<String> {
         let mut coming: Vec<String> = Vec::new();
         let systems = self.systems_in_use().into_iter().flat_map(|(_, crs)| crate::grids::want(crs));
-        // And those of the conversions between two systems a note named.
-        let pairs = self.grid_pairs.iter().flat_map(|(a, b)| crate::grids::want_between(*a, *b));
+        // And those of the conversions between two systems, and of heights, a note named.
+        let pairs =
+            self.grid_needs.iter().filter_map(|key| rustgis_data::raster::crs::noted_under(key)).flat_map(|of| crate::grids::want_of(&of));
         for name in systems.chain(pairs).collect::<Vec<_>>() {
             if !coming.contains(&name) {
                 coming.push(name);
@@ -6378,6 +6487,9 @@ impl Session {
         }
         if !replaced_project && self.keep_shared_remote(&cur) {
             self.mark_unsaved();
+        }
+        if self.restorable > 0 {
+            self.remember_slid_labels();
         }
         (cur, was, old_trust, old_constructions, old_s3)
     }
@@ -7429,7 +7541,38 @@ pub(crate) fn style_read_notices<'a>(
             ));
         }
     }
+    notices.extend(legend_values_undrawn(&layers, &styles));
     notices
+}
+
+/// The values a file chooses for legends of sizes past the most a legend draws, which the command
+/// refuses: they are kept in the file, and no row stands for them (#3388). A size by field kept
+/// unused counts too, as its legend would draw once it is used again.
+fn legend_values_undrawn(
+    layers: &[&rustgis_map::Layer],
+    styles: &[&project::StyleItem],
+) -> Option<(rustgis_data::loss::LossCode, notice_text::NoticeText)> {
+    use notice_text::NoticeText;
+    use rustgis_map::{Renderer, symbol_by::MAX_LEGEND_VALUES};
+    let past = |values: &[f64]| values.len().saturating_sub(MAX_LEGEND_VALUES);
+    let of = |renderer: &Renderer| match renderer {
+        Renderer::Proportional { legend_values, .. } => past(legend_values),
+        _ => 0,
+    };
+    let of_layer = |l: &rustgis_map::Layer| of(&l.renderer) + l.size_by.as_ref().map_or(0, |by| past(&by.legend_values));
+    let read = layers.iter().map(|l| (&l.name, of_layer(l))).chain(styles.iter().map(|s| (&s.name, of(&s.renderer))));
+    let (mut n, mut names) = (0usize, Vec::new());
+    for (name, more) in read.filter(|(_, more)| *more > 0) {
+        n = n.saturating_add(more);
+        names.push(format!("'{}'", project::short_name(name)).into());
+    }
+    (n > 0).then(|| {
+        let text = NoticeText::format(
+            "{n} legend value(s) in {names} not drawn: a legend of sizes draws the {limit} smallest of those chosen",
+            [("n", n.to_string().into()), ("names", NoticeText::list_capped(names)), ("limit", MAX_LEGEND_VALUES.to_string().into())],
+        );
+        (rustgis_data::loss::LossCode::DroppedOverLimit, text)
+    })
 }
 
 /// Fill or outline levels read otherwise and settings that didn't read, each named only for the

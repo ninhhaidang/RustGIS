@@ -84,7 +84,9 @@ fn relationships(data: &[u8]) -> Result<HashMap<String, String>> {
         crate::progress::check()?;
         let event = reader.read_event().map_err(|e| DataError::Format(format!("XLSB workbook relationships: {e}")))?;
         match event {
-            Event::Start(element) | Event::Empty(element) if element.name().as_ref() == "Relationship" => {
+            // By local name, as calamine matches it from 0.41 (`ns0:Relationship` too): one it reads
+            // and this doesn't would point it at a sheet that wasn't checked.
+            Event::Start(element) | Event::Empty(element) if element.local_name().as_ref() == "Relationship" => {
                 let mut id = None;
                 let mut target = None;
                 for attribute in element.attributes() {
@@ -377,6 +379,64 @@ mod tests {
                 assert!(report.messages.is_empty());
             }
         }
+    }
+
+    /// Relationship elements with a namespace prefix are followed as the reader follows them, so one
+    /// can't send it to a sheet that wasn't checked.
+    #[test]
+    fn prefixed_relationships_match_the_reader() {
+        let clean = crate::zip::read(include_bytes!("../../../engine/testdata/reading-losses/book-clean.xlsb")).unwrap();
+        let short = crate::zip::read(include_bytes!("../../../engine/testdata/reading-losses/book-short.xlsb")).unwrap();
+        let short_sheet = &short.iter().find(|(name, _)| name == "xl/worksheets/sheet1.bin").unwrap().1;
+        let read_with = |edit: &dyn Fn(String) -> String| {
+            let mut entries = clean.clone();
+            let rels = &mut entries.iter_mut().find(|(name, _)| name == "xl/_rels/workbook.bin.rels").unwrap().1;
+            *rels = edit(String::from_utf8(rels.clone()).unwrap()).into_bytes();
+            entries.push(("xl/worksheets/other.bin".into(), short_sheet.clone()));
+            crate::sheets::read(&crate::zip::write(&entries).unwrap(), "a", None, &Default::default())
+        };
+        let (ds, report) =
+            read_with(&|rels| rels.replace("<Relationship ", "<ns0:Relationship ").replace("</Relationship>", "</ns0:Relationship>"))
+                .unwrap();
+        assert_eq!(ds.features[0].attrs, [crate::Value::Int(7), crate::Value::Null]);
+        assert!(report.messages.is_empty());
+        let redirected = read_with(&|rels| {
+            rels.replace("</Relationships>", r#"<ns0:Relationship Id="rId1" Target="worksheets/other.bin"/></Relationships>"#)
+        });
+        assert!(redirected.unwrap_err().to_string().contains("unsupported XLSB short-cell records"));
+    }
+
+    /// A defined name's formula nested as deep as its record allows is an error, not a stack
+    /// overflow (which no panic catch stops): calamine before 0.41 recursed once a level.
+    #[test]
+    fn a_deeply_nested_name_formula_is_refused() {
+        let mut entries = crate::zip::read(include_bytes!("../../../engine/testdata/reading-losses/book-clean.xlsb")).unwrap();
+        let workbook = &mut entries.iter_mut().find(|(name, _)| name == "xl/workbook.bin").unwrap().1;
+        // 21,000 PtgMemFunc tokens, each holding the rest, around the integer 1.
+        let levels = 21_000usize;
+        let mut formula = Vec::new();
+        for inner in (0..levels).rev() {
+            formula.push(0x29);
+            formula.extend(((inner * 3 + 3) as u16).to_le_bytes());
+        }
+        formula.extend([0x1e, 1, 0]);
+        // BrtName: flags, the name "N" (its length, then UTF-16), the formula's length, the formula.
+        let mut name = vec![0; 9];
+        name.extend([1, 0, 0, 0, b'N', 0]);
+        name.extend((formula.len() as u32).to_le_bytes());
+        name.extend(formula);
+        let size = name.len();
+        let mut record = vec![0x27, (size & 0x7f) as u8 | 0x80, ((size >> 7) & 0x7f) as u8 | 0x80, (size >> 14) as u8];
+        record.extend(name);
+        // Right after BrtEndBundleShs, where the names are read.
+        let at = workbook.windows(3).position(|b| b == [0x90, 0x01, 0]).unwrap() + 3;
+        workbook.splice(at..at, record);
+        let bytes = crate::zip::write(&entries).unwrap();
+        let error = crate::sheets::read(&bytes, "a", None, &Default::default()).unwrap_err().to_string();
+        assert!(error.contains("spreadsheet"), "{error}");
+        let direct = calamine::open_workbook_from_rs::<calamine::Xlsb<_>, _>(std::io::Cursor::new(bytes.as_slice()));
+        let error = direct.err().unwrap().to_string();
+        assert!(error.contains("nesting"), "{error}");
     }
 
     /// Markers before dimensions or inside skipped metadata cannot hide cells the reader consumes.

@@ -963,6 +963,12 @@ impl Connections {
         base.into()
     }
 
+    /// None yet, as the preference can't be read, and `why`: none can be added until it is, as a
+    /// new one's id and login could be those of one that is stored.
+    pub fn not_read_yet(why: &str) -> Self {
+        Self { kept: Kept { whole: Some((String::new(), why.to_string())), ..Kept::default() }, ..Self::default() }
+    }
+
     /// Adds a connection under a new id (never one a kept row has), named uniquely; whether its
     /// address was stripped of secrets. Refused while the preference is kept whole (from a newer
     /// RustGIS, or unreadable), since it couldn't be saved without losing it.
