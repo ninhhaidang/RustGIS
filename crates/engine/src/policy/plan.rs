@@ -483,6 +483,30 @@ impl Node {
         }
     }
 }
+/// Only the changes that affect the next empty layer's destination and name. The
+/// project stays untouched during review, including the layers' data and selection.
+#[derive(Default)]
+struct PlannedLayers {
+    renamed: std::collections::BTreeSet<u32>,
+    removed: std::collections::BTreeSet<u32>,
+    /// New names in ASCII lowercase, and whether each is an engineering drawing.
+    added: std::collections::BTreeMap<String, bool>,
+    unknown: bool,
+}
+
+impl PlannedLayers {
+    fn occupied(&self, map: &rustgis_map::Map) -> Option<bool> {
+        self.added.values().next().copied().or_else(|| {
+            (map.layers.iter().any(|l| !self.removed.contains(&l.id)) || crate::cmd::holds_tile_data(map))
+                .then_some(map.projection == rustgis_map::Projection::Engineering)
+        })
+    }
+
+    fn original_name(&self, layer: &rustgis_map::Layer) -> bool {
+        !self.renamed.contains(&layer.id) && !self.removed.contains(&layer.id)
+    }
+}
+
 struct Builder<'a> {
     s: &'a Session,
     selection: crate::cmd::Selection,
@@ -505,8 +529,7 @@ struct Builder<'a> {
     planned_postgis: Option<String>,
     /// Whether an empty layer inheriting the project system would be a local drawing.
     project_is_drawing: bool,
-    /// A map takes the kind of its first layer. Remember it for later additions to the same map.
-    drawing_by_map: std::collections::BTreeMap<u64, bool>,
+    layers_by_map: std::collections::BTreeMap<u64, PlannedLayers>,
 }
 impl Session {
     /// Expands a bounded ordered plan and binds project/defaults, namespaces and private identities.
@@ -529,7 +552,7 @@ impl Session {
             agent: scope.kind.is_agent(),
             planned_postgis: self.postgis.clone(),
             project_is_drawing: self.project.coordinate_system == Some(rustgis_data::raster::Crs::Engineering),
-            drawing_by_map: Default::default(),
+            layers_by_map: Default::default(),
         };
         b.charge(&self.connections)?;
         let accounts = self.policy_accounts();
@@ -589,7 +612,7 @@ impl Session {
             agent: self.policy_agent(),
             planned_postgis: self.postgis.clone(),
             project_is_drawing: self.project.coordinate_system == Some(rustgis_data::raster::Crs::Engineering),
-            drawing_by_map: Default::default(),
+            layers_by_map: Default::default(),
         }
         .call(scope, call)
         .map_err(String::from)
@@ -614,7 +637,7 @@ impl Session {
             agent: self.policy_agent(),
             planned_postgis: self.postgis.clone(),
             project_is_drawing: self.project.coordinate_system == Some(rustgis_data::raster::Crs::Engineering),
-            drawing_by_map: Default::default(),
+            layers_by_map: Default::default(),
         }
         .command(id, params, 0)
         .map_err(String::from)
@@ -650,7 +673,7 @@ impl Session {
             agent: self.policy_agent(),
             planned_postgis: self.postgis.clone(),
             project_is_drawing: self.project.coordinate_system == Some(rustgis_data::raster::Crs::Engineering),
-            drawing_by_map: Default::default(),
+            layers_by_map: Default::default(),
         }
         .tool(name, params)
         .map_err(String::from)
@@ -846,60 +869,30 @@ impl<'a> Builder<'a> {
             // spelling, so no later step finds it by the name given, or by part of it.
             if let Some(target) = target.filter(|_| name.trim().chars().count() <= crate::cmd::layer::MAX_LAYER_NAME) {
                 let spelling = name.trim().to_string();
+                let map = self.context().map();
+                let planned = self.layers_by_map.get(&map.instance_id());
                 if self.strict
                     && (self.symbol(&spelling).is_some_and(|other| !Self::same_layer_target(&target, other))
-                        || self.context().map().layers.iter().any(|layer| {
+                        || map.layers.iter().any(|layer| {
                             layer.name.eq_ignore_ascii_case(&spelling)
-                                && !Self::same_layer_target(
-                                    &target,
-                                    &Target::Layer { key: LayerKey::of(self.context().map(), layer), source: None },
-                                )
+                                && planned.is_none_or(|layers| layers.original_name(layer))
+                                && !Self::same_layer_target(&target, &Target::Layer { key: LayerKey::of(map, layer), source: None })
                         }))
                 {
                     return Err("a layer rename would share another layer's name; choose a unique name before asking for approval".into());
                 }
+                if self.strict {
+                    self.release_layer(&target, Some(&spelling));
+                }
                 let target = match target {
-                    Target::MadeLayer { .. } => Target::MadeLayer { map: self.context().map().instance_id(), name: spelling.clone() },
+                    Target::MadeLayer { .. } => Target::MadeLayer { map: map.instance_id(), name: spelling.clone() },
                     other => other,
                 };
-                self.symbols.insert((self.context().map().instance_id(), spelling.to_ascii_lowercase()), target);
+                self.symbols.insert((map.instance_id(), spelling.to_ascii_lowercase()), target);
             }
         }
-        if self.strict
-            && id == "project.coordinateSystem"
-            && let Some(crs) = params.get("crs")
-        {
-            // Omitted keeps the prior system. Null or blank clears it. Review must not register a CRS.
-            self.project_is_drawing = crs.as_str().is_some_and(rustgis_data::raster::Crs::names_engineering);
-        }
-        if self.strict && id == "layer.new" {
-            let (_, base) = crate::cmd::items::new_layer_spec(params)?;
-            let map = self.context().map();
-            let drawing = params
-                .get("crs")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .map_or(self.project_is_drawing, rustgis_data::raster::Crs::names_engineering);
-            // An empty map can take either kind, but only on the first add. Switching kinds
-            // afterwards would create a map whose identity we cannot freeze for the next step.
-            let occupied = self.drawing_by_map.get(&map.instance_id()).copied().or_else(|| {
-                (!map.layers.is_empty() || crate::cmd::holds_tile_data(map))
-                    .then_some(map.projection == rustgis_map::Projection::Engineering)
-            });
-            if occupied.is_some_and(|kind| kind != drawing) {
-                self.unresolved_transition = true;
-            } else {
-                self.drawing_by_map.insert(map.instance_id(), drawing);
-                let name = crate::cmd::items::new_layer_name(&base, |candidate| {
-                    let key = (map.instance_id(), candidate.to_ascii_lowercase());
-                    self.outputs.contains(&key) || self.symbols.contains_key(&key) || map.layer_by_name(candidate).is_some()
-                })?;
-                // A name, even a numeric one, takes precedence over an id. Execution still
-                // checks that this run actually made the layer on the approved map.
-                let key = (map.instance_id(), name.to_ascii_lowercase());
-                self.outputs.insert(key.clone());
-                self.symbols.insert(key, Target::MadeLayer { map: map.instance_id(), name });
-            }
+        if self.strict {
+            self.plan_layers(id, params, &n.targets)?;
         }
         if self.strict
             && matches!(id, "layer.addData" | "layer.addDataText" | "layer.addDatabase" | "layer.addSql" | "layer.addEncodedPolyline")
@@ -927,6 +920,119 @@ impl<'a> Builder<'a> {
         }
         Ok(n)
     }
+    /// Release just this layer's spelling. A second layer with the same name still
+    /// occupies it. A rename keeps the layer on its map, a removal may empty the map.
+    fn release_layer(&mut self, target: &Target, rename: Option<&str>) {
+        match target {
+            Target::Layer { key, .. } => {
+                let layers = self.layers_by_map.entry(key.map).or_default();
+                if rename.is_some() {
+                    layers.renamed.insert(key.id);
+                } else {
+                    layers.removed.insert(key.id);
+                }
+                self.symbols.retain(|_, other| !Self::same_layer_target(target, other));
+            }
+            Target::MadeLayer { map, name } => {
+                let key = (*map, name.to_ascii_lowercase());
+                self.symbols.remove(&key);
+                self.outputs.remove(&key);
+                let layers = self.layers_by_map.entry(*map).or_default();
+                if let Some(kind) = layers.added.remove(&key.1)
+                    && let Some(new) = rename
+                {
+                    let name = new.to_ascii_lowercase();
+                    self.outputs.insert((*map, name.clone()));
+                    layers.added.insert(name, kind);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Predict only additions whose destination and spelling are known without reading data.
+    /// A file may yield several layers, a drawing on a different map or only a table.
+    fn plan_layers(&mut self, id: &str, params: &Value, targets: &[Target]) -> Result<(), PlanError> {
+        let map = self.context().map();
+        let at = map.instance_id();
+        let (base, drawing) = match id {
+            "project.coordinateSystem" => {
+                // Omitted keeps the prior system. Null or blank clears it. Review must not register a CRS.
+                if let Some(crs) = params.get("crs") {
+                    self.project_is_drawing = crs.as_str().is_some_and(rustgis_data::raster::Crs::names_engineering);
+                }
+                return Ok(());
+            }
+            "layer.remove" => {
+                for target in targets {
+                    if matches!(target, Target::Default { .. }) {
+                        self.layers_by_map.entry(at).or_default().unknown = true;
+                    } else {
+                        self.release_layer(target, None);
+                    }
+                }
+                return Ok(());
+            }
+            "layer.new" => {
+                let (_, base) = crate::cmd::items::new_layer_spec(params)?;
+                let drawing = params
+                    .get("crs")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map_or(self.project_is_drawing, rustgis_data::raster::Crs::names_engineering);
+                (base, drawing)
+            }
+            "layer.addSample" => (params.get("name").and_then(Value::as_str).unwrap_or_default().to_string(), false),
+            "layer.addEncodedPolyline" => {
+                let name = params.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).unwrap_or("Polyline");
+                (name.to_string(), false)
+            }
+            // These commands can add layers whose names or map we cannot predict.
+            // Adding a join only changes the fields of an existing layer.
+            "layer.addData" | "layer.addDataBytes" | "layer.addDataText" | "layer.addDatabase" | "layer.addDownload"
+            | "layer.addLayerFile" | "layer.addPhotos" | "layer.addSql" | "layer.addUrl" | "layer.addZarr" | "layer.template"
+            | "layer.copy" | "map.addTiles" => {
+                self.layers_by_map.entry(at).or_default().unknown = true;
+                return Ok(());
+            }
+            _ => return Ok(()),
+        };
+        let layers = self.layers_by_map.entry(at).or_default();
+        if layers.unknown && id == "layer.new" {
+            return Err("an earlier step may change the destination or name of layer.new; review it separately after that step".into());
+        }
+        if layers.occupied(map).is_some_and(|kind| kind != drawing) {
+            if id == "layer.new" {
+                self.unresolved_transition = true;
+            } else {
+                layers.unknown = true;
+            }
+            return Ok(());
+        }
+        let name = crate::cmd::items::new_layer_name(&base, |candidate| {
+            let key = (at, candidate.to_ascii_lowercase());
+            layers.added.contains_key(&key.1)
+                || self.outputs.contains(&key)
+                || self.symbols.contains_key(&key)
+                || map.layers.iter().any(|l| l.name.eq_ignore_ascii_case(candidate) && layers.original_name(l))
+        });
+        if id == "layer.new" {
+            let name = name?;
+            let key = (at, name.to_ascii_lowercase());
+            layers.added.insert(key.1.clone(), drawing);
+            // A name, even a numeric one, takes precedence over an id. Execution still
+            // checks that this run actually made the layer on the approved map.
+            self.outputs.insert(key.clone());
+            self.symbols.insert(key, Target::MadeLayer { map: at, name });
+        } else if let Ok(name) = name {
+            layers.added.insert(name.to_ascii_lowercase(), drawing);
+        } else {
+            // Other commands need not impose layer.new's limit on their own output names.
+            layers.unknown = true;
+        }
+        Ok(())
+    }
+
     /// Captures a tool without symbolic wiring.
     fn tool(&mut self, name: &str, params: &Value) -> Result<Node, PlanError> {
         self.tool_wired(name, params, Vec::new())

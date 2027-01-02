@@ -304,6 +304,118 @@ layer.color {"layer":"B","color":"#A01020FF"}"##;
 }
 
 #[test]
+fn adding_data_before_a_new_map_transition_is_refused_before_script_approval() -> Result<(), String> {
+    let scripts = [
+        (
+            "sample data",
+            r##"layer.addSample {"name":"countries"}
+layer.new {"geometry":"line","name":"B","crs":"ENGINEERING"}
+layer.color {"layer":"B","color":"#A01020FF"}"##,
+        ),
+        (
+            "encoded polyline",
+            r##"layer.addEncodedPolyline {"polyline":"_p~iF~ps|U_ulLnnqC","name":"Routes"}
+layer.new {"geometry":"line","name":"B","crs":"ENGINEERING"}
+layer.color {"layer":"B","color":"#A01020FF"}"##,
+        ),
+    ];
+    for (index, (kind, script)) in scripts.into_iter().enumerate() {
+        let s = new_session(Project::new("Script map transition after data"));
+        assert!(s.map().layers.is_empty(), "{kind}: expected an initially empty map");
+        let scope = Scope::assistant(654609 + index as u64, Arc::new(Live));
+        refuse_unresolved_map_transition(&s, &scope, script)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn review_does_not_guess_the_map_or_names_after_a_file_read() -> Result<(), String> {
+    let s = new_session(Project::new("Unknown imported layers"));
+    let scope = Scope::assistant(654613, Arc::new(Live));
+    let add = json!({"fileName":"roads.geojson","text":r#"{"type":"Point","coordinates":[0,0]}"#});
+    let new = json!({"geometry":"line","name":"Roads"});
+    let script = format!("layer.addDataText {add}\nlayer.new {new}");
+    let call = Call::command("script.run", json!({"script":script}));
+    let Outcome::Refused(reason) = s.review(&scope, &call) else {
+        return Err("review guessed the imported layers before reading the file".into());
+    };
+    assert!(reason.contains("review it separately"), "{reason}");
+    assert!(s.map().layers.is_empty());
+    Ok(())
+}
+
+#[test]
+fn reviewed_script_can_reuse_a_layer_name_after_renaming_the_existing_layer() -> Result<(), String> {
+    let script = r##"layer.rename {"layer":"Roads","name":"OldRoads"}
+layer.new {"geometry":"line","name":"Roads"}
+layer.color {"layer":"Roads","color":"#A01020FF"}"##;
+
+    let dir = Dir::new("layer-new-reuse-renamed-name");
+    let path = dir.0.join("before.rgis");
+    for (vehicle, call) in reviewed_calls(script, &path) {
+        let mut s = new_session(Project::new("Reuse renamed layer name"));
+        let old = s.run("layer.new", &json!({"geometry":"line", "name":"Roads", "crs":"EPSG:3857"}))?;
+        let old_id = old["layer"].as_u64().ok_or("initial Roads layer has no id")? as u32;
+        let old_fill = s.map().layer(old_id).ok_or("initial Roads layer is missing")?.renderer.base_symbol().fill;
+        let scope = Scope::assistant(654611, Arc::new(Live));
+        run_reviewed(&mut s, scope, vehicle, &call)?;
+        assert_eq!(path.exists(), vehicle == "Call::script");
+
+        let renamed = s.map().layer_by_name("OldRoads").ok_or_else(|| format!("{vehicle} did not rename Roads"))?;
+        assert_eq!(renamed.id, old_id);
+        assert_eq!(renamed.renderer.base_symbol().fill, old_fill, "{vehicle} colored the renamed layer");
+        let roads = s.map().layer_by_name("Roads").ok_or_else(|| format!("{vehicle} did not create Roads"))?;
+        assert_ne!(roads.id, old_id);
+        assert_eq!(roads.renderer.base_symbol().fill, Rgba::from_hex("#A01020FF").ok_or("invalid test color")?);
+    }
+    Ok(())
+}
+
+#[test]
+fn reviewed_script_can_change_map_kind_after_removing_its_last_layer() -> Result<(), String> {
+    let script = r##"layer.remove {"layer":"Roads"}
+layer.new {"geometry":"line","name":"B","crs":"ENGINEERING"}
+layer.color {"layer":"B","color":"#A01020FF"}"##;
+
+    let dir = Dir::new("layer-new-empty-map-kind-change");
+    let path = dir.0.join("before.rgis");
+    for (vehicle, call) in reviewed_calls(script, &path) {
+        let mut s = new_session(Project::new("Empty map kind change"));
+        s.run("layer.new", &json!({"geometry":"line", "name":"Roads", "crs":"EPSG:3857"}))?;
+        let scope = Scope::assistant(654612, Arc::new(Live));
+        run_reviewed(&mut s, scope, vehicle, &call)?;
+        assert_eq!(path.exists(), vehicle == "Call::script");
+
+        assert_eq!(s.project.maps.len(), 1, "{vehicle} made a second map for an empty map");
+        assert_eq!(s.map().projection, rustgis_map::Projection::Engineering);
+        assert!(s.map().layer_by_name("Roads").is_none(), "{vehicle} kept the removed layer");
+        let layer = s.map().layer_by_name("B").ok_or_else(|| format!("{vehicle} did not add B"))?;
+        assert_eq!(layer.dataset.coord_crs(), Crs::Engineering);
+        assert_eq!(layer.renderer.base_symbol().fill, Rgba::from_hex("#A01020FF").ok_or("invalid test color")?);
+    }
+    Ok(())
+}
+
+#[test]
+fn removing_a_drawing_created_in_the_script_frees_only_an_otherwise_empty_map() -> Result<(), String> {
+    let script = r##"layer.new {"geometry":"line","name":"A","crs":"ENGINEERING"}
+layer.remove {"layer":"A"}
+layer.new {"geometry":"point","name":"B","crs":"EPSG:3857"}
+layer.color {"layer":"B","color":"#A01020FF"}"##;
+    let mut s = new_session(Project::new("Remove the only drawing"));
+    let scope = Scope::assistant(654614, Arc::new(Live));
+    run_reviewed(&mut s, scope, "script.run", &Call::command("script.run", json!({"script":script})))?;
+    assert_eq!(s.project.maps.len(), 1);
+    assert_eq!(s.map().layers.len(), 1);
+    assert!(s.map().layer_by_name("B").is_some());
+    assert_eq!(s.map().projection, rustgis_map::Projection::WebMercator);
+
+    let mut occupied = new_session(Project::new("Keep another drawing"));
+    occupied.run("layer.new", &json!({"geometry":"line","name":"Other","crs":"ENGINEERING"}))?;
+    refuse_unresolved_map_transition(&occupied, &Scope::assistant(654615, Arc::new(Live)), script)
+}
+
+#[test]
 fn reviewed_scripts_keep_same_kind_engineering_layers_on_the_known_map() -> Result<(), String> {
     let script = r##"layer.new {"geometry":"line","name":"A","crs":"ENGINEERING"}
 layer.new {"geometry":"line","name":"B","crs":"ENGINEERING"}
