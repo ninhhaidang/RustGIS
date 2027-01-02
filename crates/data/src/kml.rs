@@ -22,7 +22,7 @@ pub use stream::{FileRead, Stamp, read_file, read_layers, reads_from_file, with_
 
 /// Most extended-data columns (distinct names) a document gets.
 const MAX_KEYS: usize = 256;
-/// Deepest nesting of folders and multi-geometries followed.
+/// Deepest nesting of multi-geometries decoded recursively.
 const MAX_DEPTH: usize = 64;
 
 /// The elements of a placemark, and of a `gx:Track`, that say something of the place and aren't
@@ -91,7 +91,7 @@ pub fn read(file_name: &str, bytes: &[u8]) -> Result<Vec<Layer>> {
     let doc = crate::xml::parse(text, opts).map_err(|e| DataError::Format(format!("{file_name}: {e}")))?;
     let mut r = Reader::new();
     r.collect_styles(doc.root());
-    r.walk(doc.root(), &schema_strings(doc.root()), &mut Vec::new(), 0);
+    r.walk(doc.root(), &schema_strings(doc.root()));
     r.collect_fields(doc.root());
     let links = r.network_links;
     let models = r.skipped_models;
@@ -203,7 +203,7 @@ fn overlay_reader(file_name: &str, bytes: &[u8]) -> Option<Reader> {
     let doc = crate::xml::parse(std::str::from_utf8(&text).ok()?.trim_start_matches('\u{feff}'), opts).ok()?;
     // Counted by the walk [`read`] makes, so a link it passes over isn't counted here either.
     let mut reader = Reader::new();
-    reader.walk(doc.root(), &schema_strings(doc.root()), &mut Vec::new(), 0);
+    reader.walk(doc.root(), &schema_strings(doc.root()));
     Some(reader)
 }
 
@@ -1044,51 +1044,37 @@ impl Reader {
         self.styles.contains_key(&id).then_some(id)
     }
 
-    /// Past the folder limit, count a skipped model once without building a folder path or decoding coordinates.
-    fn deep_placemark(&mut self, pm: &Node) {
-        if pm.children().filter(Node::is_element).any(|g| has_model(&g)) {
-            let lost = self.lost.of(0);
-            lost.skipped += 1;
-            lost.models += 1;
-            self.skipped_models += 1;
-        }
-    }
-
-    /// Visits nested folders in source order, keeping the path used by each placemark.
-    fn walk(&mut self, n: Node, strings: &HashSet<(&str, &str)>, folders: &mut Vec<String>, depth: usize) {
-        if depth > MAX_DEPTH {
-            // Scan the omitted subtree iteratively, following the same containers as the walk.
-            for (i, pm) in n.descendants().enumerate() {
-                if i.is_multiple_of(4096) && crate::progress::check().is_err() {
-                    break;
+    /// Visit every folder within the XML depth limit. Keep one iterator per open
+    /// container so a deep path never adds recursive calls to the geometry decoder.
+    fn walk(&mut self, root: Node, strings: &HashSet<(&str, &str)>) {
+        let mut folders = Vec::new();
+        let mut stack = vec![(root.children(), false)];
+        let mut visited = 0usize;
+        while let Some((children, folder)) = stack.last_mut() {
+            let Some(c) = children.find(Node::is_element) else {
+                if *folder {
+                    folders.pop();
                 }
-                if pm.is_element()
-                    && local(&pm) == "Placemark"
-                    && pm.ancestors().skip(1).take_while(|p| *p != n).all(|p| matches!(local(&p), "Folder" | "Document" | "kml"))
-                {
-                    self.deep_placemark(&pm);
-                }
+                stack.pop();
+                continue;
+            };
+            visited += 1;
+            if visited.is_multiple_of(4096) && crate::progress::check().is_err() {
+                break;
             }
-            return;
-        }
-        for c in n.children().filter(|c| c.is_element()) {
             match local(&c) {
-                "Folder" | "Document" => {
+                "Folder" | "Document" | "kml" => {
                     let named = local(&c) == "Folder";
                     if named {
                         folders.push(child_text(&c, "name").unwrap_or_default());
                     }
-                    self.walk(c, strings, folders, depth + 1);
-                    if named {
-                        folders.pop();
-                    }
+                    stack.push((c.children(), named));
                 }
-                "Placemark" => self.placemark(&c, strings, folders),
+                "Placemark" => self.placemark(&c, strings, &folders),
                 // Pictures, read by `ground_overlays`.
                 "GroundOverlay" => {}
                 // One without an address names no file.
                 "NetworkLink" if names_a_file(&c) => self.network_links += 1,
-                "kml" => self.walk(c, strings, folders, depth + 1),
                 _ => {}
             }
         }

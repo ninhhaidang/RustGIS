@@ -16,7 +16,7 @@ use std::path::Path;
 use quick_xml::events::{BytesStart, Event};
 use roxmltree::{Node, ParsingOptions};
 
-use super::{Columns, FIXED, GroundOverlay, KINDS, Layer, MAX_DEPTH, MAX_OVERLAYS, Overlays, Reader, Row};
+use super::{Columns, FIXED, GroundOverlay, KINDS, Layer, MAX_OVERLAYS, Overlays, Reader, Row};
 use crate::columns::ReadBuilder;
 use crate::io::TextColumn;
 use crate::{DataError, Dataset, FieldType, ReadReport, Result, Value};
@@ -199,7 +199,6 @@ fn read_file_with(path: &Path, pictures: bool) -> Result<FileRead> {
                     tally.add(&row);
                 }
             }
-            Found::DeepPlacemark => reader.deep_placemark(&element),
             Found::NetworkLink if super::names_a_file(&element) => reader.network_links += 1,
             _ => {}
         }
@@ -694,16 +693,13 @@ enum Found {
     /// The name of the folder opened `n`th.
     FolderName(usize),
     Placemark,
-    /// An omitted placemark checked only for models during the tally.
-    DeepPlacemark,
     NetworkLink,
 }
 
 /// An open element, as [`super::Reader::walk`] would visit it.
 struct Frame {
-    /// The depth the walk visits its children at, when it does: those of the document, of `kml`,
-    /// `Document` and `Folder` elements. Past [`MAX_DEPTH`] only skipped models are counted.
-    walk: Option<usize>,
+    /// Whether the walk visits this container's children.
+    walk: bool,
     /// The namespace declarations it makes, and the bytes they hold.
     declared: usize,
     declared_bytes: usize,
@@ -800,17 +796,12 @@ fn walk(
         let local = e.local_name();
         let local: &str = local.as_ref();
         // Visited by the walk: a child of the document or of a container it visits.
-        let visited = match frames.last() {
-            Some(parent) => parent.walk,
-            None => Some(0),
-        };
-        let mut frame = Frame { walk: None, declared: 0, declared_bytes: 0, folder: None };
+        let visited = frames.last().is_none_or(|parent| parent.walk);
+        let mut frame = Frame { walk: false, declared: 0, declared_bytes: 0, folder: None };
         if capture.is_none() {
-            if let Some(at) = visited {
-                if matches!(local, "Folder" | "Document" | "kml") {
-                    frame.walk = Some(at + 1);
-                }
-                if at <= MAX_DEPTH && local == "Folder" {
+            if visited {
+                frame.walk = matches!(local, "Folder" | "Document" | "kml");
+                if local == "Folder" {
                     frame.folder = Some((opened, false));
                     if pass != Pass::Scan {
                         folders.push(folder_names.get(&opened).cloned().unwrap_or_default());
@@ -834,10 +825,7 @@ fn walk(
                         None => None,
                     }
                 }
-                _ if visited.is_none() => None,
-                _ if visited.is_some_and(|at| at > MAX_DEPTH) => {
-                    (pass == Pass::Tally && local == "Placemark").then_some(Found::DeepPlacemark)
-                }
+                _ if !visited => None,
                 _ if local == "Placemark" => Some(Found::Placemark),
                 Pass::Tally if local == "NetworkLink" => Some(Found::NetworkLink),
                 _ => None,
@@ -1083,6 +1071,7 @@ impl<R: BufRead> BufRead for Tee<R> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::MAX_DEPTH;
     use super::*;
 
     /// `text` written to a file of its own, read from it.
@@ -1195,12 +1184,12 @@ mod tests {
     }
 
     #[test]
-    fn folders_past_the_limit_still_report_model_placemarks() {
+    fn deeply_nested_folders_still_report_model_placemarks() {
         let point = "<Placemark><Point><coordinates>1,2</coordinates></Point></Placemark>";
         let model = "<Placemark><MultiGeometry><Model/><Model/></MultiGeometry></Placemark>";
         let metadata = "<ExtendedData><Placemark><Model/></Placemark></ExtendedData>";
-        // The root kml itself uses one level.
-        for folders in [MAX_DEPTH - 1, MAX_DEPTH, MAX_DEPTH + 3] {
+        // The old folder walk stopped after 63 folders under the kml root.
+        for folders in [63, 64, 67] {
             for (kept, nested) in [("", model), (point, model), (point, metadata)] {
                 let text = format!("<kml>{kept}{}{nested}{}</kml>", "<Folder>".repeat(folders), "</Folder>".repeat(folders));
                 let kmz = crate::zip::write(&[("doc.kml".into(), text.as_bytes().to_vec())]).unwrap();
@@ -1222,6 +1211,43 @@ mod tests {
                             assert_eq!(note.loss, Some(crate::loss::LossCode::DroppedFeature));
                             assert!(note.text.contains("1 placemark is a 3D model"), "{}", note.text);
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn deeply_nested_points_survive_with_and_without_a_model() {
+        for model in ["", "<Model/>"] {
+            let text = format!(
+                "<kml><Folder><name>Outer</name>{}<Folder><name>Inner</name>\
+                 <Placemark><MultiGeometry><Point><coordinates>1,2</coordinates></Point>{model}</MultiGeometry></Placemark>\
+                 </Folder>{}</Folder><Placemark><Point><coordinates>3,4</coordinates></Point></Placemark></kml>",
+                "<Folder>".repeat(64),
+                "</Folder>".repeat(64)
+            );
+            let kmz = crate::zip::write(&[("doc.kml".into(), text.as_bytes().to_vec())]).unwrap();
+            for (name, bytes) in [("nested.kml", text.as_bytes()), ("nested.kmz", kmz.as_slice())] {
+                for read in [super::super::read(name, bytes), layers_from_file(name, bytes)] {
+                    let layers = read.unwrap();
+                    assert_eq!(layers.len(), 1);
+                    let layer = &layers[0];
+                    let ds = &layer.dataset;
+                    assert_eq!(ds.features.len(), 2, "{name}");
+                    assert_eq!(ds.features[0].geometry, Some(crate::Geometry::Point(crate::Coord::new(1.0, 2.0))));
+                    assert_eq!(ds.features[1].geometry, Some(crate::Geometry::Point(crate::Coord::new(3.0, 4.0))));
+                    let folder = ds.field_index("folder").unwrap();
+                    assert_eq!(ds.value(0, folder), &crate::Value::Text("Outer / Inner".into()));
+                    assert_eq!(ds.value(1, folder), &crate::Value::Null);
+                    assert_eq!(layer.report.skipped, 0);
+                    let notes = &layer.report.messages;
+                    if model.is_empty() {
+                        assert!(notes.is_empty(), "{notes:?}");
+                    } else {
+                        assert_eq!(notes.len(), 1);
+                        assert_eq!(notes[0].loss, Some(crate::loss::LossCode::DroppedElement));
+                        assert!(notes[0].text.ends_with("3D model on 1 placemark"), "{}", notes[0].text);
                     }
                 }
             }
