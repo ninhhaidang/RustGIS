@@ -1084,13 +1084,10 @@ mod tests {
     }
 
     fn read_fixture(file_name: &str, text: &[u8], pictures: bool) -> Result<FileRead> {
-        let dir = std::env::temp_dir().join(format!("rustgis-kml-stream-{}-{}", std::process::id(), file_name.replace('.', "-")));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(file_name);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(file_name);
         std::fs::write(&path, text).unwrap();
-        let read = read_file_with(&path, pictures);
-        let _ = std::fs::remove_dir_all(&dir);
-        read
+        read_file_with(&path, pictures)
     }
 
     fn same(file_name: &str, text: &[u8]) {
