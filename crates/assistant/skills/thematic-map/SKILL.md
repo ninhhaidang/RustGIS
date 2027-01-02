@@ -17,7 +17,8 @@ description: Style a layer by its data (graduated colours, categories, proportio
      (e.g. `"expression": "population / area('km2')"`), and style that field. Name the new field in your
      reply, and ask first when the request doesn't make clear which rate. A count or a size suits `"type":
      "proportional"`, which needs points (for areas, `featureToPoint` first); `"minSize"` and `"maxSize"`
-     (points, 4 and 28 by default) set the smallest and largest markers. `edit.calculateField` and
+     (points, 4 and 28 by default) set the smallest and largest markers, and `"legendValues"` (1 to 6
+     numbers) the values its legend draws, such as round ones. `edit.calculateField` and
      `featureToPoint` work on only the selected features when the layer has a selection: for a map of the
      whole layer, clear that layer's first with `select.rows` `{"layer": L, "rows": [], "mode": "subset"}`
      (the default mode clears every layer's).

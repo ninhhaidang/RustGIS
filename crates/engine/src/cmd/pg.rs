@@ -62,7 +62,7 @@ pub fn commands() -> Vec<C> {
             .view()
             .when(super::need_layer)
             .params(
-                r#"{"layer"?: "name|id (default: the active layer)", "table": "the new table's name (the schema goes in schema)", "schema"?: "default: public", "replace"?: "true to drop a table of that name that holds a geometry column and write the layer in its place (default: a name already taken is refused)"} Writes the layer's features, after its definition query, to a new table of the database pg.connect connected to, in one transaction: an integer primary key id, the layer's fields with PostgreSQL types, a geometry column geom of the layer's type and SRID, and a GiST index. A field name PostgreSQL can't take as it is (capitals, a reserved word, more than 63 bytes) is changed, and the notice lists each change. Nothing is created when it fails or is cancelled before commit; if the connection drops during commit, check the table. pg.addLayer loads the new table"#,
+                r#"{"layer"?: "name|id (default: the active layer)", "table": "the new table's name (the schema goes in schema)", "schema"?: "default: public", "replace"?: "true to drop a table of that name that holds a geometry column and write the layer in its place (default: a name already taken is refused)", "selectedOnly"?: "true to write only the selected features (default: false)"} Writes the layer's features, after its definition query, to a new table of the database pg.connect connected to, in one transaction: an integer primary key id, the layer's fields with PostgreSQL types, a geometry column geom of the layer's type and SRID, and a GiST index. A field name PostgreSQL can't take as it is (capitals, a reserved word, more than 63 bytes) is changed, and the notice lists each change. Nothing is created when it fails or is cancelled before commit; if the connection drops during commit, check the table. pg.addLayer loads the new table"#,
             ),
         C::new("pg.discardEdits", "Discard PostGIS Edits", "Edit › Manage Edits", discard_edits).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network).with(crate::policy::Effect::Files))
             .params(r#"{"layer"?: "a layer added with pg.addLayer (default: the active one)"}"#),
@@ -1043,7 +1043,8 @@ fn check_replace_readers(
 /// `pg.exportLayer`'s work, its inputs taken from the session ([`super::exports`]): writes layer
 /// `p` names to a new table of the database `pg.connect` connected to
 /// ([`rustgis_data::source::postgis::export_new_table_filtered`]), in the system the layer holds
-/// its coordinates in, which needs an EPSG code. A layer read in place is read whole first, within
+/// its coordinates in, which needs an EPSG code: its selected features alone with `selectedOnly`.
+/// A layer read in place is read whole first, within
 /// the memory planned for it; a definition query is applied in place without cloning the dataset
 /// and its exclusions said. Its work grows with the layer, so the desktop app runs it on a thread
 /// of its own with progress and Cancel; the index is built in one statement that doesn't look at
@@ -1071,6 +1072,8 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<Work, String> {
         let table = ps(p, "table").map(str::trim).filter(|t| !t.is_empty()).ok_or("table is required")?.to_string();
         let schema = ps(p, "schema").map(str::trim).filter(|t| !t.is_empty()).unwrap_or("public").to_string();
         let replace = super::b(p, "replace").unwrap_or(false);
+        let only = super::share::selected_only(p, &layer)?;
+        let unused = if only { 0 } else { layer.selected_count() };
         postgis::check_name("schema", &schema).map_err(|e| e.to_string())?;
         postgis::check_name("table", &table).map_err(|e| e.to_string())?;
         let db = Database::Postgres(dsn.clone());
@@ -1084,6 +1087,7 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<Work, String> {
         }
         Ok(Box::new(move || {
             let shown = format!("{schema}.{table}");
+            let only = only.then(|| super::share::ids_to_export(&layer)).transpose()?;
             // Check attribute-only non-streamed layers on the background worker ahead of connect
             // and EPSG checks so large untyped tables never scan on the UI thread.
             if !layer.is_streamed() {
@@ -1139,7 +1143,7 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<Work, String> {
                 &conn,
                 &ds,
                 &into,
-                layer.definition_query.as_deref(),
+                rustgis_data::export::Keep { query: layer.definition_query.as_deref(), ids: only.as_ref(), unread: unreadable.rows },
                 replace.then_some(&guard as &dyn Fn(Option<&str>) -> Result<(), String>),
             )
             .map_err(|e| e.with_context(&label))?;
@@ -1151,6 +1155,9 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<Work, String> {
             notes.extend(rustgis_data::zm_export_note([ds.as_ref()], &shown));
             notes.extend(rustgis_data::vertical_left_out_of_table(&ds, usize::from(done.heights), &shown, ds.coord_crs()));
             notes.extend(super::share::read_notes(&shown, &layer.name, &unreadable));
+            if unused > 0 {
+                notes.push(super::share::unused_selection_note(&shown, &layer.name, unused));
+            }
             let query_note = super::share::query_export_note(&shown, &layer.name, &query);
             let refused_notes: Notes = query_note.as_ref().map(|n| n.note()).into_iter().collect();
             let written_target = format!("{label}: {shown}");

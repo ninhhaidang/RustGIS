@@ -298,6 +298,11 @@ impl<T: std::io::Read + std::io::Seek> FileReader for T {}
 
 /// Access to the map's layers by name.
 pub trait Inputs {
+    /// Full-resolution block reader for Zonal Statistics, if the raster is read in place.
+    fn zone_raster(&self, _layer: &str) -> Option<&dyn rasterops::ZoneRaster> {
+        None
+    }
+
     /// The id changes on every new selection, even if the file name stays the same.
     fn file_reader(&self, _key: &str, _name: &str) -> Option<(u64, Box<dyn FileReader>)> {
         None
@@ -1595,6 +1600,9 @@ impl Inputs for LoopsRead<'_> {
         let read = self.pieced_loops.borrow().iter().find(|(k, _)| *k == key).map(|(_, counts)| *counts);
         self.inner.pieces_pole_loops(layer).map(|own| read.unwrap_or(own))
     }
+    fn zone_raster(&self, layer: &str) -> Option<&dyn rasterops::ZoneRaster> {
+        self.inner.zone_raster(layer)
+    }
     fn raster(&self, layer: &str) -> Option<RasterInput<'_>> {
         self.inner.raster(layer)
     }
@@ -1668,6 +1676,19 @@ fn reads_all_rows(tool: &str, param: &str) -> bool {
     matches!((tool, param), ("selectByLocation", "input") | ("countPoints", "polygons"))
 }
 
+/// Whether the run of `tool` that `p` asks for reads the layers it names: Generate Tessellation
+/// (`a5Grid`) reads its input over that layer's area only, not over the map's extent or the world.
+pub fn reads_layers(tool: &str, p: &Value) -> bool {
+    tool != "a5Grid" || p.get("area").and_then(Value::as_str) == Some("Input Layer")
+}
+
+/// Whether the vector layers `spec` makes keep the credits of the layers it reads (#5081): a built-in
+/// tool whose layers are all vector ones. A plugin or a suite doesn't say which of the layers named it read.
+pub fn passes_credits(spec: &ToolSpec) -> bool {
+    let raster = |p: &ParamSpec| matches!(p.kind, ParamKind::RasterLayer | ParamKind::RasterLayers);
+    TOOLS.iter().any(|t| std::ptr::eq(t, spec)) && !spec.params.iter().any(raster)
+}
+
 /// Whether the features of `param` give their geometry to `spec`'s output, rather than serving
 /// only as a mask, query, join or lookup layer whose heights aren't expected in the result, or an
 /// optional layer that the chosen mode doesn't read.
@@ -1675,8 +1696,8 @@ fn contributes_geometry(spec: &ToolSpec, param: &str, p: &Value) -> bool {
     if !spec.reads_geometry_of(param) {
         return false;
     }
-    if (spec.id, param) == ("a5Grid", "input") {
-        return p.get("area").and_then(Value::as_str) == Some("Input Layer");
+    if !reads_layers(spec.id, p) {
+        return false;
     }
     !matches!(
         (spec.id, param),

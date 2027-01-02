@@ -131,6 +131,25 @@ fn strict_reports_network_features_left_out() {
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "a thread the system refuses fails the test, as it should")]
+#[path = "../../../../tests/support/ogc_server.rs"]
+mod catalog_server;
+
+#[test]
+fn strict_stac_collections_stops_on_counted_catalog_link_losses() {
+    let body = r#"{"type":"Catalog","id":"test","links":[{"rel":"child","href":"ftp://files.example/catalog.json"}]}"#;
+    let server = catalog_server::Server::new(vec![catalog_server::Route::new("/catalog.json", body)]);
+    let command = format!(r#"stac.collections={{"url":"{}/catalog.json"}}"#, server.base);
+    let dir = super::TempDir::new("strict-stac");
+    let run = |args: &[&str]| super::command(&dir, args).output().unwrap();
+    let stopped = run(&["run", "--no-plugins", "--strict", "--cmd", &command]);
+    let error = String::from_utf8_lossy(&stopped.stderr);
+    assert_eq!(stopped.status.code(), Some(3), "{error}");
+    assert!(error.contains("dropped.catalog-link (1 notice)"), "{error}");
+    let allowed = run(&["run", "--no-plugins", "--strict", "--allow", "dropped.catalog-link", "--cmd", &command]);
+    assert!(allowed.status.success(), "{}", String::from_utf8_lossy(&allowed.stderr));
+}
+
 #[test]
 fn a_strict_run_stops_at_a_command_that_loses_data() {
     let out = cli(&[

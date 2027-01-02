@@ -1578,7 +1578,7 @@ pub(crate) fn extrude_tilted_with_opacity(
     }
     if let Some(own) = own_pm {
         let over = PixmapPaint { opacity, blend_mode: blend, ..PixmapPaint::default() };
-        pm.draw_pixmap(origin_x, origin_y, own.as_ref(), &over, Transform::identity(), None);
+        crate::color_blend::place_pixmap(&mut pm.as_mut(), origin_x, origin_y, own.as_ref(), &over);
     }
 }
 

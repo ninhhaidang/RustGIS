@@ -1,6 +1,6 @@
 //! RustGIS desktop app.
 //!
-//! `rustgis [project.rgis | data.geojson|csv|shp …] [--sample] [--backend dx12|vulkan|gl|metal]`
+//! `rustgis [project.rgis | data.geojson|csv|shp …] [setup.rgissetup] [--sample] [--backend dx12|vulkan|gl|metal]`
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![cfg_attr(not(target_os = "macos"), forbid(unsafe_code))]
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -65,6 +65,8 @@ mod prefs {
         SetAside(PathBuf),
         /// A setting couldn't be saved.
         NotSaved(String),
+        /// Settings another copy saved can't be read yet, and why: the window's stay meanwhile.
+        NotReadYet(String),
         /// The whole-read cap is queued for the next preference retry.
         ReadBudgetPending,
         /// Settings were saved without the lock other copies of RustGIS share, and why.
@@ -181,6 +183,7 @@ mod prefs {
                 &[("path", &path.display().to_string())],
             ),
             Notice::NotSaved(error) => fmt("Settings could not be saved reliably ({error}).", &[("error", error)]),
+            Notice::NotReadYet(error) => rustgis_ui_egui::settings_not_read_yet(error),
             Notice::ReadBudgetPending => rustgis_ui_egui::read_budget_save_pending(),
             Notice::Overtaken(1) => {
                 fmt("1 setting changed here wasn't saved: another copy of RustGIS saved it since, so that copy's value is kept.", &[])
@@ -226,7 +229,17 @@ mod prefs {
                 Err(error) => saved(Err(error)),
             })),
             retry_prefs: Some(Box::new(retry_saves)),
-            overtaken_prefs: Some(Box::new(rustgis_engine::prefs::take_overtaken)),
+            overtaken_prefs: Some(Box::new(|| {
+                rustgis_engine::prefs::read_overtaken().map(|read| read.map(Into::into)).map_err(|unread| {
+                    if unread.changed {
+                        log::warn!("settings another copy saved can't be read yet: {}", unread.error);
+                        notices().push(Notice::NotReadYet(unread.error));
+                    }
+                    rustgis_ui_egui::PrefsLeft::Failed
+                })
+            })),
+            read_pref: Some(Box::new(rustgis_engine::prefs::read_one)),
+            pref_waits: Some(Box::new(rustgis_engine::prefs::waits_to_be_read_again)),
             update_pref: Some(Box::new(|key: &str, value: &mut dyn FnMut(Option<&str>) -> Option<String>| {
                 use rustgis_engine::prefs::Updated;
                 use rustgis_ui_egui::PrefUpdate;
@@ -842,6 +855,20 @@ fn recovery_store(data: Option<std::path::PathBuf>) -> Result<Box<dyn rustgis_ui
     Ok(Box::new(store))
 }
 
+/// The files that are setups, and the others.
+fn setups_apart(files: Vec<&String>) -> (Vec<&String>, Vec<&String>) {
+    files.into_iter().partition(|f| rustgis_ui_egui::is_setup_file(f))
+}
+
+/// Opens the setups named on the command line (or double-clicked), before the app starts: the
+/// map it starts with is the setup's. The last one stays in use. Returns what didn't open.
+fn open_setups(app: &mut RustGisApp, setups: &[&String]) -> Vec<String> {
+    // What is said of them is shown as written, before the first frame sets the language.
+    rustgis_ui_egui::i18n::set_current(app.chosen_lang());
+    let from_here = |f: &&String| rustgis_engine::cmd::given_paths::in_shell(f);
+    setups.iter().filter_map(|f| app.run("ui.setup", json!({"open": from_here(f)})).err()).collect()
+}
+
 /// Opens the files named on the command line: a project or a project package as the project, any
 /// other file as data. Returns what didn't open, one message per file.
 fn open_files(app: &mut RustGisApp, files: &[&String]) -> Vec<String> {
@@ -984,8 +1011,9 @@ fn main() -> eframe::Result {
     #[cfg(target_os = "macos")]
     let (_documents, document_inbox) = macos_documents::Registration::install().map_err(|e| eframe::Error::AppCreation(e.into()))?;
     let backend = flag(&args, "--backend");
-    // Options and the value after `--backend` aren't files.
-    let files = file_arguments(&args);
+    // Options and the value after `--backend` aren't files. A setup isn't one to work on either:
+    // with nothing else named, the app starts as usual, with the setup.
+    let (setups, files) = setups_apart(file_arguments(&args));
     // Installed plugins, before the first session lists commands and tools.
     let plugin_errors = rustgis_engine::cmd::plugins::load_installed();
     // An unreadable argument was still an attempted file: start blank as for one that fails to open.
@@ -1042,6 +1070,9 @@ fn main() -> eframe::Result {
     app.watch_interface_thread();
     // Linked local files changed by another program are reported, with Reload Data (#1477).
     app.watch_files = true;
+    for e in open_setups(&mut app, &setups) {
+        eprintln!("rustgis: {e}");
+    }
     // Settings › Start-up; `--sample` still opens the sample.
     let blank = if args.iter().any(|a| a == "--sample") {
         Some(false)
@@ -1281,6 +1312,243 @@ mod tests {
         assert!(result.status.success() && out.contains("1 passed"), "{out}");
     }
 
+    /// A setting another copy saved meanwhile isn't put back to its default by one failed read of
+    /// the preferences: it waits, the failure said once, for the next read that works; one chosen
+    /// here meanwhile wins.
+    #[test]
+    fn a_failed_read_keeps_the_settings_another_copy_saved_waiting() {
+        // A child owns the settings directory and the process-wide settings state.
+        const CHILD: &str = "RUSTGIS_TEST_OVERTAKEN_READ";
+        if std::env::var_os(CHILD).is_some() {
+            let path = prefs::dir().unwrap().join(rustgis_engine::prefs::FILE);
+            std::fs::write(&path, r#"{"language":"en","start_project":"blank"}"#).unwrap();
+            let lock = std::fs::File::create(path.with_extension("json.lock")).unwrap();
+            lock.try_lock().unwrap();
+            let services = prefs::services();
+            services.save_pref.as_ref().unwrap()("language", "de");
+            services.save_pref.as_ref().unwrap()("start_project", "sample");
+            // The other copy picks French, and removes the start project.
+            std::fs::write(&path, r#"{"language":"fr"}"#).unwrap();
+            drop(lock);
+            assert_eq!(services.retry_prefs.as_ref().unwrap()(std::time::Duration::ZERO), None);
+            assert_eq!(prefs::take_notices(), [prefs::Notice::Overtaken(2)]);
+            let overtaken = services.overtaken_prefs.as_ref().unwrap();
+            // A folder in the file's place can't be read as one.
+            std::fs::rename(&path, path.with_extension("away")).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            assert!(matches!(overtaken(), Err(rustgis_ui_egui::PrefsLeft::Failed)));
+            assert!(matches!(overtaken(), Err(rustgis_ui_egui::PrefsLeft::Failed)));
+            let said = prefs::take_notices();
+            let [prefs::Notice::NotReadYet(why)] = said.as_slice() else { panic!("said once: {said:?}") };
+            assert!(prefs::text(&said[0]).ends_with("Trying again."));
+            // Only a read is left: nothing of this copy's that closing would lose.
+            assert_eq!(services.retry_prefs.as_ref().unwrap()(std::time::Duration::ZERO), None);
+            // A start project chosen here meanwhile, left to save while another copy saves: it is
+            // the setting, not what that copy stored.
+            let lock = std::fs::File::create(path.with_extension("json.lock")).unwrap();
+            lock.try_lock().unwrap();
+            services.save_pref.as_ref().unwrap()("start_project", "last");
+            drop(lock);
+            std::fs::remove_dir(&path).unwrap();
+            std::fs::rename(path.with_extension("away"), &path).unwrap();
+            let read = overtaken().unwrap().unwrap();
+            assert_eq!(((read.load)("language").as_deref(), (read.load)("start_project").as_deref()), (Some("fr"), Some("last")));
+            assert!(matches!(overtaken(), Ok(None)));
+            assert!(prefs::take_notices().is_empty(), "nothing more to say");
+            // A save that then fails with the same words is said: the failed read wasn't a save's.
+            prefs::saved(Err(why.clone()));
+            assert_eq!(prefs::take_notices(), [prefs::Notice::NotSaved(why.clone())]);
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("rustgis-overtaken-read-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _cleanup = TempDir(dir.clone());
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::a_failed_read_keeps_the_settings_another_copy_saved_waiting"])
+            .env("RUSTGIS_CONFIG_DIR", &dir)
+            .env("RUSTGIS_APP_DATA_DIR", &dir)
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&result.stdout);
+        assert!(result.status.success() && out.contains("1 passed"), "{out}");
+    }
+
+    /// In the window's frames, a setting chosen while the file couldn't be read, and still left to
+    /// save when the window first reads the file again (another copy holds the lock), doesn't go
+    /// over a save that copy then makes: that copy's value is kept, said, and read into the window.
+    #[test]
+    fn a_kept_choice_does_not_go_over_a_save_made_after_the_file_is_read_again() {
+        // A child owns the settings directory and the process-wide settings state.
+        const CHILD: &str = "RUSTGIS_TEST_KEPT_THEN_SAVED";
+        if std::env::var_os(CHILD).is_some() {
+            use std::cell::Cell;
+            use std::rc::Rc;
+            let path = prefs::dir().unwrap().join(rustgis_engine::prefs::FILE);
+            std::fs::write(&path, r#"{"last_project":"/en.rgis"}"#).unwrap();
+            let mut app = super::RustGisApp::with_sample().with_services(prefs::services());
+            let save = |app: &super::RustGisApp, value: &str| app.services.save_pref.as_ref().unwrap()("last_project", value);
+            let lock_path = path.with_extension("json.lock");
+            let lock = std::fs::File::create(&lock_path).unwrap();
+            lock.try_lock().unwrap();
+            save(&app, "/de.rgis");
+            // The other copy saves its own, and this window's change is dropped.
+            std::fs::write(&path, r#"{"last_project":"/fr.rgis"}"#).unwrap();
+            drop(lock);
+            assert_eq!(app.services.retry_prefs.as_ref().unwrap()(std::time::Duration::ZERO), None);
+            assert_eq!(prefs::take_notices(), [prefs::Notice::Overtaken(1)]);
+            // The file can't be read; another last project is chosen here.
+            std::fs::rename(&path, path.with_extension("away")).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            app.ui.last_project = Some("/it.rgis".into());
+            save(&app, "/it.rgis");
+            prefs::take_notices();
+            std::fs::remove_dir(&path).unwrap();
+            std::fs::rename(path.with_extension("away"), &path).unwrap();
+            // Readable again, while the other copy holds the lock.
+            let lock = std::fs::File::create(&lock_path).unwrap();
+            lock.try_lock().unwrap();
+            let real = app.services.overtaken_prefs.take().unwrap();
+            let read = Rc::new(Cell::new(false));
+            let seen = read.clone();
+            app.services.overtaken_prefs = Some(Box::new(move || {
+                let got = real();
+                seen.set(seen.get() || matches!(got, Ok(Some(_))));
+                got
+            }));
+            let ctx = egui::Context::default();
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !read.get() && std::time::Instant::now() < end {
+                std::thread::sleep(std::time::Duration::from_millis(20)); // test-wait: the window's retry delay.
+                app.logic(&ctx);
+            }
+            assert!(read.get(), "read again");
+            assert_eq!(app.ui.last_project.as_deref(), Some("/it.rgis"), "the choice made here kept");
+            // That copy then saves another, and lets go.
+            std::fs::write(&path, r#"{"last_project":"/es.rgis"}"#).unwrap();
+            drop(lock);
+            let mut said = Vec::new();
+            while app.ui.last_project.as_deref() != Some("/es.rgis") && std::time::Instant::now() < end {
+                std::thread::sleep(std::time::Duration::from_millis(20)); // test-wait: the window's retry delay.
+                app.logic(&ctx);
+                said.extend(prefs::take_notices());
+            }
+            assert_eq!(said, [prefs::Notice::Overtaken(1)]);
+            assert_eq!(app.ui.last_project.as_deref(), Some("/es.rgis"), "theirs read into the window");
+            assert_eq!(rustgis_engine::prefs::read().unwrap()["last_project"], "/es.rgis", "theirs kept");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("rustgis-kept-then-saved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _cleanup = TempDir(dir.clone());
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::a_kept_choice_does_not_go_over_a_save_made_after_the_file_is_read_again"])
+            .env("RUSTGIS_CONFIG_DIR", &dir)
+            .env("RUSTGIS_APP_DATA_DIR", &dir)
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&result.stdout);
+        assert!(result.status.success() && out.contains("1 passed"), "{out}");
+    }
+
+    /// Saved connections that couldn't be read as the app started are loaded once the file can be
+    /// read, and nothing is written over them meanwhile.
+    #[test]
+    fn connections_unread_at_the_start_are_loaded_later() {
+        // A child owns the settings directory and the process-wide settings state.
+        const CHILD: &str = "RUSTGIS_TEST_CONNECTIONS_UNREAD";
+        if std::env::var_os(CHILD).is_some() {
+            let path = prefs::dir().unwrap().join(rustgis_engine::prefs::FILE);
+            let stored = r#"{"connections":"{\"version\":1,\"next\":2,\"connections\":[{\"id\":\"c1\",\"kind\":\"wms\",\"name\":\"Mine\",\"address\":\"https://w.example/wms\"}]}"}"#;
+            let key = rustgis_engine::connections::PREF;
+            let stored = stored.replacen("connections", key, 1);
+            // A folder in the file's place can't be read as one.
+            std::fs::create_dir(&path).unwrap();
+            let mut app = super::RustGisApp::with_sample().with_services(prefs::services());
+            let ctx = egui::Context::default();
+            app.logic(&ctx);
+            assert!(app.session.connections.connections.is_empty());
+            std::fs::remove_dir(&path).unwrap();
+            std::fs::write(&path, &stored).unwrap();
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while app.session.connections.connections.is_empty() && std::time::Instant::now() < end {
+                std::thread::sleep(std::time::Duration::from_millis(20)); // test-wait: the window's retry delay.
+                app.logic(&ctx);
+            }
+            assert_eq!(app.session.connections.connections[0].name, "Mine");
+            let want: serde_json::Value = serde_json::from_str(&stored).unwrap();
+            assert_eq!(rustgis_engine::prefs::read().unwrap()[key], want[key], "as it was stored");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("rustgis-connections-unread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _cleanup = TempDir(dir.clone());
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::connections_unread_at_the_start_are_loaded_later"])
+            .env("RUSTGIS_CONFIG_DIR", &dir)
+            .env("RUSTGIS_APP_DATA_DIR", &dir)
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&result.stdout);
+        assert!(result.status.success() && out.contains("1 passed"), "{out}");
+    }
+
+    /// A setting chosen again in the window while another copy's value of it can't be read stays:
+    /// it is what the window has once the preferences can be read, and what they then hold.
+    #[test]
+    fn a_setting_chosen_while_another_copys_cant_be_read_stays_and_is_saved() {
+        // A child owns the settings directory and the process-wide settings state.
+        const CHILD: &str = "RUSTGIS_TEST_CHOSEN_WHILE_UNREAD";
+        if std::env::var_os(CHILD).is_some() {
+            let path = prefs::dir().unwrap().join(rustgis_engine::prefs::FILE);
+            std::fs::write(&path, r#"{"sharp_tiles":"on","ask_file_layers":"on"}"#).unwrap();
+            let mut app = super::RustGisApp::with_sample().with_services(prefs::services());
+            let lock = std::fs::File::create(path.with_extension("json.lock")).unwrap();
+            lock.try_lock().unwrap();
+            let save = |app: &super::RustGisApp, key: &str, value: &str| app.services.save_pref.as_ref().unwrap()(key, value);
+            save(&app, "sharp_tiles", "x");
+            save(&app, "ask_file_layers", "x");
+            std::fs::write(&path, r#"{"sharp_tiles":"off","ask_file_layers":"off"}"#).unwrap();
+            drop(lock);
+            assert_eq!(app.services.retry_prefs.as_ref().unwrap()(std::time::Duration::ZERO), None);
+            assert_eq!(prefs::take_notices(), [prefs::Notice::Overtaken(2)]);
+            std::fs::rename(&path, path.with_extension("away")).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            let ctx = egui::Context::default();
+            app.logic(&ctx);
+            assert!(app.ui.sharp_tiles && app.ui.ask_layers, "left as they are");
+            app.run("ui.sharpTiles", serde_json::json!({"on": true})).unwrap();
+            std::fs::remove_dir(&path).unwrap();
+            std::fs::rename(path.with_extension("away"), &path).unwrap();
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while app.ui.ask_layers && std::time::Instant::now() < end {
+                std::thread::sleep(std::time::Duration::from_millis(20)); // test-wait: the window's retry delay.
+                app.logic(&ctx);
+            }
+            assert!(app.ui.sharp_tiles && !app.ui.ask_layers, "chosen here, and the other copy's");
+            assert_eq!(rustgis_engine::prefs::read().unwrap()["sharp_tiles"], "on");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("rustgis-chosen-while-unread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _cleanup = TempDir(dir.clone());
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::a_setting_chosen_while_another_copys_cant_be_read_stays_and_is_saved"])
+            .env("RUSTGIS_CONFIG_DIR", &dir)
+            .env("RUSTGIS_APP_DATA_DIR", &dir)
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&result.stdout);
+        assert!(result.status.success() && out.contains("1 passed"), "{out}");
+    }
+
     #[test]
     fn malformed_preferences_keep_assistant_access_at_ask() {
         use rustgis_assistant::AssistantAccess;
@@ -1416,8 +1684,34 @@ mod tests {
         assert_eq!(flag(&["--backend".to_string()], "--backend"), None);
     }
 
+    /// Runs a test in a fresh instance of the test executable so sibling tests that spawn child
+    /// processes cannot inherit an open file lock across fork/exec while this test drops and
+    /// retakes it.
+    fn isolate_process_test(name: &str) -> bool {
+        const CHILD: &str = "RUSTGIS_ISOLATED_TEST";
+        if std::env::var(CHILD).as_deref() == Ok(name) {
+            return false;
+        }
+        let output =
+            std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", name]).env(CHILD, name).output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let mut summaries = stdout.lines().filter(|line| line.starts_with("test result:"));
+        let ran_one = summaries.next().is_some_and(|line| line.starts_with("test result: ok. 1 passed; 0 failed; 0 ignored;"))
+            && summaries.next().is_none();
+        assert!(
+            output.status.success() && ran_one,
+            "isolated test {name} failed ({}):\n{stdout}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        true
+    }
+
     #[test]
     fn a_run_that_did_not_close_says_the_command_it_was_running() {
+        if isolate_process_test("tests::a_run_that_did_not_close_says_the_command_it_was_running") {
+            return;
+        }
         let dir = std::env::temp_dir().join(format!("rustgis-running-crumb-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let _cleanup = TempDir(dir.clone());
@@ -1460,6 +1754,9 @@ mod tests {
 
     #[test]
     fn a_run_that_did_not_close_is_noticed_once() {
+        if isolate_process_test("tests::a_run_that_did_not_close_is_noticed_once") {
+            return;
+        }
         let dir = std::env::temp_dir().join(format!("rustgis-running-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         // Removed however the test ends (declared first, so dropped after the markers).
@@ -1508,6 +1805,49 @@ mod tests {
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(app.session.project.maps.len(), maps);
         assert!(app.session.path.is_none(), "a package opens unsaved, so Save asks where to write a project");
+    }
+
+    /// A setup named alone (or double-clicked) starts the app as usual, on the map the setup asks
+    /// for; one that can't be used says why, once, and the app starts without it.
+    #[test]
+    fn a_setup_on_the_command_line_is_what_the_app_starts_with() {
+        let dir = std::env::temp_dir().join(format!("rustgis-args-setup-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _cleanup = TempDir(dir.clone());
+        let lesson = dir.join("lesson1.RGISSETUP").display().to_string();
+        let setup = serde_json::json!({
+            "format": "rustgis-setup", "version": 1, "name": "Lesson 1",
+            "map": {"basemap": "blank", "projection": "EPSG:3035", "start": "blank"},
+        });
+        std::fs::write(&lesson, setup.to_string()).unwrap();
+        let bad = dir.join("bad.rgissetup").display().to_string();
+        std::fs::write(&bad, "{}").unwrap();
+        let data = "sites.csv".to_string();
+        assert_eq!(super::setups_apart(vec![&data, &lesson]), (vec![&lesson], vec![&data]));
+
+        let start = |file: &String| {
+            let mut app = super::RustGisApp::with_sample().with_services(Default::default());
+            let errors = super::open_setups(&mut app, &[file]);
+            app.start(&Default::default()).unwrap();
+            (app, errors)
+        };
+        let (app, errors) = start(&lesson);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(app.setup.name(), Some("Lesson 1"));
+        assert!(app.session.map().layers.is_empty(), "the setup starts with a blank map");
+        assert_eq!(app.session.map().basemap, rustgis_engine::map::Basemap::Blank);
+        assert_eq!(app.session.map().projection.code(), "EPSG:3035");
+
+        let (app, errors) = start(&bad);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(app.setup.name(), None);
+        assert!(!app.session.map().layers.is_empty(), "the sample, as without a setup");
+        assert_eq!(app.session.notices.iter().filter(|n| n.error).count(), 1);
+
+        // Not every shell reads `~` itself (cmd.exe, a quoted path): it is the home folder, as for a project.
+        let (_, errors) = start(&"~/no-such-lesson.rgissetup".to_string());
+        assert!(errors.len() == 1 && errors[0].contains("no-such-lesson.rgissetup") && !errors[0].contains('~'), "{errors:?}");
     }
 
     /// Data named before a project on the command line goes into the project, as data named after it does.

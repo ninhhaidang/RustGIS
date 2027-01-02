@@ -112,7 +112,9 @@ impl Geocoder {
                     Kind::Locatieserver => "/free",
                     Kind::Census => "/locations/onelineaddress",
                 };
-                u.strip_suffix(path).unwrap_or(u).to_string()
+                // One endpoint is taken off, not two: what is left may end in /api or /search.
+                let reverse = matches!(kind, Kind::Nominatim | Kind::Photon).then(|| u.strip_suffix("/reverse")).flatten();
+                reverse.or_else(|| u.strip_suffix(path)).unwrap_or(u).to_string()
             }
             None => match kind {
                 Kind::Nominatim => NOMINATIM.to_string(),
@@ -214,6 +216,36 @@ impl Geocoder {
                     encode(LOCATIESERVER_TYPES)
                 )
             }
+        }
+    }
+
+    /// The request for the address at a longitude and latitude. Only Nominatim and Photon are
+    /// asked for one.
+    pub fn reverse_url(&self, lon: f64, lat: f64) -> Result<String, String> {
+        match self.kind {
+            Kind::Nominatim => Ok(format!("{}/reverse?format=jsonv2&lat={lat:.6}&lon={lon:.6}", self.base)),
+            Kind::Photon => Ok(format!("{}/reverse?lon={lon:.6}&lat={lat:.6}&limit=1", self.base)),
+            Kind::Locatieserver | Kind::Census => Err("reverse geocoding needs nominatim or photon".into()),
+        }
+    }
+
+    /// The place in an answer to [`Geocoder::reverse_url`]; `None` when there is nothing there.
+    pub fn read_reverse(&self, bytes: &[u8]) -> Result<Option<Place>, String> {
+        let place = match self.kind {
+            // One place, or `{"error": "Unable to geocode"}` where it knows of none.
+            Kind::Nominatim => {
+                let v: Value = serde_json::from_slice(bytes).map_err(|_| "the geocoder's answer isn't JSON".to_string())?;
+                match v.get("error") {
+                    Some(e) if e.as_str() == Some("Unable to geocode") => return Ok(None),
+                    Some(_) => return Err("the geocoder reported an error".into()),
+                    None => Some(nominatim_place(&v).ok_or("the geocoder's answer has no usable position")?),
+                }
+            }
+            _ => self.read(bytes)?.places.into_iter().next(),
+        };
+        match place {
+            Some(p) if p.name.is_empty() => Err("the geocoder's answer has no address".into()),
+            p => Ok(p),
         }
     }
 
@@ -400,6 +432,15 @@ pub fn search_blocking(g: &Geocoder, query: &str, limit: usize) -> Result<Found,
     Ok(found)
 }
 
+/// The address at a point, waiting for the answer (as [`search_blocking`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn reverse_blocking(g: &Geocoder, lon: f64, lat: f64) -> Result<Option<Place>, String> {
+    g.check_fetch()?;
+    let url = g.reverse_url(lon, lat)?;
+    use crate::cache::{BLOCKING_TIMEOUT, MAX_DOWNLOAD, download_blocking_within};
+    g.read_reverse(&download_blocking_within(&url, MAX_DOWNLOAD, BLOCKING_TIMEOUT)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -425,6 +466,30 @@ mod tests {
         assert!(Geocoder::new(Some("google"), None).is_err());
         assert!(Geocoder::new(None, Some("file:///etc/passwd")).is_err());
         assert!(Geocoder::new(None, Some("http://169.254.169.254/")).is_err());
+    }
+
+    #[test]
+    fn reverse_requests_and_answers() {
+        let g = Geocoder::new(None, None).unwrap();
+        assert_eq!(
+            g.reverse_url(-0.1276, 51.5033).unwrap(),
+            "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=51.503300&lon=-0.127600"
+        );
+        let own = Geocoder::new(Some("photon"), Some("http://localhost:2322/reverse/")).unwrap();
+        assert_eq!(own.reverse_url(8.0, 47.0).unwrap(), "http://localhost:2322/reverse?lon=8.000000&lat=47.000000&limit=1");
+        // Only one suffix is an endpoint's: a proxy mounted under /api keeps it.
+        let proxied = Geocoder::new(Some("photon"), Some("https://geo.example/api/reverse")).unwrap();
+        assert_eq!(proxied.reverse_url(8.0, 47.0).unwrap(), "https://geo.example/api/reverse?lon=8.000000&lat=47.000000&limit=1");
+        assert!(Geocoder::new(Some("census"), None).unwrap().reverse_url(0.0, 0.0).is_err());
+        let p = g.read_reverse(br#"{"lat":"51.5","lon":"-0.1","display_name":"London"}"#).unwrap().unwrap();
+        assert_eq!((p.name.as_str(), p.lon, p.lat), ("London", -0.1, 51.5));
+        assert_eq!(g.read_reverse(br#"{"error":"Unable to geocode"}"#), Ok(None));
+        for bad in
+            [&br#"{"error":{"code":400}}"#[..], br#"{"lat":"1e400","lon":"0","display_name":"x"}"#, br#"{"lat":"1","lon":"1"}"#, b"<html>"]
+        {
+            assert!(g.read_reverse(bad).is_err(), "{}", String::from_utf8_lossy(bad));
+        }
+        assert_eq!(own.read_reverse(br#"{"features":[]}"#), Ok(None));
     }
 
     #[test]

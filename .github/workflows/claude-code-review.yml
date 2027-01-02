@@ -531,7 +531,7 @@ jobs:
             - Performance problems and obvious inefficiencies
             - Code quality, readability, naming, and maintainability
             - Adherence to the repository guidelines that apply to the changed files. Read `pr-context/AGENTS.md` and `pr-context/area-rules.json` first. Read each listed guideline under `pr-context/` whose directory contains a file touched by the diff, including old paths for deletions and renames. Any instruction changes proposed by the PR appear in the diff as review input.
-            - Twins the change missed. When the diff changes how one member of a family behaves, check whether the others need the same change, and say which you checked. The families: a format's read routes (`layer.addData` by path or linked, `layer.addDataBytes`, `layer.addDataText`, `layer.addDownload`, a zip, GDAL, DuckDB); the overlay tools in `crates/analysis/src/tools.rs`; the commands that add data or open a project (`layer.add*`, `service.add`, `project.open*`, `project.import*`); and a `#[cfg(target_arch = "wasm32")]` branch the diff changes and its desktop twin.
+            - Similar code the change missed: follow "Fix the same thing everywhere" in `pr-context/AGENTS.md`, and say which places you checked.
 
             Concentrate on the changed lines, but use repository context to judge whether they are correct. Report findings across a range of confidence levels, not only near-certain ones. It is fine to raise a well-reasoned concern even when you are not fully certain, as long as you state your confidence and reasoning. Skip pre-existing issues unrelated to this change.
 

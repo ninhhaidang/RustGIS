@@ -89,12 +89,12 @@ fn red_at(pm: &Pixmap, (x, y): (f64, f64)) -> bool {
 }
 
 fn shaped(filter: Option<&str>) -> FrameShape {
-    FrameShape::Layer { layer: "Area".into(), filter: filter.map(str::to_string), buffer: 0.0 }
+    FrameShape::Layer { layer: "Area".into(), filter: filter.map(str::to_string), buffer: 0.0, selected_only: false }
 }
 
 /// Shaped by all of "Area", grown by `buffer` mm.
 fn buffered(buffer: f64) -> FrameShape {
-    FrameShape::Layer { layer: "Area".into(), filter: None, buffer }
+    FrameShape::Layer { layer: "Area".into(), filter: None, buffer, selected_only: false }
 }
 
 const NO_BORDER: (Rgba, f64) = (FRAME_BORDER_COLOR, 0.0);
@@ -288,6 +288,73 @@ fn a_frames_own_outline_follows_the_layer_and_the_shape() {
         .expect("the third row");
     area.touch_geometry();
     assert_eq!(shown(&map, &buffered(0.0)), (false, false), "a square 20 mm wide, edited");
+}
+
+/// Only the selected features shape the frame when it asks for them (#5083), by the block's outline
+/// or its own, and it follows the selection though the layer's rows stay the same; a filter narrows
+/// them. With none, it is drawn as its rectangle, and says why.
+#[test]
+fn a_frame_shaped_by_the_selected_features_follows_the_selection() {
+    let selected = |filter: Option<&str>| FrameShape::Layer {
+        layer: "Area".into(),
+        filter: filter.map(str::to_string),
+        buffer: 0.0,
+        selected_only: true,
+    };
+    let select = |map: &mut Map, rows: &[usize]| map.layers.iter_mut().find(|l| l.name == "Area").unwrap().selection = rows.to_vec();
+    // The squares left and right of the middle; the second map's reach far past the frame, so it
+    // is cut to an outline of its own.
+    let near = vec![vec![square((-1.0, 0.0), 0.5)], vec![square((1.0, 0.0), 0.5)]];
+    let far = near.iter().cloned().chain([vec![square((-40.0, 0.0), 1.0)], vec![square((40.0, 0.0), 1.0)]]).collect();
+    for polygons in [near, far] {
+        let mut map = area_map(polygons);
+        // Whether the frame shows its map on the left square, on the right one, and in its corner.
+        let shown = |map: &Map, filter: Option<&str>| {
+            crate::approximations::take();
+            let pm = page(map.clone(), Coord::new(0.0, 0.0), selected(filter), NO_BORDER);
+            let said: Vec<_> = crate::approximations::take().into_iter().map(|n| n.text).collect();
+            ([(30.0, 50.0), (70.0, 50.0), (15.0, 15.0)].map(|at| !red_at(&pm, at)), said.join("; "))
+        };
+        let last = map.layers.iter().find(|l| l.name == "Area").unwrap().dataset.features.len() - 1;
+        for (rows, wanted) in
+            [(vec![0, last], [true, last == 1, false]), (vec![1], [false, true, false]), (vec![1, 0, 1], [true, true, false])]
+        {
+            select(&mut map, &rows);
+            assert_eq!(shown(&map, None).0, wanted, "{rows:?} of {}", last + 1);
+        }
+        assert_eq!(shown(&map, Some("n = 1")).0, [true, false, false], "the filter narrows them");
+        let (at, said) = shown(&map, Some("n = 9"));
+        assert_eq!(at, [true; 3]);
+        let why = "none of the selected features of 'Area' is a polygon with an area that the map draws and the filter picks";
+        assert!(said.contains(why), "{said}");
+        select(&mut map, &[]);
+        let (at, said) = shown(&map, None);
+        assert_eq!(at, [true; 3], "its rectangle");
+        assert!(said.contains("no feature of 'Area' is selected"), "{said}");
+    }
+}
+
+/// A frame shaped by the selected features doesn't highlight them (#5083): it is drawn as one whose
+/// filter picks the same features, with nothing selected. The map keeps its selection, and another
+/// frame its highlight.
+#[test]
+fn a_frame_shaped_by_the_selected_features_does_not_highlight_them() {
+    let map = |rows: &[usize]| {
+        let mut map = area_map(vec![vec![square((-1.0, 0.0), 0.5)], vec![square((1.0, 0.0), 0.5)]]);
+        map.layers.iter_mut().find(|l| l.name == "Area").unwrap().selection = rows.to_vec();
+        map
+    };
+    let selected = FrameShape::Layer { layer: "area".into(), filter: None, buffer: 1.0, selected_only: true };
+    let filtered = FrameShape::Layer { layer: "area".into(), filter: Some("n = 2".into()), buffer: 1.0, selected_only: false };
+    let drawn = |map: &mut Map, shape: &FrameShape| {
+        let l = frame_layout(Coord::new(0.0, 0.0), shape.clone(), NO_BORDER, 80.0);
+        render(&l, std::slice::from_mut(map), 96.0, &PageInfo::default()).unwrap()
+    };
+    let mut picked = map(&[1]);
+    let page = drawn(&mut picked, &selected);
+    assert!(page.data() == drawn(&mut map(&[]), &filtered).data());
+    assert_eq!(picked.layers.iter().find(|l| l.name == "Area").unwrap().selection, [1]);
+    assert!(page.data() != drawn(&mut picked, &filtered).data(), "a frame shaped otherwise highlights the selection");
 }
 
 /// A hole of the layer's own too small to stay open under an inward buffer, which would have widened
@@ -620,8 +687,12 @@ fn a_frame_its_polygons_cant_shape_is_drawn_as_its_rectangle_and_says_why() {
     };
     // A square round the frame, with a hole round it too: the frame shows only the hole.
     let holed = || area_map(vec![vec![square((0.0, 0.0), 5.0), square((0.0, 0.0), 3.0)]]);
-    let named =
-        |layer: &str, filter: Option<&str>| FrameShape::Layer { layer: layer.into(), filter: filter.map(str::to_string), buffer: 0.0 };
+    let named = |layer: &str, filter: Option<&str>| FrameShape::Layer {
+        layer: layer.into(),
+        filter: filter.map(str::to_string),
+        buffer: 0.0,
+        selected_only: false,
+    };
     for (map, center, shape, why) in [
         (one(), centre, named("Nowhere", None), "the frame's map has no layer named 'Nowhere'"),
         (one(), centre, named("Points", None), "'Points' isn't a polygon layer"),

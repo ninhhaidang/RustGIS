@@ -27,6 +27,32 @@ impl P<'_> {
         let v: Vec<Pos2> = pts.iter().map(|(x, y)| self.pt(*x, *y)).collect();
         self.p.add(Shape::closed_line(v, Stroke::new(self.w(w), c)));
     }
+    /// A closed outline through `pts` with every corner rounded to `radius` grid units
+    /// (quadratic corners; short sides clamp the radius). For rounded line-art icons.
+    fn rounded_closed(&self, pts: &[(f32, f32)], radius: f32, w: f32, c: Color32) {
+        let n = pts.len();
+        let dist = |a: (f32, f32), b: (f32, f32)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
+        let mut path: Vec<(f32, f32)> = Vec::with_capacity(n * 6 + 1);
+        for i in 0..n {
+            let prev = pts[(i + n - 1) % n];
+            let cur = pts[i];
+            let next = pts[(i + 1) % n];
+            let l1 = dist(prev, cur).max(1e-3);
+            let l2 = dist(next, cur).max(1e-3);
+            let r = radius.min(l1 * 0.45).min(l2 * 0.45);
+            let a = (cur.0 + (prev.0 - cur.0) / l1 * r, cur.1 + (prev.1 - cur.1) / l1 * r);
+            let b = (cur.0 + (next.0 - cur.0) / l2 * r, cur.1 + (next.1 - cur.1) / l2 * r);
+            for k in 0..=5 {
+                let t = k as f32 / 5.0;
+                let mt = 1.0 - t;
+                path.push((mt * mt * a.0 + 2.0 * mt * t * cur.0 + t * t * b.0, mt * mt * a.1 + 2.0 * mt * t * cur.1 + t * t * b.1));
+            }
+        }
+        if let Some(&first) = path.first() {
+            path.push(first);
+        }
+        self.line(&path, w, c);
+    }
     /// Convex fill.
     fn fill(&self, pts: &[(f32, f32)], c: Color32) {
         let v: Vec<Pos2> = pts.iter().map(|(x, y)| self.pt(*x, *y)).collect();
@@ -392,6 +418,17 @@ pub fn paint(painter: &Painter, r: Rect, name: &str, ink: Color32, accent: Color
                 0.0,
             );
             p.magnifier(12.5, 12.5, 5.0);
+        }
+        // A tilted pushpin outline (like the classic map pushpin): rounded diamond head,
+        // wide collar and a needle running to the lower-left. Monochrome ink strokes only —
+        // no fill or accent colour — matching the header's ×/line icons. The eight outline
+        // corners were derived by rotating an axis-aligned head+collar T-shape by 45°, so the
+        // two collar lobes and the head stay symmetric about the head-to-needle diagonal.
+        "pin" => {
+            let outline =
+                [(14.83, 3.23), (20.77, 9.17), (16.81, 13.13), (19.21, 15.54), (16.24, 18.51), (5.50, 7.76), (8.46, 4.79), (10.87, 7.19)];
+            p.rounded_closed(&outline, 1.7, 1.8, ink);
+            p.line(&[(10.87, 13.13), (3.23, 20.77)], 2.3, ink);
         }
         "measure" => {
             p.fill(&[(2.0, 15.0), (15.0, 2.0), (22.0, 9.0), (9.0, 22.0)], amber);
@@ -1478,6 +1515,7 @@ pub const ALL: &[&str] = &[
     "select_loc",
     "clear_sel",
     "zoom_sel",
+    "pin",
     "measure",
     "measure_area",
     "identify",

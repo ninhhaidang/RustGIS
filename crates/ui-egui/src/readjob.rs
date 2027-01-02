@@ -560,6 +560,8 @@ fn run_presented(
                 | "raster.scaled"
                 | "edit.previewShapeConversion"
                 | "layer.sizeBy"
+                | "layer.styleRoads"
+                | "map.checkColors"
                 | "analysis.lineOfSight"
                 | "profile.create"
                 | "profile.autoComplete"
@@ -745,6 +747,8 @@ pub fn admitted(app: &mut RustGisApp, ahead: reads::ReadAhead, relay: rustgis_as
             | "data.profile"
             | "data.explore"
             | "layer.sizeBy"
+            | "layer.styleRoads"
+            | "map.checkColors"
             | "analysis.route"
             | "analysis.simulate"
     )
@@ -886,7 +890,10 @@ fn called<'a>(command: &str, what: &'a str) -> &'a str {
         (true, "analysis.route") => tl_raw!("Network Analysis"),
         (true, "analysis.simulate") => tl_raw!("Simulation"),
         (true, "labels.report") => tl_raw!("Label Report"),
+        (true, "map.suggestScaleRanges") => tl_raw!("Suggest Visibility Ranges"),
         (true, "layer.sizeBy") => tl_raw!("Size by Field"),
+        (true, "layer.styleRoads") => tl_raw!("Roads by Type"),
+        (true, "map.checkColors") => tl_raw!("Check Map Colors"),
         (true, "cache.fill" | "cache.auto") => tl_raw!("Fill Cache"),
         (true, "plugin.prepare") => tl_raw!("Prepare Plugin Environment"),
         (true, "zarr.reduce") => tl_raw!("Summarise Zarr Over Time"),
@@ -905,6 +912,7 @@ fn called<'a>(command: &str, what: &'a str) -> &'a str {
         (true, "style.apply") => tl_raw!("Apply Style"),
         (true, "layer.pasteSymbology") => tl_raw!("Paste Symbology"),
         (true, "style.importQgis") => tl_raw!("Import QGIS Style"),
+        (true, "project.importArcgisPro") => tl_raw!("Import ArcGIS Pro Layers"),
         (true, "project.importQgis") => tl_raw!("Import QGIS Project"),
         (true, "service.add") => tl_raw!("Add Service Layer"),
         (true, "service.layers") => tl_raw!("List Service Layers"),
@@ -1012,7 +1020,14 @@ fn placed(app: &RustGisApp, asked: &Asked) -> Result<Value, Gone> {
     // project-wide, and sign-in and a plugin's environment own no map.
     if !matches!(
         asked.command,
-        "project.importQgis" | "project.open" | "offline.keepRows" | "ee.signIn" | "cache.fill" | "cache.auto" | "plugin.prepare"
+        "project.importArcgisPro"
+            | "project.importQgis"
+            | "project.open"
+            | "offline.keepRows"
+            | "ee.signIn"
+            | "cache.fill"
+            | "cache.auto"
+            | "plugin.prepare"
     ) && app.session.map().instance_id() != asked.map
     {
         return Err(Gone::Map);
@@ -3845,6 +3860,30 @@ mod tests {
         assert!(app.session.map().layer_by_name("Cities").unwrap().labels.enabled);
     }
 
+    /// The colour check runs on a thread of its own, asked for directly or by a script's line.
+    #[test]
+    fn colours_are_checked_on_the_worker_and_nothing_changes() {
+        let mut app = RustGisApp::with_sample();
+        let id = app.session.map().layer_by_name("Countries").unwrap().id;
+        app.session.run("layer.symbology", &json!({"layer": id, "type": "unique", "field": "continent", "ramp": "Ember"})).unwrap();
+        app.session.active_layer = Some(id);
+        app.reads_off_frame = true;
+        let (mark, undo) = (app.session.notice_mark(), app.session.undo_depth());
+        let started = app.run_by_user("map.checkColors", Value::Null).unwrap();
+        assert_eq!(started["started"], "Check Map Colors");
+        landed(&mut app, 60);
+        let said = app.session.notices_since(mark);
+        assert!(said.iter().any(|n| n.text.starts_with("Check Map Colors: ")), "{said:?}");
+        let script = json!({"script": "map.checkColors {\"layer\": \"Countries\"}"});
+        assert_eq!(app.run_by_user("script.run", script).unwrap()["started"], "Run Script");
+        let reply = crate::Slot::default();
+        app.reads.job.as_mut().unwrap().asked.then = Some(Completion::Arrived(reply.clone()));
+        landed(&mut app, 60);
+        let Some(Landed::Ran(Ok(answer))) = reply.lock().unwrap().take() else { panic!("the script did not land") };
+        assert!(answer["ran"][0]["result"]["problemCount"].is_u64(), "{answer}");
+        assert_eq!(app.session.undo_depth(), undo);
+    }
+
     #[test]
     fn labels_report_runs_on_the_worker_and_refuses_when_worker_cannot_start() {
         let mut app = RustGisApp::with_sample();
@@ -3860,6 +3899,22 @@ mod tests {
         app.reads.fail_spawn = true;
         let error = app.run_by_user("labels.report", json!({"layer": "Cities"})).unwrap_err();
         assert!(error.contains("background worker could not start"), "{error}");
+    }
+
+    #[test]
+    fn suggested_scale_ranges_are_measured_on_the_worker_and_change_nothing() {
+        let mut app = RustGisApp::with_sample();
+        app.reads_off_frame = true;
+        let layers = app.session.map().layers.len();
+        let (mark, undo) = (app.session.notice_mark(), app.session.undo_depth());
+        let started = app.run_by_user("map.suggestScaleRanges", Value::Null).unwrap();
+        assert_eq!(started["started"], "Suggest Visibility Ranges");
+        landed(&mut app, 60);
+        let said = app.session.notices_since(mark);
+        let end = format!("of {layers} layers");
+        assert!(said.iter().any(|n| n.text.starts_with("Suggest Visibility Ranges: ") && n.text.ends_with(&end)), "{said:?}");
+        assert_eq!(app.session.undo_depth(), undo);
+        assert!(app.session.map().layers.iter().all(|l| l.min_scale.is_none() && l.max_scale.is_none()));
     }
 
     #[test]

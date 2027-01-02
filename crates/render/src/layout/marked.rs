@@ -1,7 +1,7 @@
 //! A layout text as it is drawn, its lines in one look or, its marks read (#5198), in several.
 
 use super::*;
-use rustgis_map::layout::{MarkLook, MarkedPart, read_markup};
+use rustgis_map::layout::{MARK_SIZE, MarkLook, MarkedPart, read_markup};
 use std::ops::Range;
 
 /// Where a part of a line ends, in bytes, and its look.
@@ -21,11 +21,35 @@ pub(crate) struct DrawnText {
     pub(crate) looks: Vec<Vec<PartLook>>,
     /// The looks of the parts with letters after the last of the lines, where the wrap stopped.
     pub(crate) rest: Vec<MarkLook>,
+    /// The text's size in points, which a part's own is a share of.
+    size: f32,
 }
 
 impl DrawnText {
     pub(crate) fn words(&self) -> Words<'_> {
-        Words { s: &self.s, spread: &self.spread, looks: &self.looks }
+        Words { spread: &self.spread, ..Words::of(&self.s, &self.looks, self.size) }
+    }
+
+    /// `text`, its line `i`.
+    pub(crate) fn line<'a>(&'a self, i: usize, text: &'a str) -> Line<'a> {
+        Line::new(text, self.looks.get(i), self.size)
+    }
+
+    /// `line`, a part of a line, as a text of its own: as tall as its own largest part.
+    pub(crate) fn of_part(line: Line, spread: bool) -> DrawnText {
+        let mut end = 0;
+        let looks = line.parts().map(|(part, look)| {
+            end += part.len();
+            (end, look)
+        });
+        let looks = if line.looks.is_empty() { Vec::new() } else { vec![looks.collect()] };
+        DrawnText { s: line.text.into(), spread: vec![spread], looks, rest: Vec::new(), size: line.size }
+    }
+
+    /// `s` at `size` points, without marks.
+    #[cfg(test)]
+    pub(crate) fn plain(s: &str, size: f64) -> DrawnText {
+        DrawnText { s: s.into(), spread: Vec::new(), looks: Vec::new(), rest: Vec::new(), size: size as f32 }
     }
 }
 
@@ -35,18 +59,25 @@ pub(crate) struct Words<'a> {
     pub(crate) s: &'a str,
     spread: &'a [bool],
     looks: &'a [Vec<PartLook>],
+    size: f32,
 }
 
 impl<'a> Words<'a> {
     /// Lines in the text's own look, none spread.
     #[cfg(test)]
     pub(crate) fn plain(s: &'a str) -> Words<'a> {
-        Words { s, spread: &[], looks: &[] }
+        Words::of(s, &[], 1.0)
+    }
+
+    /// The lines `s` of a text of `size` points, the looks of each one's parts by index, none
+    /// spread.
+    pub(crate) fn of(s: &'a str, looks: &'a [Vec<PartLook>], size: f32) -> Words<'a> {
+        Words { s, spread: &[], looks, size }
     }
 
     /// Each line, and whether it is to be spread.
     pub(crate) fn lines(self) -> impl Iterator<Item = (Line<'a>, bool)> {
-        self.s.lines().enumerate().map(move |(i, l)| (Line::new(l, self.looks.get(i)), self.spread.get(i) == Some(&true)))
+        self.s.lines().enumerate().map(move |(i, l)| (Line::new(l, self.looks.get(i), self.size), self.spread.get(i) == Some(&true)))
     }
 }
 
@@ -58,12 +89,18 @@ pub(crate) struct Line<'a> {
     looks: &'a [PartLook],
     /// Where `text` starts in the whole line.
     from: usize,
+    /// The text's size in points.
+    size: f32,
+    /// Where the letters the whole line draws ([`text::MAX_LINE_CHARS`]) end in it.
+    drawn: usize,
 }
 
 /// A part of a line in one look, where [`Line::pieces`] draws it.
 pub(crate) struct Piece<'a> {
     pub(crate) text: &'a str,
     pub(crate) face: text::Face,
+    /// Its letters' size in pixels.
+    pub(crate) px: f32,
     /// Its own colour; none, the text's.
     pub(crate) color: Option<Rgba>,
     /// Where its pen starts, in pixels from the line's.
@@ -73,8 +110,38 @@ pub(crate) struct Piece<'a> {
 }
 
 impl<'a> Line<'a> {
-    pub(crate) fn new(text: &'a str, looks: Option<&'a Vec<PartLook>>) -> Line<'a> {
-        Line { text, looks: looks.map_or(&[], Vec::as_slice), from: 0 }
+    /// A line of a text of `size` points.
+    pub(crate) fn new(text: &'a str, looks: Option<&'a Vec<PartLook>>, size: f32) -> Line<'a> {
+        let drawn = looks.and_then(|_| text.char_indices().nth(text::MAX_LINE_CHARS)).map_or(text.len(), |(at, _)| at);
+        Line { text, looks: looks.map_or(&[], Vec::as_slice), from: 0, size, drawn }
+    }
+
+    /// How many times the text's size the part of `look` is.
+    pub(crate) fn scale_of(self, look: MarkLook) -> f32 {
+        let within = |size: f32| size.clamp(*MARK_SIZE.start(), *MARK_SIZE.end());
+        look.size.map_or(1.0, |own| within(own) / within(self.size))
+    }
+
+    /// How many times the text's size each part of the whole line is that gives it its height: those
+    /// with a letter it draws, or, in an empty line, all.
+    fn scales(self) -> impl Iterator<Item = f32> {
+        let mut start = 0;
+        let counted = self.looks.iter().filter(move |&&(end, _)| {
+            let from = std::mem::replace(&mut start, end);
+            self.drawn == 0 || (from < end && from < self.drawn)
+        });
+        counted.map(move |&(_, look)| self.scale_of(look))
+    }
+
+    /// Whether a part of the whole line ([`Line::scales`]) is in another size than the text's.
+    pub(crate) fn resized(self) -> bool {
+        self.scales().any(|scale| scale != 1.0)
+    }
+
+    /// How many times as tall as a line in the text's size the whole line is: by its largest part
+    /// with a letter it draws, or, in an empty line, by its largest.
+    pub(crate) fn scale(self) -> f32 {
+        self.scales().reduce(f32::max).unwrap_or(1.0)
     }
 
     /// The part of this line at `range`, in bytes.
@@ -94,10 +161,12 @@ impl<'a> Line<'a> {
         whole.into_iter().chain(marked)
     }
 
-    /// Its parts as they are drawn at `px` pixels in a text of `face` with `spacing` pixels between
-    /// its letters: each after the one before it, on one baseline.
+    /// Its parts as they are drawn in a text of `px` pixels and `face` with `spacing` pixels between
+    /// its letters: each after the one before it, on one baseline, that of a line as tall as its
+    /// largest part ([`Line::scale`]).
     pub(crate) fn pieces(self, px: f32, face: text::Face, spacing: f32) -> impl Iterator<Item = Piece<'a>> {
         let one = self.looks.is_empty();
+        let tall = px * self.scale();
         let (mut pen, mut room) = (0.0, text::MAX_LINE_CHARS);
         self.parts().map(move |(text, look)| {
             // A line draws so many characters whatever its parts, so none is left out before one
@@ -105,8 +174,9 @@ impl<'a> Line<'a> {
             let text = if one { text } else { text.char_indices().nth(room).map_or(text, |(i, _)| &text[..i]) };
             room -= if one { 0 } else { text.chars().count() };
             let own = text::Face { bold: face.bold || look.bold, italic: face.italic || look.italic, ..face };
-            let down = if own == face { 0.0 } else { text::styled_base(px, face) - text::styled_base(px, own) };
-            let piece = Piece { text, face: own, color: look.color, pen, down };
+            let px = px * self.scale_of(look);
+            let down = if own == face && px == tall { 0.0 } else { text::styled_base(tall, face) - text::styled_base(px, own) };
+            let piece = Piece { text, face: own, px, color: look.color, pen, down };
             if !one {
                 pen += text::styled_advance(text, px, own, spacing);
             }
@@ -116,7 +186,7 @@ impl<'a> Line<'a> {
 
     /// [`text::styled_advance`] of the line.
     pub(crate) fn advance(self, px: f32, face: text::Face, spacing: f32) -> f32 {
-        self.pieces(px, face, spacing).last().map_or(0.0, |p| p.pen + text::styled_advance(p.text, px, p.face, spacing))
+        self.pieces(px, face, spacing).last().map_or(0.0, |p| p.pen + text::styled_advance(p.text, p.px, p.face, spacing))
     }
 
     /// [`text::styled_bounds`] of the line.
@@ -129,7 +199,7 @@ impl<'a> Line<'a> {
         self.pieces(px, face, spacing)
             .filter(|p| shows(p.color))
             .filter_map(|p| {
-                let ink = text::styled_bounds(p.text, px, p.face, spacing)?;
+                let ink = text::styled_bounds(p.text, p.px, p.face, spacing)?;
                 Rect::from_ltrb(ink.left() + p.pen, ink.top() + p.down, ink.right() + p.pen, ink.bottom() + p.down)
             })
             .reduce(around)
@@ -208,7 +278,7 @@ pub(crate) fn drawn_text(
 ) -> DrawnText {
     if !markup {
         let (s, spread) = drawn_lines(filled(t), case, wrap, width_mm, size, style);
-        return DrawnText { s, spread, looks: Vec::new(), rest: Vec::new() };
+        return DrawnText { s, spread, looks: Vec::new(), rest: Vec::new(), size: size as f32 };
     }
     let parts = filled_parts(t, filled);
     let (mut s, mut looks) = (String::new(), Vec::new());
@@ -226,7 +296,7 @@ pub(crate) fn drawn_text(
         let (px, spacing) = wrap_px(size, style);
         let measure = |line: &[Range<usize>]| {
             let (text, looks) = (crate::report::joined(&s, line), line_looks(&looks, line));
-            let (lo, hi) = Line::new(&text, Some(&looks)).extent(px, style.face, spacing);
+            let (lo, hi) = Line::new(&text, Some(&looks), size as f32).extent(px, style.face, spacing);
             f64::from(if style.align == TextAlign::Left { hi } else { hi - lo })
         };
         crate::report::wrap_ranges(&s, width_mm * WRAP_PX_PER_MM, measure, MAX_TEXT_LINES)
@@ -259,6 +329,7 @@ pub(crate) fn drawn_text(
         s: drawn,
         spread: if style.justify { lines.iter().map(|(_, broken)| *broken).collect() } else { Vec::new() },
         looks: lines.iter().map(|(line, _)| line_looks(&looks, line)).collect(),
+        size: size as f32,
     }
 }
 

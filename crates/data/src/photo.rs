@@ -15,6 +15,8 @@ pub const MAX_BYTES: usize = 64 << 20;
 const MAX_ENTRIES: usize = 1000;
 /// JPEG segments looked at before the image data, at most.
 const MAX_SEGMENTS: usize = 256;
+/// The 35 mm frame's diagonal, used to derive the oriented horizontal frame width.
+const FRAME_DIAGONAL_35_MM: f64 = 43.27;
 
 /// What a photo's EXIF says.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -25,6 +27,10 @@ pub struct Exif {
     pub altitude: Option<f64>,
     /// Which way the camera faced, degrees from north.
     pub direction: Option<f64>,
+    /// Whether `direction` uses true or magnetic north.
+    pub direction_ref: Option<String>,
+    /// The 35 mm equivalent focal length, as `FocalLengthIn35mmFilm` says.
+    pub focal_length_35mm: Option<u16>,
     /// When it was taken (`YYYY-MM-DD HH:MM:SS`, the camera's clock), else the GPS time (UTC).
     pub time: Option<String>,
     pub make: Option<String>,
@@ -311,6 +317,7 @@ pub(crate) fn read_exif_block(block: &[u8]) -> Option<Exif> {
     if let Some(exif) = t.pointer(&ifd0, 0x8769) {
         let es = t.entries(exif);
         x.time = find(&es, 0x9003).and_then(|e| t.ascii(e)).and_then(tidy);
+        x.focal_length_35mm = find(&es, 0xA405).filter(|e| e.ty == 3 && e.count == 1).and_then(|e| t.short(e)).filter(|mm| *mm > 0);
     }
     if x.time.is_none() {
         x.time = find(&ifd0, 0x0132).and_then(|e| t.ascii(e)).and_then(tidy);
@@ -349,6 +356,12 @@ pub(crate) fn read_exif_block(block: &[u8]) -> Option<Exif> {
             let below = find(&es, 0x0005).and_then(|e| t.short(e)) == Some(1);
             if below { -a } else { a }
         });
+        x.direction_ref =
+            find(&es, 0x0010).filter(|e| e.ty == 2 && e.count == 2).and_then(|e| match block.get(e.at..e.at.checked_add(2)?)? {
+                b"T\0" => Some("true".to_string()),
+                b"M\0" => Some("magnetic".to_string()),
+                _ => None,
+            });
         x.direction = find(&es, 0x0011).and_then(|e| t.rational(e, 0)).filter(|d| (0.0..=360.0).contains(d));
         if x.time.is_none() {
             let date = find(&es, 0x001D).and_then(|e| t.ascii(e));
@@ -364,6 +377,11 @@ pub(crate) fn read_exif_block(block: &[u8]) -> Option<Exif> {
 /// A JPEG's thumbnail, at most [`THUMB_SIZE`] pixels a side and turned as its EXIF says, as a
 /// `data:image/jpeg;base64,…` address (kept with the feature, so a project needs no other file).
 pub fn thumbnail(bytes: &[u8], orientation: u16) -> crate::Result<String> {
+    thumbnail_with_dimensions(bytes, orientation).map(|(thumbnail, _)| thumbnail)
+}
+
+/// A photo's thumbnail and its stored pixel dimensions, before EXIF orientation.
+fn thumbnail_with_dimensions(bytes: &[u8], orientation: u16) -> crate::Result<(String, (u32, u32))> {
     let bad = |e: image::ImageError| crate::DataError::Format(format!("the photo: {e}"));
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Jpeg);
     let mut limits = image::Limits::default();
@@ -375,7 +393,10 @@ pub fn thumbnail(bytes: &[u8], orientation: u16) -> crate::Result<String> {
     limits.max_image_height = Some(side);
     limits.max_alloc = Some(alloc);
     reader.limits(limits);
-    let img = reader.decode().map_err(bad)?.thumbnail(THUMB_SIZE, THUMB_SIZE);
+    let (img, dimensions) = {
+        let original = reader.decode().map_err(bad)?;
+        (original.thumbnail(THUMB_SIZE, THUMB_SIZE), (original.width(), original.height()))
+    };
     let img = match orientation {
         2 => img.fliph(),
         3 => img.rotate180(),
@@ -388,12 +409,33 @@ pub fn thumbnail(bytes: &[u8], orientation: u16) -> crate::Result<String> {
     };
     let mut out = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 70).encode_image(&img.to_rgb8()).map_err(bad)?;
-    Ok(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(out)))
+    Ok((format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(out)), dimensions))
 }
+
+/// Horizontal field of view from the 35 mm equivalent focal length and oriented frame width.
+/// The 35 mm frame's 43.27 mm diagonal is scaled by the photo's oriented width-to-diagonal ratio.
+fn horizontal_view_angle(focal_length_35mm: Option<u16>, orientation: u16, dimensions: (u32, u32)) -> Option<f64> {
+    let focal_length = f64::from(focal_length_35mm.filter(|mm| *mm > 0)?);
+    let (mut width, mut height) = dimensions;
+    if matches!(orientation, 5..=8) {
+        std::mem::swap(&mut width, &mut height);
+    }
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let width = f64::from(width);
+    let height = f64::from(height);
+    let frame_width = FRAME_DIAGONAL_35_MM * width / width.hypot(height);
+    let angle = 2.0 * (frame_width / (2.0 * focal_length)).atan().to_degrees();
+    (0.0..180.0).contains(&angle).then_some(angle)
+}
+
+/// The columns added when another photo joins a layer saved without view metadata.
+pub const VIEW_FIELDS: [(&str, FieldType); 2] = [("view_angle", FieldType::Double), ("direction_ref", FieldType::Text)];
 
 /// The fields of a photo layer.
 pub fn fields() -> Vec<Field> {
-    vec![
+    let mut fields = vec![
         Field::new("name", FieldType::Text),
         Field::new("file", FieldType::Text),
         Field::new("time", FieldType::Text),
@@ -401,12 +443,21 @@ pub fn fields() -> Vec<Field> {
         Field::new("direction", FieldType::Double),
         Field::new("camera", FieldType::Text),
         Field::new("thumbnail", FieldType::Text),
-    ]
+    ];
+    fields.extend(VIEW_FIELDS.map(|(name, ty)| Field::new(name, ty)));
+    fields
 }
 
-/// Whether a dataset is a photo layer (its fields are [`fields`]), so more photos can join it.
+/// Only the complete current or pre-view schema can take another photo.
 pub fn is_photo_layer(ds: &Dataset) -> bool {
-    ds.geometry_type == GeometryType::Point && ds.fields == fields()
+    if ds.geometry_type != GeometryType::Point {
+        return false;
+    }
+    let mut expected = fields();
+    if ds.fields.len() < expected.len() {
+        expected.truncate(expected.len().saturating_sub(VIEW_FIELDS.len()));
+    }
+    ds.fields == expected
 }
 
 /// A photo as a feature of a photo layer, or why it isn't one (no GPS position, unreadable).
@@ -419,7 +470,8 @@ pub fn feature(file: &str, bytes: &[u8], id: u64) -> std::result::Result<Feature
         let why = if x.gps_unreadable { "its GPS position could not be read" } else { "no GPS position" };
         format!("{file}: {why}")
     })?;
-    let thumb = thumbnail(bytes, x.orientation).map_err(|e| format!("{file}: {e}"))?;
+    let (thumb, dimensions) = thumbnail_with_dimensions(bytes, x.orientation).map_err(|e| format!("{file}: {e}"))?;
+    let view_angle = horizontal_view_angle(x.focal_length_35mm, x.orientation, dimensions);
     let leaf = file.rsplit(['/', '\\']).next().unwrap_or(file);
     let stem = leaf.rsplit_once('.').map(|(s, _)| s).unwrap_or(leaf);
     let camera = match (&x.make, &x.model) {
@@ -441,6 +493,8 @@ pub fn feature(file: &str, bytes: &[u8], id: u64) -> std::result::Result<Feature
             num(x.direction),
             text(camera),
             Value::Text(thumb),
+            num(view_angle),
+            text(x.direction_ref),
         ],
     ))
 }
@@ -530,9 +584,20 @@ pub fn read(name: &str, photos: &[(String, Vec<u8>)]) -> (Dataset, ReadReport) {
 }
 
 /// A small JPEG with an EXIF block, for tests: a little-endian or big-endian TIFF with IFD0 (make, model,
-/// orientation, pointers), an Exif IFD (the time) and a GPS IFD.
+/// orientation, pointers), an Exif IFD (time and actual focal length) and a GPS IFD. It has no 35 mm equivalent or direction reference.
 #[doc(hidden)]
 pub fn example(le: bool, lat: (f64, &str), lon: (f64, &str)) -> Vec<u8> {
+    example_with_camera(le, lat, lon, 1, None, None)
+}
+
+fn example_with_camera(
+    le: bool,
+    lat: (f64, &str),
+    lon: (f64, &str),
+    orientation: u16,
+    focal_length_35mm: Option<(u16, u16)>,
+    direction_ref: Option<char>,
+) -> Vec<u8> {
     let w16 = |v: u16| if le { v.to_le_bytes() } else { v.to_be_bytes() };
     let w32 = |v: u32| if le { v.to_le_bytes() } else { v.to_be_bytes() };
     let mut t: Vec<u8> = if le { b"II*\0".to_vec() } else { b"MM\0*".to_vec() };
@@ -541,9 +606,9 @@ pub fn example(le: bool, lat: (f64, &str), lon: (f64, &str)) -> Vec<u8> {
     let ifd0 = 8usize;
     let ifd0_len = 2 + 6 * 12 + 4;
     let exif = ifd0 + ifd0_len;
-    let exif_len = 2 + 12 + 4;
+    let exif_len = 2 + (2 + focal_length_35mm.is_some() as usize) * 12 + 4;
     let gps = exif + exif_len;
-    let gps_len = 2 + 7 * 12 + 4;
+    let gps_len = 2 + (7 + direction_ref.is_some() as usize) * 12 + 4;
     let mut data_at = gps + gps_len;
     let mut data: Vec<u8> = Vec::new();
     let mut put = |bytes: &[u8], data: &mut Vec<u8>| {
@@ -564,6 +629,7 @@ pub fn example(le: bool, lat: (f64, &str), lon: (f64, &str)) -> Vec<u8> {
     let model = put(b"NIKON COOLPIX P6000\0", &mut data);
     let time = put(b"2008:10:22 16:29:49\0", &mut data);
     let rat = |v: &[(u32, u32)]| v.iter().flat_map(|(n, d)| [w32(*n), w32(*d)]).flatten().collect::<Vec<u8>>();
+    let focal_length = put(&rat(&[(50, 10)]), &mut data);
     let dms = |deg: f64| {
         let d = deg.trunc();
         let m = ((deg - d) * 60.0).trunc();
@@ -584,23 +650,32 @@ pub fn example(le: bool, lat: (f64, &str), lon: (f64, &str)) -> Vec<u8> {
     ifd.extend(entry(0x010F, 2, 6, w32(make)));
     ifd.extend(entry(0x0110, 2, 20, w32(model)));
     let mut o = [0u8; 4];
-    o[0] = w16(1)[0];
-    o[1] = w16(1)[1];
+    o[0] = w16(orientation)[0];
+    o[1] = w16(orientation)[1];
     ifd.extend(entry(0x0112, 3, 1, o));
     ifd.extend(entry(0x8769, 4, 1, w32(exif as u32)));
     ifd.extend(entry(0x8825, 4, 1, w32(gps as u32)));
     ifd.extend(entry(0x9999, 1, 1, [0; 4]));
     ifd.extend(w32(0));
-    ifd.extend(w16(1));
+    ifd.extend(w16(2 + focal_length_35mm.is_some() as u16));
     ifd.extend(entry(0x9003, 2, 20, w32(time)));
+    ifd.extend(entry(0x920A, 5, 1, w32(focal_length)));
+    if let Some((mm, ty)) = focal_length_35mm {
+        let mut value = [0; 4];
+        value[..2].copy_from_slice(&w16(mm));
+        ifd.extend(entry(0xA405, ty, 1, value));
+    }
     ifd.extend(w32(0));
-    ifd.extend(w16(7));
+    ifd.extend(w16(7 + direction_ref.is_some() as u16));
     ifd.extend(entry(0x0001, 2, 2, ref4(lat.1)));
     ifd.extend(entry(0x0002, 5, 3, w32(la)));
     ifd.extend(entry(0x0003, 2, 2, ref4(lon.1)));
     ifd.extend(entry(0x0004, 5, 3, w32(lo)));
     ifd.extend(entry(0x0005, 1, 1, [0; 4]));
     ifd.extend(entry(0x0006, 5, 1, w32(alt)));
+    if let Some(reference) = direction_ref {
+        ifd.extend(entry(0x0010, 2, 2, ref4(&reference.to_string())));
+    }
     ifd.extend(entry(0x0011, 5, 1, w32(dir)));
     ifd.extend(w32(0));
     t.extend(ifd);
@@ -639,6 +714,62 @@ mod tests {
         let x = read_exif(&example(true, (33.9, "S"), (151.2, "W"))).unwrap();
         let (lon, lat) = x.position.unwrap();
         assert!(lat < 0.0 && lon < 0.0);
+    }
+
+    #[test]
+    fn reads_photo_view_angle_and_direction_reference() {
+        for le in [true, false] {
+            let bytes = example_with_camera(le, (43.4, "N"), (11.8, "E"), 1, Some((26, 3)), Some('T'));
+            let photo = feature("camera.jpg", &bytes, 0).unwrap();
+            assert!(matches!(photo.attrs.get(4), Some(Value::Float(270.5))), "direction remains as EXIF wrote it");
+            assert!(
+                matches!(photo.attrs.get(7), Some(Value::Float(angle)) if (*angle - 67.3).abs() < 0.2),
+                "landscape 4:3 angle: {:?}",
+                photo.attrs.get(7)
+            );
+            assert_eq!(photo.attrs.get(8), Some(&Value::Text("true".into())));
+        }
+
+        // EXIF orientations 2–4 retain the stored width; 5–8 turn the frame and use its former height.
+        for (orientation, expected) in [(2, 67.3), (3, 67.3), (4, 67.3), (5, 53.1), (6, 53.1), (7, 53.1), (8, 53.1)] {
+            let bytes = example_with_camera(true, (43.4, "N"), (11.8, "E"), orientation, Some((26, 3)), Some('M'));
+            let photo = feature("camera.jpg", &bytes, 0).unwrap();
+            assert!(
+                matches!(photo.attrs.get(7), Some(Value::Float(angle)) if (*angle - expected).abs() < 0.2),
+                "orientation {orientation}: {:?}",
+                photo.attrs.get(7)
+            );
+            assert_eq!(photo.attrs.get(8), Some(&Value::Text("magnetic".into())), "orientation {orientation}");
+        }
+        let invalid_orientation = example_with_camera(true, (43.4, "N"), (11.8, "E"), 9, Some((26, 3)), None);
+        let photo = feature("camera.jpg", &invalid_orientation, 0).unwrap();
+        assert!(matches!(photo.attrs.get(7), Some(Value::Float(angle)) if (*angle - 67.3).abs() < 0.2));
+    }
+
+    #[test]
+    fn missing_and_invalid_photo_tags_stay_empty() {
+        // The fixture has an actual focal length but no 35 mm equivalent, so the angle isn't guessed.
+        let missing = feature("missing.jpg", &example(true, (43.4, "N"), (11.8, "E")), 0).unwrap();
+        assert_eq!(missing.attrs.get(7), Some(&Value::Null));
+        assert_eq!(missing.attrs.get(8), Some(&Value::Null));
+
+        // A two-byte reference without the terminating NUL is malformed, even with a valid first byte.
+        let mut malformed = example_with_camera(true, (43.4, "N"), (11.8, "E"), 1, None, Some('T'));
+        let entry = [0x10, 0, 2, 0, 2, 0, 0, 0, b'T', 0];
+        let at = malformed.windows(entry.len()).position(|w| w == entry).unwrap();
+        malformed[at + 9] = b' ';
+        assert_eq!(read_exif(&malformed).unwrap().direction_ref, None);
+
+        for (focal, reference, expected_reference) in
+            [(Some((0, 3)), Some('T'), Some("true")), (Some((26, 4)), Some('X'), None), (None, Some('x'), None)]
+        {
+            let bytes = example_with_camera(true, (43.4, "N"), (11.8, "E"), 9, focal, reference);
+            let photo = feature("invalid.jpg", &bytes, 0).unwrap();
+            assert_eq!(photo.attrs.get(7), Some(&Value::Null), "focal tag {focal:?}");
+            let expected_reference = expected_reference.map(|s| Value::Text(s.into())).unwrap_or(Value::Null);
+            assert_eq!(photo.attrs.get(8), Some(&expected_reference), "direction reference {reference:?}");
+            assert!(matches!(photo.attrs.get(4), Some(Value::Float(270.5))), "an invalid reference doesn't change direction");
+        }
     }
 
     /// #4857: the budget of fill bytes is the walk's, not each marker's: three runs of 22 bytes before the picture add up
@@ -827,6 +958,8 @@ mod tests {
         let f = &ds.features[0];
         assert_eq!(f.attrs[0], Value::Text("a".into()));
         assert_eq!(f.attrs[5], Value::Text("NIKON COOLPIX P6000".into()));
+        assert_eq!(f.attrs.get(7), Some(&Value::Null));
+        assert_eq!(f.attrs.get(8), Some(&Value::Null));
         let Value::Text(thumb) = &f.attrs[6] else { panic!() };
         assert!(thumb.starts_with("data:image/jpeg;base64,") && thumb.len() < 40_000);
         assert_eq!(report.skipped, 2);

@@ -9,8 +9,8 @@ use rustgis_data::raster::{self, Raster};
 use rustgis_geom::Extent;
 use rustgis_map::curve::{self, Channel, ToneCurve};
 use rustgis_map::raster::{
-    BroughtIn, Flats, GENERALIZE_MAX, Normalizer, Ranged, RasterLayer, RasterMask, RasterRenderer, RasterStyle, ReliefTones, Resampling,
-    Rock, RockHachures, Stretch, ZAdjust, classify_manual, classify_masked, short_num, unique_values,
+    BroughtIn, Flats, GENERALIZE_MAX, Normalizer, Ranged, RasterLayer, RasterMask, RasterRenderer, RasterStops, RasterStyle, ReliefTones,
+    Resampling, Rock, RockHachures, Stretch, ZAdjust, classify_manual, classify_masked, short_num, unique_values,
 };
 use rustgis_map::{ClassMethod, Ramp, RasterDefaults};
 use serde_json::{Value, json};
@@ -19,6 +19,9 @@ use super::{b, f, kept, ps, uint};
 use crate::notice_text::NoticeText;
 use crate::{CmdResult, CommandSpec as C, OnACopy, Session};
 use rustgis_data::raster::pam::Scaling;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) mod export_full;
 
 /// Largest file opened from its contents in the browser, in bytes.
 pub const MAX_BROWSER_UPLOAD_BYTES: usize = 256 << 20;
@@ -125,7 +128,7 @@ pub fn commands() -> Vec<C> {
             })
             .params(r#"{"fileName": "name.tif|.tiff|.asc|.grb|.grib|.grb2|.grib2 (GRIB)|.hdf (HDF4, such as MODIS)|.hgt|.dt0|.dt1|.dt2|.geojson|.csv|.dbf|.zip|.kml|.kmz|.gpx|.parquet|.fgb|.gpkg|.las|.laz|.mbtiles|.jp2|.j2k|.dxf|.pdf (JPEG 2000: desktop, through GDAL; PDF: desktop, command line and Python)", "data": base64, "zoom"?: bool, "layer"?: "one layer of a zip, KML or GPX by name, one of an HDF4 file's rasters by name, or a PDF's page number (the first when left out or blank); a GeoParquet's geometry column (as layer.addData)", "name"?: text, "x"?, "y"?, "wkt"?, "crs"?, "encoding"?, "delimiter"?, "paperSpace"?, "blocks"?, "stream"?, "as"?, "pdfLayers"?, "fields"? (as layer.addData), "columns"? (as layer.addData), "credit"? (as layer.addData), "qgisStyleText"?: "a QGIS style (.qml)'s text, applied to the layers the file adds, as Add Data applies a style beside a file (the browser gives a .qml picked with the file this way); only images embedded in it are read", "qgisStyleFile"?: "its file name, for the notice (the file's base name with .qml when left out)", "scaled"?: bool (as layer.addData)}"#),
         C::new("raster.symbology", "Symbology", "Style › Rendering", symbology).when(need_raster).roles(&[]).effects(crate::policy::Effects::NONE).params(
-            r#"{"layer"?, "type": "stretch"|"rgb"|"classify"|"unique"|"colormap"|"shadedRelief", "band"?: a whole band number from 1, "ramp"?, "invert"?: bool, "classes"?: 1..32, "method"?: "naturalBreaks"|"equalInterval"|"quantile"|"geometricInterval"|"standardDeviation"|"arithmeticProgression"|"headTailBreaks"|"manual", "breaks"?: [numbers] (classify, manual: the classes' upper bounds, closed by the band's largest value; at most 32 classes; "breaks" alone means manual; manual without breaks keeps the layer's Classify breaks on the same band), "azimuth"?, "altitude"?: 0..90, "zFactor"?: 0.001..1000 (shadedRelief: altitude, zFactor, shadow, sky, fill and ambient outside their range are brought into it, and said), "shadow"?: 0..1 (shadedRelief: how dark the shadows the terrain casts are; left out, kept; 0 casts none), "sky"?: 0..1 (shadedRelief: how much the share of the sky each cell sees dims its ambient light; left out, kept; 0 leaves it whole), "texture"?: 0..1|null (shadedRelief: texture shading, Leland Brown's fractional Laplacian of the heights (alpha 0.5, stretched between their 0.5% and 99.5%), multiplying the sun's light as the cast shadows do: valleys dark and ridges light at every scale; worked out once in the background; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "fill"?: 0..1 (shadedRelief: a fill light from the side opposite the sun that lightens the slopes turned toward it; left out, kept; 0 has none), "ambient"?: 0..1|null (shadedRelief: the share of the colour a slope turned fully from the sun keeps; left out, kept; null, the default: 0.25, or 0.5 balanced), "balanced"?: bool (shadedRelief: flat ground keeps the ramp's colour (tinted when sunColor or shadowColor is set) and slopes facing the sun brighten, up to 1.3; left out, kept; false, the default, lights as before), "shadowSoftness"?: 0.5..15|null (shadedRelief: how soft the edges of its cast shadows are, as half the sun's apparent size in degrees; left out, kept; outside 0.5 to 15, refused; null, the default: 5), "aerial"?: 0..1|null (shadedRelief: aerial perspective, low ground on the layer's stretch lit with less contrast and hazed toward #ECECEC, the more the lower; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "terrain"?: -1..1|null (shadedRelief: terrain type, each cell's gradient g reshaped for the sun's light only as tan 30° × (g / tan 30°)^(1 − 0.5 × terrain), steepened at most 8 times: above 0 gentle relief shows, below 0 steep ground stands out; cast shadows, sky, fill light and rock keep the ground's slope; left out, kept; outside -1 to 1, refused; null or 0, the default: lit as before), "flats"?: {"amount"?: 0..1, "size"?: 1..32} | false (shadedRelief: flat ground's detail, each cell's direct light moved by its height above the mean within size cells around it, 40 per unit of height (a metre on most DEMs) within 80, times amount, fading out by 4° of slope; best on a terrain model, as a surface model's trees and roads show too; left out, kept; an object's missing keys keep the current one's, or 1 and 6; amount 0, false or null: none, the default; outside, refused), "generalize"?: 0..10000|null (shadedRelief: generalisation, in metres: the lights read from the slopes (sun, fill light, rock) are worked out from the heights smoothed with a Gaussian of that size, so small landforms fade and large ones stay; the colour ramp keeps each cell's own height; left out, kept; outside 0 to 10000, refused; null or 0, the default: none), "rockHachures"?: {"from"?: 0..89|null, "spacing"?: 0.5..50, "length"?: 0.2..50, "width"?: 0.05..10, "color"?: #RRGGBB} | false (shadedRelief: rock hachures, short strokes run downhill on ground steeper than from degrees (without the Z factor; null, the default: the rock's to, else 40), seeded spacing mm apart on the page (default 1.2) at any scale, each length mm long (default 3) or until the slope falls below from, width points wide (default 0.25), color (default #4A4440); drawn over the relief and under the layers above, vector in PDF and SVG unless the layer is masked or toned; a generalised relief's hachures follow the smoothed heights; not drawn on a raster read in place, and web tiles refuse a layer with them; left out, kept; an object's missing keys keep the current ones or the defaults; false or null, none, the default), "rock"?: {"from"?: 0..90, "to"?: 0..90, "color"?: #RRGGBB} | false (shadedRelief: steep slopes tinted toward a rock colour before the light (after it on a toned relief, so a slope that is fully rock is the rock colour), from the ground's own slope in degrees, without the Z factor: the ramp below from, the colour above to, blended between; left out, kept; an object's missing keys keep the current rock's, or 25, 40 and #B2ACA4; false or null removes it), "adapt"?: 0..45|null (shadedRelief: adapt light to landforms, after Marston and Jenny 2015: the heights generalised with a Gaussian of 8 cells, the light on each cell turned toward its major slope's face or back, whichever is nearer the sun's azimuth, by at most this many degrees, in full from 10° of generalised slope and less on gentler ground, then the turn smoothed over 4 cells, so a ridge along the light is lit across; the fill light turns with the sun, the cast shadows keep the sun's own azimuth; left out, kept; outside 0 to 45, refused; below about a third of a degree, a step of the stored turn, no cell turns; null or 0, the default: one light), "sunColor"?: #RRGGBB|null (shadedRelief: the sun's colour, the direct light's hue, scaled to unit luminance with Rec. 709's weights so on a grey relief it changes the hue and not the brightness (a channel lit past white is brought back toward the colour's grey; a coloured ramp's brightness can change), as #FFFBF3 for a warm sun; left out, kept; black refused, it has no hue to scale; null, the default: white), "shadowColor"?: #RRGGBB|null (shadedRelief: the colour of the light from the sky, the ambient and fill light's hue, scaled likewise, as #95A7BB for a cool shadow; left out, kept; null, the default: white), "zScaling"?: "none"|"adjusted"|null (shadedRelief: "adjusted" lights with a Z factor that grows as the map zooms out, zFactor + p^zPower × zPixelFactor, p being the ground size of a drawn pixel in metres at the view's centre (never below the DEM's cell), so the relief doesn't flatten; applies to the sun's and the fill light, while cast shadows and the sky keep zFactor; left out, kept; null or "none", the default: zFactor at every scale), "zPower"?: 0..2|null (shadedRelief, adjusted: the power of p, default 0.664; refused without "adjusted"), "zPixelFactor"?: 0..1000|null (shadedRelief, adjusted: the term's factor, default 0.024; refused without "adjusted"), "tones"?: {"shadow"?: #RRGGBB, "flat"?: #RRGGBB, "highlight"?: #RRGGBB} | null (shadedRelief, grey: the relief drawn from flat ground to its shadow and its highlight, each mixed in linear light: flat ground draws the flat color (default white) at any sun altitude, a slope turned from the sun goes toward the shadow color (default the flat color at a quarter of its light) and the sun's brightest light toward the highlight color (default white); rock, haze and the layer's enhancements still apply; makes the relief grey, and is refused beside an explicit "ramp", "sunColor" or "shadowColor", which color it too; left out, kept; a new object replaces the whole, a color left out or null is its default; null or false, the default: none), "grey"?: bool (shadedRelief without its colour ramp)}"#,
+            r##"{"layer"?, "type": "stretch"|"rgb"|"classify"|"unique"|"colormap"|"shadedRelief", "band"?: a whole band number from 1, "ramp"?, "invert"?: bool, "stops"?: [[value, "#RRGGBB"], …] | null (stretch, shadedRelief: colours at fixed values of the band, in its units, 2 to 64 in ascending order, drawn instead of the ramp whatever the stretch, so one height has one colour on every raster: mixed linearly between two stops, the first's below them and the last's above; left out, kept on the same band until a "ramp" or "grey": true is given; the ramp, its "invert" and the stretch wait for null, which draws them again), "stepped"?: bool (with stops: each colour held up to the next stop, unmixed; left out, kept), "classes"?: 1..32, "method"?: "naturalBreaks"|"equalInterval"|"quantile"|"geometricInterval"|"standardDeviation"|"arithmeticProgression"|"headTailBreaks"|"manual", "breaks"?: [numbers] (classify, manual: the classes' upper bounds, closed by the band's largest value; at most 32 classes; "breaks" alone means manual; manual without breaks keeps the layer's Classify breaks on the same band), "azimuth"?, "altitude"?: 0..90, "zFactor"?: 0.001..1000 (shadedRelief: altitude, zFactor, shadow, sky, fill and ambient outside their range are brought into it, and said), "shadow"?: 0..1 (shadedRelief: how dark the shadows the terrain casts are; left out, kept; 0 casts none), "sky"?: 0..1 (shadedRelief: how much the share of the sky each cell sees dims its ambient light; left out, kept; 0 leaves it whole), "texture"?: 0..1|null (shadedRelief: texture shading, Leland Brown's fractional Laplacian of the heights (alpha 0.5, stretched between their 0.5% and 99.5%), multiplying the sun's light as the cast shadows do: valleys dark and ridges light at every scale; worked out once in the background; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "fill"?: 0..1 (shadedRelief: a fill light from the side opposite the sun that lightens the slopes turned toward it; left out, kept; 0 has none), "ambient"?: 0..1|null (shadedRelief: the share of the colour a slope turned fully from the sun keeps; left out, kept; null, the default: 0.25, or 0.5 balanced), "balanced"?: bool (shadedRelief: flat ground keeps the ramp's colour (tinted when sunColor or shadowColor is set) and slopes facing the sun brighten, up to 1.3; left out, kept; false, the default, lights as before), "shadowSoftness"?: 0.5..15|null (shadedRelief: how soft the edges of its cast shadows are, as half the sun's apparent size in degrees; left out, kept; outside 0.5 to 15, refused; null, the default: 5), "aerial"?: 0..1|null (shadedRelief: aerial perspective, low ground on the layer's stretch lit with less contrast and hazed toward #ECECEC, the more the lower; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "terrain"?: -1..1|null (shadedRelief: terrain type, each cell's gradient g reshaped for the sun's light only as tan 30° × (g / tan 30°)^(1 − 0.5 × terrain), steepened at most 8 times: above 0 gentle relief shows, below 0 steep ground stands out; cast shadows, sky, fill light and rock keep the ground's slope; left out, kept; outside -1 to 1, refused; null or 0, the default: lit as before), "flats"?: {"amount"?: 0..1, "size"?: 1..32} | false (shadedRelief: flat ground's detail, each cell's direct light moved by its height above the mean within size cells around it, 40 per unit of height (a metre on most DEMs) within 80, times amount, fading out by 4° of slope; best on a terrain model, as a surface model's trees and roads show too; left out, kept; an object's missing keys keep the current one's, or 1 and 6; amount 0, false or null: none, the default; outside, refused), "generalize"?: 0..10000|null (shadedRelief: generalisation, in metres: the lights read from the slopes (sun, fill light, rock) are worked out from the heights smoothed with a Gaussian of that size, so small landforms fade and large ones stay; the colour ramp keeps each cell's own height; left out, kept; outside 0 to 10000, refused; null or 0, the default: none), "rockHachures"?: {"from"?: 0..89|null, "spacing"?: 0.5..50, "length"?: 0.2..50, "width"?: 0.05..10, "color"?: #RRGGBB} | false (shadedRelief: rock hachures, short strokes run downhill on ground steeper than from degrees (without the Z factor; null, the default: the rock's to, else 40), seeded spacing mm apart on the page (default 1.2) at any scale, each length mm long (default 3) or until the slope falls below from, width points wide (default 0.25), color (default #4A4440); drawn over the relief and under the layers above, vector in PDF and SVG unless the layer is masked or toned; a generalised relief's hachures follow the smoothed heights; not drawn on a raster read in place, and web tiles refuse a layer with them; left out, kept; an object's missing keys keep the current ones or the defaults; false or null, none, the default), "rock"?: {"from"?: 0..90, "to"?: 0..90, "color"?: #RRGGBB} | false (shadedRelief: steep slopes tinted toward a rock colour before the light (after it on a toned relief, so a slope that is fully rock is the rock colour), from the ground's own slope in degrees, without the Z factor: the ramp below from, the colour above to, blended between; left out, kept; an object's missing keys keep the current rock's, or 25, 40 and #B2ACA4; false or null removes it), "adapt"?: 0..45|null (shadedRelief: adapt light to landforms, after Marston and Jenny 2015: the heights generalised with a Gaussian of 8 cells, the light on each cell turned toward its major slope's face or back, whichever is nearer the sun's azimuth, by at most this many degrees, in full from 10° of generalised slope and less on gentler ground, then the turn smoothed over 4 cells, so a ridge along the light is lit across; the fill light turns with the sun, the cast shadows keep the sun's own azimuth; left out, kept; outside 0 to 45, refused; below about a third of a degree, a step of the stored turn, no cell turns; null or 0, the default: one light), "sunColor"?: #RRGGBB|null (shadedRelief: the sun's colour, the direct light's hue, scaled to unit luminance with Rec. 709's weights so on a grey relief it changes the hue and not the brightness (a channel lit past white is brought back toward the colour's grey; a coloured ramp's brightness can change), as #FFFBF3 for a warm sun; left out, kept; black refused, it has no hue to scale; null, the default: white), "shadowColor"?: #RRGGBB|null (shadedRelief: the colour of the light from the sky, the ambient and fill light's hue, scaled likewise, as #95A7BB for a cool shadow; left out, kept; null, the default: white), "zScaling"?: "none"|"adjusted"|null (shadedRelief: "adjusted" lights with a Z factor that grows as the map zooms out, zFactor + p^zPower × zPixelFactor, p being the ground size of a drawn pixel in metres at the view's centre (never below the DEM's cell), so the relief doesn't flatten; applies to the sun's and the fill light, while cast shadows and the sky keep zFactor; left out, kept; null or "none", the default: zFactor at every scale), "zPower"?: 0..2|null (shadedRelief, adjusted: the power of p, default 0.664; refused without "adjusted"), "zPixelFactor"?: 0..1000|null (shadedRelief, adjusted: the term's factor, default 0.024; refused without "adjusted"), "tones"?: {"shadow"?: #RRGGBB, "flat"?: #RRGGBB, "highlight"?: #RRGGBB} | null (shadedRelief, grey: the relief drawn from flat ground to its shadow and its highlight, each mixed in linear light: flat ground draws the flat color (default white) at any sun altitude, a slope turned from the sun goes toward the shadow color (default the flat color at a quarter of its light) and the sun's brightest light toward the highlight color (default white); rock, haze and the layer's enhancements still apply; makes the relief grey, and is refused beside an explicit "ramp", "sunColor" or "shadowColor", which color it too; left out, kept; a new object replaces the whole, a color left out or null is its default; null or false, the default: none), "grey"?: bool (shadedRelief without its colour ramp)}"##,
         ),
         C::new("raster.stretch", "Stretch Type", "Style › Rendering", stretch).inputs(stretch_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
         .when(need_raster)
@@ -211,10 +214,27 @@ pub fn commands() -> Vec<C> {
             {
                 return Err(format!("{}: {OVERVIEW_PENDING}", l.name));
             }
+            // A file read again at full size isn't read on the window's thread.
+            #[cfg(not(target_arch = "wasm32"))]
+            if s.on_window_thread
+                && super::tile_export::target(s, p)?.is_none()
+                && let Some(l) = s.layer_id(p).ok().and_then(|id| s.map().layer(id))
+                && let Some(rl) = l.raster.as_ref()
+                && export_full::file_of(rl).is_some()
+                // An overview still being read isn't waited for here either: it would be
+                // followed by the whole file.
+                && (rl.overview_reading()
+                    || rl.preview_ok("checking whether its export reads the file").is_some_and(|r| r.overview.is_some()))
+            {
+                return Err(format!(
+                    "{}: its full raster is read from its file, which would hold the window here: run Export Raster from the ribbon",
+                    l.name
+                ));
+            }
             super::exports::write_here(s, p, "share.exportRaster")
         })
         .export("Export Raster", export_work).view().when(need_exportable).inputs(export_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).params(
-            r#"{"layer"?, "path": "*.tif", "band"?: a whole band number from 1 | "all" (rasters that aren't colour ones: one band, the first by default, or "all" for every band in one file, with their names and the layer's no-data value, not with "cog"; a colour raster writes its colour bands), "cog"?: bool (a cloud-optimised GeoTIFF: 512 px tiles, Deflate, overviews; default false, an untiled GeoTIFF), "dataType"?: "UInt8"|"Int16"|"UInt16"|"Int32"|"Float32"|"Float64" (pixel type of the exported GeoTIFF or COG; integer types round to the nearest whole number, clip to the type's range, report the counts and fit NoData to the type; left out, the writer keeps its default type), "noData"?: number (NoData value to write into the file; must fit the exported pixel type; left out, the layer's NoData is kept when it fits and no valid cell uses it, or an unused value is chosen), "tiles"?: "a tile layer's name, or its index (0 = top): its raster tiles (XYZ, WMTS, WMS, a raster archive) put together as an RGBA GeoTIFF in Web Mercator; by default the tile layer picked in the Layers pane, when no layer is given or active", "bbox"?: "[west, south, east, north] in degrees, for a tile layer (default: the view's)", "zoom"?: "0..30, the tiles' zoom (default: about the zoom the view shows at one pixel a point, as on a standard-density screen); at most 1024 tiles and 8192 pixels a side"}"#,
+            r#"{"layer"?, "path": "*.tif", "band"?: a whole band number from 1 | "all" (rasters that aren't colour ones: one band, the first by default, or "all" for every band in one file, with their names and the layer's no-data value, not with "cog"; a colour raster writes its colour bands), "cog"?: bool (a cloud-optimised GeoTIFF: 512 px tiles, Deflate, overviews; default false, an untiled GeoTIFF), "dataType"?: "UInt8"|"Int16"|"UInt16"|"Int32"|"Float32"|"Float64" (pixel type of the exported GeoTIFF or COG; integer types round to the nearest whole number, clip to the type's range, report the counts and fit NoData to the type; left out, the writer keeps its default type), "noData"?: number (NoData value to write into the file; must fit the exported pixel type; left out, the layer's NoData is kept when it fits and no valid cell uses it, or an unused value is chosen), "tiles"?: "a tile layer's name, or its index (0 = top): its raster tiles (XYZ, WMTS, WMS, a raster archive) put together as an RGBA GeoTIFF in Web Mercator; by default the tile layer picked in the Layers pane, when no layer is given or active", "bbox"?: "[west, south, east, north] in degrees, for a tile layer (default: the view's)", "zoom"?: "0..30, the tiles' zoom (default: about the zoom the view shows at one pixel a point, as on a standard-density screen); at most 1024 tiles and 8192 pixels a side"} — a GeoTIFF on this computer held only as an overview is written at full size from its file, except on the window's thread (a script step, the Assistant, an attached agent, the phone's Export), where it is refused"#,
         ),
     ]
 }
@@ -851,9 +871,12 @@ fn set_default_style(s: &mut Session, p: &Value) -> CmdResult {
         let (id, _) = get(s, p, "reading the current display style")?;
         let l = s.map().layer(id).ok_or("no such layer")?;
         let style = &l.raster.as_ref().ok_or_else(|| format!("{} isn't a raster layer", l.name))?.style;
-        let RasterRenderer::Stretch { ramp, invert, .. } = &style.renderer else {
+        let RasterRenderer::Stretch { ramp, invert, stops, .. } = &style.renderer else {
             return Err(format!("{}: only a Stretch symbology can be the default (it has {})", l.name, style.renderer.label()));
         };
+        if stops.is_some() {
+            return Err(format!("{}: colors at fixed values are in this raster's own units; pick a color ramp first", l.name));
+        }
         if matches!(style.stretch, Stretch::Custom { .. }) {
             return Err(format!("{}: a custom stretch is in this raster's own units; pick another stretch type first", l.name));
         }
@@ -1346,8 +1369,9 @@ pub(crate) fn loss_lines(losses: Vec<(String, rustgis_data::loss::Note)>) -> Vec
 /// Sessions that wait for in-place reads return the completed size. An interactive session can
 /// return `pending: true` and null sizes while the layer's overview is still being read.
 /// `crs` is the coordinate system an ASCII grid is read with ([`ascii_crs`]). A GrADS descriptor's
-/// cells equal to its `UNDEF` are no data unless `undef` is false ([`grads_undef`]): the layer
-/// keeps that choice, so the project reads them so again.
+/// cells equal to its `UNDEF` are no data unless `undef` is false ([`grads_read`]): the layer
+/// keeps that choice, so the project reads them so again. `page` is a PDF's page, or which of a
+/// GrADS file's grids is read ([`raster::grads::Pick::kept`]).
 pub fn add_path(
     s: &mut Session,
     path: &str,
@@ -1458,7 +1482,7 @@ fn add_path_read(
             (RasterLayer::tiled_file(r, full).with_scaled(scaled), None)
         }
     };
-    // A PDF's page, kept so the project opens the same page again.
+    // A PDF's page or a GrADS file's grid, kept so the project opens the same one again.
     rl.subdataset = page.map(str::to_string);
     rl.crs = crs.filter(|_| keep_crs).map(str::to_string);
     rl.undef_kept = undef_kept;
@@ -1682,7 +1706,7 @@ pub(crate) fn pdf_page(path: &str, p: &Value) -> Result<Option<String>, String> 
 
 /// Whether a whole file downloaded from `url` is read off the frame before it is added
 /// (`layer.addDownload` with `p`): a PDF page, GRIB or HDF4 raster, ASCII grid, Parquet, FlatGeobuf,
-/// GeoPackage or point cloud.
+/// GeoPackage, point cloud or ArcGIS package ([`read_download_package`]).
 /// Returns its file name, page (or HDF4 raster), whether it is placed by its coordinates, and whether to read
 /// a PDF page as its layers (#3442).
 /// `None` for anything else, or a page that can't be read here, which `layer.addDownload` reads
@@ -1694,6 +1718,9 @@ pub fn download_page(url: &str, p: &Value, bytes: &[u8]) -> Option<(String, Opti
         .all(|k| p.get(k).is_none_or(|v| v.is_null() || v.as_bool() == Some(false)));
     if !plain {
         return None;
+    }
+    if let Some(name) = super::layer::package_name(url) {
+        return Some((name, None, true, false));
     }
     // A GrADS data file with its descriptor given as text (#3888), read by [`read_download_given`].
     // A failing `"ctl"` or an HTML error page returns `None` instead of scheduling an unused read.
@@ -1728,6 +1755,9 @@ pub enum DownloadRead {
     Rows(Box<super::layer::OpenedRead>),
     #[cfg(not(target_arch = "wasm32"))]
     Gpkg(Box<super::layer::GpkgBytesRead>),
+    /// An ArcGIS package unpacked, with its datasets' reads.
+    #[cfg(not(target_arch = "wasm32"))]
+    Package(Box<super::packages::PackageRead>),
 }
 
 /// Options used by download admission and by the worker to decode a whole file. The resolved
@@ -1742,11 +1772,24 @@ const DOWNLOAD_READ_OPTIONS: &[&str] = &[
     "stream",
     "crs",
     "undef",
+    "variable",
+    "index",
     "ctl",
     "service",
     "coverage",
     "geolibreProject",
     "geolibreLayer",
+    // What an ArcGIS package's datasets are chosen and read with, and other files too: a prepared read
+    // is kept, whatever the file, only for a request that gives each of these the same value.
+    "layers",
+    "x",
+    "y",
+    "wkt",
+    "encoding",
+    "delimiter",
+    "paperSpace",
+    "blocks",
+    "scaled",
 ];
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1759,13 +1802,22 @@ pub(crate) struct PreparedDownload {
 #[cfg(not(target_arch = "wasm32"))]
 impl PreparedDownload {
     pub(crate) fn new(name: String, p: &Value, read: DownloadRead) -> Self {
-        let options = DOWNLOAD_READ_OPTIONS.iter().filter_map(|&key| p.get(key).map(|value| (key.to_string(), value.clone()))).collect();
+        let kept = DOWNLOAD_READ_OPTIONS.iter().chain(&["name"]);
+        let options = kept.filter_map(|&key| p.get(key).map(|value| (key.to_string(), value.clone()))).collect();
         Self { name, options, read }
     }
 
     /// Use the prepared data only for the file name and read options it was opened with.
     pub(super) fn for_request(self, name: &str, p: &Value) -> Option<DownloadRead> {
-        (self.name == name && DOWNLOAD_READ_OPTIONS.iter().all(|&key| self.options.get(key) == p.get(key))).then_some(self.read)
+        let package = matches!(self.read, DownloadRead::Package(_));
+        // A null is an option not given: the app leaves it out of what it reads with. So is a
+        // package's blank name or layer.
+        let blank = |key: &str, v: &Value| package && ["name", "layer"].contains(&key) && v.as_str().is_some_and(|s| s.trim().is_empty());
+        let given = |key: &str, of: Option<&Value>| of.filter(|v| !v.is_null() && !blank(key, v)).cloned();
+        let same = |key: &str| given(key, self.options.get(key)) == given(key, p.get(key));
+        // A package's one dataset is read under the name asked for it.
+        let named = !package || same("name");
+        (self.name == name && named && DOWNLOAD_READ_OPTIONS.iter().all(|key| same(key))).then_some(self.read)
     }
 }
 
@@ -1792,6 +1844,20 @@ pub fn read_download_rows(name: &str, bytes: Arc<Vec<u8>>, p: &Value) -> Result<
     opened.map(|read| DownloadRead::Rows(Box::new(read))).map_err(|e| e.with_context(name))
 }
 
+/// Unpacks a downloaded ArcGIS package named `name` in the folder `packages`
+/// ([`crate::Session::packages_folder_for`] its address) and reads its datasets, off the frame
+/// ([`download_page`]). `None` for any other file.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_download_package(name: &str, bytes: &[u8], packages: Option<&Path>, p: &Value) -> Option<Result<DownloadRead, String>> {
+    if !super::packages::has_package_name(name) {
+        return None;
+    }
+    let read = super::layer::package_options(p, name)
+        .and_then(|()| packages.ok_or_else(|| super::packages::no_folder(name)))
+        .and_then(|packages| super::packages::fetched(name, bytes, packages, p, true));
+    Some(read.map(|read| DownloadRead::Package(Box::new(read))))
+}
+
 /// Draws a downloaded PDF's page (as its PDF layers when `layers`), or reads a downloaded GRIB
 /// file or ASCII grid, off the frame ([`download_page`]), for [`crate::Session::download_landed_page`]: from
 /// bytes its retry or landing state already shares, without copying a PDF.
@@ -1803,26 +1869,25 @@ pub fn read_download_shared_page(
     place: bool,
     layers: bool,
     crs: Option<&str>,
-    undef: bool,
+    grads: &GradsRead,
 ) -> Result<DownloadRead, String> {
     if layers {
         return read_shared_pdf(name, bytes, page);
     }
     // A GrADS descriptor and its data file, fetched by address and held as one, its `UNDEF` cells
-    // no data unless `undef` is false ([`grads_undef`]).
+    // no data unless `undef` is false ([`grads_read`]).
     if raster::grads::is_descriptor_name(name) {
-        return read_grads_pack(name, &bytes, undef).and_then(|r| written_grads(name, r)).map(|(r, tiff)| DownloadRead::Written(r, tiff));
+        return read_grads_pack(name, &bytes, grads).and_then(|r| written_grads(name, r)).map(|(r, tiff)| DownloadRead::Written(r, tiff));
     }
     raster::read_shared_page_with_crs(name, bytes, page, place, crs).map(DownloadRead::Page).map_err(|e| e.with_context(name))
 }
 
 /// A GrADS descriptor named `name` and the data file fetched beside it ([`raster::grads::pack`]),
-/// read as they are by path: the first variable's first level at the first time, its cells equal to
-/// `UNDEF` no data unless `undef` is false ([`grads_undef`]).
-pub(crate) fn read_grads_pack(name: &str, pack: &[u8], undef: bool) -> Result<Raster, String> {
+/// read as they are by path, as `grads` asks ([`grads_read`]).
+pub(crate) fn read_grads_pack(name: &str, pack: &[u8], grads: &GradsRead) -> Result<Raster, String> {
     let stem = Path::new(name).file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("grads");
-    let mut r = raster::grads::read_pack(pack, stem, raster::max_samples()).map_err(|e| format!("{name}: {e}"))?;
-    if !undef {
+    let mut r = raster::grads::read_pack(pack, stem, &grads.pick, raster::max_samples()).map_err(|e| format!("{name}: {e}"))?;
+    if !grads.undef {
         // Its UNDEF cells, when it has any, kept as values: the GeoTIFF written of it then has no
         // no-data value.
         let _ = raster::grads::keep_undef(&mut r);
@@ -1839,25 +1904,81 @@ pub(crate) const GRADS_UNDEF_TAKES: &str = "\"undef\" must be true or false";
 /// Why `"undef"` does nothing for a file or address that isn't a GrADS descriptor's.
 pub(crate) const GRADS_UNDEF_IGNORED: &str = "the \"undef\" given is ignored: only a GrADS descriptor (.ctl) has an UNDEF value";
 
-/// Whether a GrADS descriptor's cells equal to its `UNDEF` are no data (`"undef"`, #3888): true
-/// when it is left out or `null`, as before; `false` keeps them as values
-/// ([`raster::grads::keep_undef`]). It is read as other true/false parameters are
-/// ([`super::bool_value`]); anything else is refused ([`GRADS_UNDEF_TAKES`]).
-pub fn grads_undef(p: &Value) -> Result<bool, String> {
-    match p.get("undef").filter(|v| !v.is_null()) {
-        None => Ok(true),
-        Some(v) => super::bool_value(v).ok_or_else(|| GRADS_UNDEF_TAKES.to_string()),
+/// What `"variable"` and `"index"` take, said when they are given anything else (#3888).
+pub(crate) const GRADS_VARIABLE_TAKES: &str = "\"variable\" must be the name of one of the GrADS descriptor's variables";
+pub(crate) const GRADS_INDEX_TAKES: &str =
+    "\"index\" must be an object with \"level\" or \"time\", each a whole number counted from 0, as {\"level\": 2, \"time\": 0}";
+
+/// Why `"variable"` and `"index"` do nothing for a file or address that isn't a GrADS grid's.
+pub(crate) const GRADS_PICK_IGNORED: &str =
+    "the \"variable\" and \"index\" given are ignored: they choose a GrADS grid's variable, level and time";
+
+/// How a GrADS grid is read, as a command asks for it ([`grads_read`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GradsRead {
+    /// Whether its cells equal to `UNDEF` are no data.
+    pub undef: bool,
+    /// The variable, level and time read.
+    pub pick: raster::grads::Pick,
+}
+
+impl Default for GradsRead {
+    /// The first grid, its cells equal to `UNDEF` no data.
+    fn default() -> Self {
+        Self { undef: true, pick: raster::grads::Pick::default() }
     }
 }
 
-/// [`grads_undef`] for a command whose file or address is a GrADS descriptor's when `grads`: one
-/// that isn't says the `"undef"` given is ignored ([`GRADS_UNDEF_IGNORED`]).
-pub(crate) fn grads_undef_for(s: &mut Session, p: &Value, grads: bool) -> Result<bool, String> {
-    let undef = grads_undef(p)?;
-    if !grads && p.get("undef").is_some_and(|v| !v.is_null()) {
+/// How `p` asks for a GrADS grid to be read (#3888). `"undef"`: whether its cells equal to `UNDEF`
+/// are no data, true when it is left out or `null`, as before; `false` keeps them as values
+/// ([`raster::grads::keep_undef`]). It is read as other true/false parameters are
+/// ([`super::bool_value`]). `"variable"` and `"index"`: which of its grids, the first where they are
+/// left out, `null` or blank. Anything else is refused.
+pub fn grads_read(p: &Value) -> Result<GradsRead, String> {
+    let given = |k: &str| p.get(k).filter(|v| !v.is_null());
+    let undef = match given("undef") {
+        None => true,
+        Some(v) => super::bool_value(v).ok_or(GRADS_UNDEF_TAKES)?,
+    };
+    let mut pick = raster::grads::Pick::default();
+    if let Some(v) = given("variable") {
+        let name = v.as_str().ok_or(GRADS_VARIABLE_TAKES)?.trim();
+        pick.variable = (!name.is_empty()).then(|| name.to_string());
+    }
+    if let Some(v) = given("index") {
+        for (key, at) in v.as_object().ok_or(GRADS_INDEX_TAKES)? {
+            let at = if at.is_null() { None } else { Some(at.as_u64().ok_or(GRADS_INDEX_TAKES)?) };
+            match key.as_str() {
+                "level" => pick.level = at,
+                "time" => pick.time = at,
+                _ => return Err(GRADS_INDEX_TAKES.into()),
+            }
+        }
+    }
+    Ok(GradsRead { undef, pick })
+}
+
+/// [`grads_read`] for the file `name`: what chooses a grid is looked at for a descriptor only, as
+/// any other file ignores it ([`grads_read_for`] says so).
+pub fn grads_read_named(name: &str, p: &Value) -> Result<GradsRead, String> {
+    if raster::grads::is_descriptor_name(name) { grads_read(p) } else { grads_read(&json!({"undef": p.get("undef")})) }
+}
+
+/// [`grads_read`] for a command whose file or address is a GrADS grid's when `grads`: one that
+/// isn't says what was given for it is ignored ([`GRADS_UNDEF_IGNORED`], [`GRADS_PICK_IGNORED`]).
+pub(crate) fn grads_read_for(s: &mut Session, p: &Value, grads: bool) -> Result<GradsRead, String> {
+    let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
+    if grads {
+        return grads_read(p);
+    }
+    let read = grads_read(&json!({"undef": p.get("undef")}))?;
+    if given("undef") {
         s.notify(GRADS_UNDEF_IGNORED, false);
     }
-    Ok(undef)
+    if given("variable") || given("index") {
+        s.notify(GRADS_PICK_IGNORED, false);
+    }
+    Ok(read)
 }
 
 /// What `"ctl"` takes, said when it is given anything else (#3888).
@@ -1954,7 +2075,7 @@ pub(crate) fn grads_ctl<'a>(p: &'a Value, name: &str) -> Result<Option<&'a str>,
 
 /// The grid of a GrADS data file named `name` read with the descriptor given as text (`read`,
 /// [`raster::grads::read_given`]), with the GeoTIFF the project keeps of it: its cells equal to
-/// `UNDEF` no data unless `undef` is false ([`grads_undef`]).
+/// `UNDEF` no data unless `undef` is false ([`grads_read`]).
 pub(crate) fn grads_given_written(name: &str, read: rustgis_data::Result<Raster>, undef: bool) -> GradsGiven {
     let mut r = read.map_err(|e| format!("{name}: {e}"))?;
     if !undef {
@@ -1968,27 +2089,27 @@ pub(crate) type GradsGiven = Result<(Raster, Vec<u8>), String>;
 
 /// [`grads_given_written`] for the data file at `path`, read a row at a time
 /// ([`raster::grads::read_given_file`]): off the frame in the desktop app ([`grads_given_key`]).
-pub(crate) fn read_grads_given_path(path: &str, ctl: &str, undef: bool) -> GradsGiven {
-    grads_given_written(path, raster::grads::read_given_file(ctl, Path::new(path)), undef)
+pub(crate) fn read_grads_given_path(path: &str, ctl: &str, grads: &GradsRead) -> GradsGiven {
+    grads_given_written(path, raster::grads::read_given_file(ctl, Path::new(path), &grads.pick), grads.undef)
 }
 
-/// The key a read ahead of [`read_grads_given_path`] is kept by: the file, the descriptor given and `undef`.
-pub(crate) fn grads_given_key(path: &str, ctl: &str, undef: bool) -> String {
+/// The key a read ahead of [`read_grads_given_path`] is kept by: the file, the descriptor given and what is read of it.
+pub(crate) fn grads_given_key(path: &str, ctl: &str, grads: &GradsRead) -> String {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     ctl.hash(&mut h);
-    format!("grads-ctl:{undef}:{:016x}:{path}", h.finish())
+    format!("grads-ctl:{}:{:?}:{:016x}:{path}", grads.undef, grads.pick.text(), h.finish())
 }
 
 /// Adds a GrADS data file at `path` read with the descriptor given as text (`"ctl"`, #3888), as a
 /// `.ctl`'s grid by address is kept ([`add_grads_written`]): the read the app made off the frame,
 /// else one made here.
-pub(crate) fn add_grads_given_path(s: &mut Session, p: &Value, path: &str, ctl: &str, undef: bool) -> CmdResult {
+pub(crate) fn add_grads_given_path(s: &mut Session, p: &Value, path: &str, ctl: &str, grads: &GradsRead) -> CmdResult {
     if p.get("scaled").is_some_and(|v| !v.is_null()) {
         s.notify(GRADS_SCALED_IGNORED, false);
     }
     let read =
-        super::reads::take::<GradsGiven>(s, &grads_given_key(path, ctl, undef)).unwrap_or_else(|| read_grads_given_path(path, ctl, undef));
+        super::reads::take::<GradsGiven>(s, &grads_given_key(path, ctl, grads)).unwrap_or_else(|| read_grads_given_path(path, ctl, grads));
     let (r, tiff) = read?;
     grads_given_ignored(s, p, path);
     add_grads_written(s, p, r, tiff, None, GRADS_GIVEN_KEPT)
@@ -2018,9 +2139,10 @@ fn add_grads_given(
             (r, tiff)
         }
         _ => {
-            let read = raster::grads::read_given(ctl, &bytes, name, raster::max_samples());
+            let grads = grads_read(p)?;
+            let read = raster::grads::read_given(ctl, &bytes, name, &grads.pick, raster::max_samples());
             drop(bytes);
-            grads_given_written(name, read, grads_undef(p)?)?
+            grads_given_written(name, read, grads.undef)?
         }
     };
     grads_given_ignored(s, p, name);
@@ -2038,8 +2160,9 @@ pub fn read_download_given(name: &str, bytes: &[u8], p: &Value) -> Option<Result
     if super::layer::is_html_page(bytes) {
         return Some(Err(format!("{name}: a web page answered, not a data file")));
     }
-    let read = |undef| grads_given_written(name, raster::grads::read_given(ctl, bytes, name, raster::max_samples()), undef);
-    Some(grads_undef(p).and_then(read).map(|(r, tiff)| DownloadRead::Written(r, tiff)))
+    let read =
+        |g: GradsRead| grads_given_written(name, raster::grads::read_given(ctl, bytes, name, &g.pick, raster::max_samples()), g.undef);
+    Some(grads_read(p).and_then(read).map(|(r, tiff)| DownloadRead::Written(r, tiff)))
 }
 
 /// What a GrADS data file read with the descriptor given says of what the project keeps of it.
@@ -2074,7 +2197,7 @@ fn add_grads_pack(
         }
         // The pack is let go once the grid is read, before the GeoTIFF is written.
         _ => {
-            let r = read_grads_pack(name, &pack, grads_undef(p)?)?;
+            let r = read_grads_pack(name, &pack, &grads_read(p)?)?;
             drop(pack);
             written_grads(name, r)?
         }
@@ -2332,7 +2455,8 @@ pub(crate) fn tiled_in_place(path: &str) -> bool {
 }
 
 /// A large tiled local GeoTIFF qualifies once the header scan reaches the end without
-/// losses, its sidecar metadata is supported, and one image fits the overview budget.
+/// losses, its sidecar metadata is supported, and one image fits the overview budget. Band
+/// metadata or a Copyright tag it can't read doesn't count: that is said, as when read whole.
 /// The header wait runs off the UI thread and has the existing two-minute timeout.
 #[cfg(not(target_arch = "wasm32"))]
 fn tiled_admission(path: &str) -> Result<Arc<crate::render::rustgis_tiles::cog::Info>, AdmissionRefusal> {
@@ -2374,8 +2498,9 @@ fn local_layout_admission(info: &crate::render::rustgis_tiles::cog::Info) -> Res
         let detail = layout.scan_stop_reason().unwrap_or_default();
         return Err(AdmissionRefusal::IncompleteScan(detail.to_string()));
     }
-    if let Some(detail) = layout.lost.texts().chain(layout.described.iter().flat_map(|d| d.lost.texts())).next() {
-        return Err(AdmissionRefusal::HeaderNotice(detail.to_string()));
+    let copyright = Some(rustgis_data::loss::LossCode::DroppedCopyright);
+    if let Some(note) = layout.lost.iter().find(|note| note.loss != copyright) {
+        return Err(AdmissionRefusal::HeaderNotice(note.text.clone()));
     }
     cog::raster::local_overview_choice(info).map_err(AdmissionRefusal::OverviewLimit)?;
     Ok(())
@@ -3038,7 +3163,7 @@ pub(crate) fn add_named_bytes_read(
             }
             Some(DownloadRead::Page(r)) => Some(r),
             #[cfg(not(target_arch = "wasm32"))]
-            Some(DownloadRead::Rows(_) | DownloadRead::Gpkg(_)) => None,
+            Some(DownloadRead::Rows(_) | DownloadRead::Gpkg(_) | DownloadRead::Package(_)) => None,
             Some(DownloadRead::Written(..)) | None => None,
         };
         let mut r = match drawn {
@@ -3259,6 +3384,7 @@ fn symbology_applied(s: &mut Session, p: &Value) -> CmdResult {
     let mut ramp_replaced = false;
     let mut light_replaced = false;
     let mut tones_removed = false;
+    let mut stops_dropped = false;
     with(s, p, |rl, r| {
         let cur_band = rl.style.renderer.bands().first().copied().unwrap_or(0);
         let bi = bnd.unwrap_or(cur_band).min(r.band_count().saturating_sub(1));
@@ -3269,17 +3395,36 @@ fn symbology_applied(s: &mut Session, p: &Value) -> CmdResult {
             dropped = class_labels.len() + class_colors.len();
         }
         let cur_ramp = rl.style.renderer.ramp();
+        // Colours at fixed values (#4002) stay on their own band, whose units they are in, until
+        // another way of colouring it is asked for.
+        let cur_stops = rl.style.renderer.stops().cloned();
+        let had_stops = cur_stops.is_some();
+        let takes_stops = kind == "stretch" || symbology_is_relief(p);
+        let replaced = ramp.is_some() || (symbology_is_relief(p) && (b(p, "grey") == Some(true) || relief_tones(p, None)?.is_some()));
+        // A ramp given with stops only waits under them, so what is left out ("stepped") is kept.
+        let keeps = takes_stops && bi == cur_band && (!replaced || p.get("stops").is_some());
+        let stops = color_stops(p, cur_stops.filter(|_| keeps))?;
+        if stops.is_some() && !takes_stops {
+            return Err("\"stops\" color a Stretch or a Shaded Relief: give one of them as \"type\"".into());
+        }
+        let stops_off = p.get("stops").is_some_and(Value::is_null);
+        stops_dropped = had_stops && !keeps && !stops_off;
+        // The layer's stretch waits under stops as its ramp does, "none" too, and is there again after them.
+        let stretch_waits = (stops.is_some() || (had_stops && stops_off))
+            && matches!(rl.style.renderer, RasterRenderer::Stretch { .. } | RasterRenderer::ShadedRelief { .. });
         // Another Symbology type takes the relief's tones with it: said (#3997).
         if !symbology_is_relief(p) && matches!(rl.style.renderer, RasterRenderer::ShadedRelief { tones: Some(_), .. }) {
             tones_removed = true;
         }
         rl.style.renderer = match kind.as_str() {
             "stretch" => {
-                let ramp = ramp.or(cur_ramp.filter(|r| !r.is_qualitative())).unwrap_or_else(Ramp::gray);
+                // Under stops (#4002) the Stretch's own ramp waits as it is, a qualitative one too.
+                let waits = (stops.is_some() || had_stops) && matches!(rl.style.renderer, RasterRenderer::Stretch { .. });
+                let ramp = ramp.or(cur_ramp.filter(|r| waits || !r.is_qualitative())).unwrap_or_else(Ramp::gray);
                 // Left out, a stretch keeps its own inversion (a band change); a new one isn't inverted.
                 let cur_invert = matches!(rl.style.renderer, RasterRenderer::Stretch { invert: true, .. });
                 let invert = b(p, "invert").unwrap_or(cur_invert);
-                RasterRenderer::Stretch { band: bi, ramp, invert }
+                RasterRenderer::Stretch { band: bi, ramp, invert, stops }
             }
             "rgb" => {
                 if r.band_count() < 3 {
@@ -3451,10 +3596,20 @@ fn symbology_applied(s: &mut Session, p: &Value) -> CmdResult {
                 }
                 // A ramp or a light color given with `"tones": null` takes the layer's tones: said.
                 // (`"grey": true` discards a ramp given beside it, so it takes nothing.)
-                let ramp_applies = ramp.is_some() && !b(p, "grey").unwrap_or(false);
+                let ramp_applies = (ramp.is_some() && !b(p, "grey").unwrap_or(false)) || stops.is_some();
                 if tones.is_none() && cur_tones.is_some() && (ramp_applies || sun.is_some() || shade.is_some()) {
                     tones_removed = true;
                 }
+                if stops.is_some() && (tones.is_some() || b(p, "grey") == Some(true)) {
+                    return Err("\"stops\" color a Shaded Relief: give \"tones\": null and leave \"grey\" out".into());
+                }
+                // Left out, the ramp under stops is the layer's own, or none for a grey relief, so
+                // taking them off draws what they were set over.
+                let under = match (stops.is_some() || had_stops, &rl.style.renderer) {
+                    (true, RasterRenderer::ShadedRelief { ramp, .. }) => ramp.clone(),
+                    (true, _) => cur_ramp.filter(|r| !r.is_qualitative()).or(Some(Ramp::Terrain)),
+                    (false, _) => Some(Ramp::Terrain),
+                };
                 if tones.is_some() {
                     if p.get("ramp").is_some_and(|v| !v.is_null()) {
                         return Err(
@@ -3472,7 +3627,7 @@ fn symbology_applied(s: &mut Session, p: &Value) -> CmdResult {
                 }
                 RasterRenderer::ShadedRelief {
                     band: bi,
-                    ramp: if tones.is_some() { None } else { ramp.or(Some(Ramp::Terrain)).filter(|_| !b(p, "grey").unwrap_or(false)) },
+                    ramp: if tones.is_some() { None } else { ramp.or(under).filter(|_| !b(p, "grey").unwrap_or(false)) },
                     azimuth: f(p, "azimuth").unwrap_or(315.0).rem_euclid(360.0),
                     altitude: f(p, "altitude").unwrap_or(45.0).clamp(0.0, 90.0),
                     z_factor: f(p, "zFactor").unwrap_or(1.0).clamp(0.001, 1000.0),
@@ -3532,6 +3687,7 @@ fn symbology_applied(s: &mut Session, p: &Value) -> CmdResult {
                         None => cur_hachures,
                         Some(v) => relief_hachures(v, cur_hachures)?,
                     },
+                    stops,
                 }
             }
             other => return Err(format!("unknown raster symbology '{other}'")),
@@ -3541,13 +3697,16 @@ fn symbology_applied(s: &mut Session, p: &Value) -> CmdResult {
             RasterRenderer::Colormap { .. } | RasterRenderer::UniqueValues { .. } | RasterRenderer::Classify { .. }
         ) {
             rl.style.stretch = Stretch::None;
-        } else if rl.style.stretch == Stretch::None && r.data_type != "UInt8" {
+        } else if rl.style.stretch == Stretch::None && r.data_type != "UInt8" && !stretch_waits {
             rl.style.stretch = Stretch::default();
         }
         Ok(())
     })?;
     let layer = s.map().layer(id).map(|l| l.name.clone()).unwrap_or_default();
     say_dropped_class_style(s, &layer, dropped);
+    if stops_dropped {
+        say_dropped_color_stops(s, &layer);
+    }
     match (ramp_replaced, light_replaced) {
         (true, true) => s.notify_loss(
             rustgis_data::loss::LossCode::DroppedReliefColor,
@@ -3789,6 +3948,56 @@ pub(crate) fn say_dropped_class_style(s: &mut Session, layer: &str, n: usize) {
         rustgis_data::loss::LossCode::DroppedClassStyle,
         crate::notice_text::NoticeText::format(template, [("layer", layer.to_string().into()), ("n", n.to_string().into())]),
     );
+}
+
+/// Says that a raster's colours at fixed values (#4002) were taken off by another way of colouring
+/// it: a loss, `dropped.color-stops`.
+pub(crate) fn say_dropped_color_stops(s: &mut Session, layer: &str) {
+    s.notify_loss(
+        rustgis_data::loss::LossCode::DroppedColorStops,
+        NoticeText::format(
+            "{layer}: its colors at fixed values were removed, as another band, color ramp or symbology replaced them",
+            [("layer", layer.to_string().into())],
+        ),
+    );
+}
+
+/// `raster.symbology`'s `"stops"` and `"stepped"` (#4002): `[value, "#RRGGBB"]` pairs, or `null`
+/// for none. Left out, each keeps the layer's (`current`).
+pub(crate) fn color_stops(p: &Value, current: Option<RasterStops>) -> Result<Option<RasterStops>, String> {
+    let stepped = match p.get("stepped") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(v)) => Some(*v),
+        Some(_) => return Err("\"stepped\" must be true or false".into()),
+    };
+    let kept = current.as_ref().is_some_and(RasterStops::stepped);
+    let at = match p.get("stops") {
+        None => current.map(|c| c.at().to_vec()),
+        Some(Value::Null) => None,
+        Some(Value::Array(given)) => {
+            let pair = |v: &Value| match v.as_array().map(Vec::as_slice) {
+                Some([value, Value::String(color)]) => Some((value.as_f64()?, rustgis_map::Rgba::from_opaque_hex(color)?)),
+                _ => None,
+            };
+            // Counted before they are read, so a huge list is refused as cheaply as a short one.
+            RasterStops::check_count(given.len())?;
+            let read = given
+                .iter()
+                .map(|v| pair(v).ok_or_else(|| "each of \"stops\" must be [value, \"#RRGGBB\"]: a number and an opaque color".to_string()));
+            Some(read.collect::<Result<Vec<_>, _>>()?)
+        }
+        Some(_) => return Err("\"stops\" must be a list of [value, \"#RRGGBB\"], or null for none".into()),
+    };
+    match at {
+        Some(at) => RasterStops::new(at, stepped.unwrap_or(kept)).map(Some),
+        None if stepped == Some(true) => Err("\"stepped\" goes with \"stops\", the colors it holds".into()),
+        None => Ok(None),
+    }
+}
+
+/// A raster's stops as `raster.symbology` takes them.
+pub(crate) fn stops_json(stops: &RasterStops) -> Value {
+    json!(stops.at().iter().map(|(v, c)| json!([v, c.hex()])).collect::<Vec<_>>())
 }
 
 /// `raster.symbology`'s `"type"` as the command matches it: lower case, without spaces, `_` or `-`;
@@ -4105,10 +4314,10 @@ fn repair_relief_tones(s: &mut Session, range: std::ops::Range<usize>, which: &i
         let map = m.name.clone();
         for l in m.layers.iter_mut().filter(|l| which(l)) {
             let name = l.name.clone();
-            if let Some(RasterRenderer::ShadedRelief { ramp, sun_color, shadow_color, tones, .. }) =
+            if let Some(RasterRenderer::ShadedRelief { ramp, stops, sun_color, shadow_color, tones, .. }) =
                 l.raster.as_mut().map(|r| &mut r.style.renderer)
                 && tones.is_some()
-                && (ramp.is_some() || sun_color.is_some() || shadow_color.is_some())
+                && (ramp.is_some() || stops.is_some() || sun_color.is_some() || shadow_color.is_some())
             {
                 *tones = None;
                 set.push(NoticeText::format("{layer} in {map}", [("layer", name.into()), ("map", map.clone().into())]));
@@ -4118,11 +4327,11 @@ fn repair_relief_tones(s: &mut Session, range: std::ops::Range<usize>, which: &i
     let text = match set.len() {
         0 => return,
         1 => NoticeText::format(
-            "{layer}: its Shaded Relief's tones were set with a color ramp or a light color, which color it too, so the tones are removed",
+            "{layer}: its Shaded Relief's tones were set with a color ramp, color stops or a light color, which color it too, so the tones are removed",
             [("layer", NoticeText::list_capped(set))],
         ),
         n => NoticeText::format(
-            "{count} Shaded Reliefs had tones set with a color ramp or a light color, which color them too, so the tones are removed: {layers}",
+            "{count} Shaded Reliefs had tones set with a color ramp, color stops or a light color, which color them too, so the tones are removed: {layers}",
             [("count", n.to_string().into()), ("layers", NoticeText::list_capped(set))],
         ),
     };
@@ -4510,12 +4719,15 @@ fn bands(s: &mut Session, p: &Value) -> CmdResult {
             (band(p, "red", &r)?.unwrap_or(cur.0), band(p, "green", &r)?.unwrap_or(cur.1), band(p, "blue", &r)?.unwrap_or(cur.2))
         }
     };
-    // A Classify's labels and colours set by hand, which the band combination replaces.
+    // A Classify's labels and colours set by hand, or colours at fixed values, which the band
+    // combination replaces.
     let mut dropped = 0usize;
+    let mut stops_dropped = false;
     let out = with(s, p, |rl, r| {
         if let RasterRenderer::Classify { class_labels, class_colors, .. } = &rl.style.renderer {
             dropped = class_labels.len() + class_colors.len();
         }
+        stops_dropped = rl.style.renderer.stops().is_some();
         let before = match rl.style.renderer {
             RasterRenderer::Rgb { red, green, blue } => Some([red, green, blue]),
             _ => None,
@@ -4548,6 +4760,9 @@ fn bands(s: &mut Session, p: &Value) -> CmdResult {
     })?;
     let layer = s.layer_id(p).ok().and_then(|id| s.map().layer(id)).map(|l| l.name.clone()).unwrap_or_default();
     say_dropped_class_style(s, &layer, dropped);
+    if stops_dropped {
+        say_dropped_color_stops(s, &layer);
+    }
     Ok(out)
 }
 
@@ -4594,10 +4809,10 @@ fn stretch_settings(style: &RasterStyle) -> Value {
 /// The bounds each drawn channel is stretched between, as the map draws them (the mask's pixels
 /// left out). With DRA on they come from the pixels in view, which only drawing reads: said, with
 /// no numbers, unless the stretch's bounds are fixed. A layer drawn by classes, a colour table or
-/// relief has no stretch: no bands.
+/// relief, or by colours at fixed values, has no stretch: no bands.
 fn drawn_bounds(rl: &RasterLayer, r: &Raster) -> Value {
     let channels: &[&str] = match &rl.style.renderer {
-        RasterRenderer::Stretch { .. } => &["gray"],
+        RasterRenderer::Stretch { stops: None, .. } => &["gray"],
         RasterRenderer::Rgb { .. } => &["red", "green", "blue"],
         _ => &[],
     };
@@ -4794,6 +5009,8 @@ fn info(s: &mut Session, p: &Value) -> CmdResult {
         "renderer": rl.style.renderer.label(),
         "stretch": rl.style.stretch.label(),
         "mask": (!rl.style.mask.is_empty()).then(|| rl.style.mask.label()),
+        "stops": rl.style.renderer.stops().map(stops_json),
+        "stepped": rl.style.renderer.stops().map(RasterStops::stepped),
         "stretchSettings": stretch_settings(&rl.style),
         "drawnBounds": drawn_bounds(rl, &r),
         "extentInCrs": placed.then(|| json!({"xmin": x.0.min(x.1), "ymin": y.0.min(y.1), "xmax": x.0.max(x.1), "ymax": y.0.max(y.1), "unit": unit})),
@@ -4877,7 +5094,9 @@ pub fn geotiff_bytes(s: &mut Session, p: &Value) -> Result<(String, Vec<u8>), St
             s.say(n);
         }
     } else {
-        if !note.is_empty() {
+        if r.overview.is_some() {
+            s.notify_loss(rustgis_data::loss::LossCode::ApproximatedOverview, format!("Exported {file_name}{note}").into());
+        } else if !note.is_empty() {
             s.notify(format!("Exported {file_name}{note}"), false);
         }
         if let Some(note) = (!cog).then(|| color_table_note(&r, bi, every)).flatten() {
@@ -4920,10 +5139,17 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
         let cog = b(p, "cog") == Some(true);
         let params = p.clone();
         let download = s.download_room()?;
+        let id = s.layer_id(p)?;
+        let name = s.map().layer(id).map(|l| l.name.clone()).unwrap_or_default();
         let mut layer = layer.clone();
         return Ok(Box::new(move || {
             let pixels = layer.wait_for_overview()?;
             let raster = pixels.preview_ok("the export reports the reduced resolution of the file it writes");
+            if download.is_none()
+                && let Some(full) = export_full::of(id, &name, &layer, raster)
+            {
+                return full.write(&params, cog, options, &path);
+            }
             let (bi, every) = export_band(&params, raster, cog)?;
             export_pixels(raster, bi, every, cog, options, &path, download)
         }));
@@ -4932,6 +5158,15 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
     let cog = b(p, "cog") == Some(true);
     let (bi, every) = export_band(p, &r, cog)?;
     let download = s.download_room()?;
+    #[cfg(not(target_arch = "wasm32"))]
+    if download.is_none()
+        && let Some(l) = s.map().layer(id)
+        && let Some(rl) = l.raster.as_ref()
+        && let Some(full) = export_full::of(id, &l.name, rl, &r)
+    {
+        let params = p.clone();
+        return Ok(Box::new(move || full.write(&params, cog, options, &path)));
+    }
     if let Some(bytes) = written_export(s, id, &r, bi, cog).filter(|_| !every && options.is_none()) {
         return Ok(Box::new(move || {
             // One write of bytes the layer holds, with no look at Cancel inside it: looked at before.
@@ -4978,7 +5213,7 @@ fn export_pixels(
         let wrote = wrote_geotiff(r, bi, every, path, cog_info, hint, summary.as_ref())?;
         Ok(super::exports::Wrote { download: Some(Arc::new(bytes)), ..wrote })
     } else if every {
-        let most = rustgis_data::memory::planned(256 << 20, usize::MAX, 1);
+        let most = plain_room();
         let (bytes, summary) = match options {
             Some(opts) => {
                 let (bytes, summary) = every_band_bytes_as(r, opts, path, most)?;
@@ -4994,7 +5229,7 @@ fn export_pixels(
                 raster::cogwrite::write_file_as(r, bi, opts, Path::new(path)).map_err(|e| super::exports::data_error(&e, path))?;
             (Some(info), summary)
         } else {
-            let (bytes, summary) = raster::geotiff::write_as(r, bi, opts).map_err(|e| super::exports::data_error(&e, path))?;
+            let (bytes, summary) = plain_export(path, |limit| raster::geotiff::write_as_within(r, bi, opts, limit))?;
             rustgis_data::io::write_atomic(Path::new(path), &bytes).map_err(|e| super::exports::io_error(&e, path))?;
             (None, summary)
         };
@@ -5005,9 +5240,7 @@ fn export_pixels(
 }
 
 /// The file of every band of `r`, encoded in memory for `path` and held to `most` bytes (what the
-/// memory plans for: [`rustgis_data::memory::planned`]): about the layer's own size again, as the
-/// single-band file `write_geotiff` buffers is, so a raster too large for it is refused, not
-/// left to run the computer out of memory. Cancel is looked at as each strip is encoded.
+/// memory plans for: [`plain_room`]). Cancel is looked at as each strip is encoded.
 pub(crate) fn every_band_bytes(r: &Raster, path: &str, most: usize) -> Result<Vec<u8>, String> {
     let limit = Limit::new(most);
     raster::geotiff::write_all_within(r, &limit).map_err(|why| {
@@ -5017,7 +5250,7 @@ pub(crate) fn every_band_bytes(r: &Raster, path: &str, most: usize) -> Result<Ve
                 super::exports::mib(most)
             )
         } else {
-            why.code().map_or_else(|| why.to_string(), |code| code.message(&why))
+            super::exports::data_error(&why, path)
         }
     })
 }
@@ -5043,7 +5276,7 @@ pub(crate) fn plain_bytes(r: &Raster, path: &str, most: usize) -> Result<(Vec<u8
     })
 }
 
-/// What the memory plans for a plain file encoded in memory: about the raster's own size again.
+/// The available memory share for the encoded file, with a floor of 256 MiB.
 pub(crate) fn plain_room() -> usize {
     #[cfg(test)]
     if let Some(room) = PLAIN_ROOM.with(std::cell::Cell::get) {
@@ -5073,7 +5306,24 @@ fn every_band_bytes_as(
                 super::exports::mib(most)
             )
         } else {
-            why.code().map_or_else(|| why.to_string(), |code| code.message(&why))
+            super::exports::data_error(&why, path)
+        }
+    })
+}
+
+/// A plain file holds its encoded bytes until they can be written. Unlike a warp, an
+/// export or mosaic can deliberately write just the selected band or the colour bands.
+fn plain_export<T>(path: &str, encode: impl FnOnce(&Limit) -> rustgis_data::Result<T>) -> Result<T, String> {
+    let most = plain_room();
+    let limit = Limit::new(most);
+    encode(&limit).map_err(|why| {
+        if limit.passed() {
+            rustgis_data::error::ErrorCode::MemoryBudgetExceeded.message(format!(
+                "{path}: a plain GeoTIFF would take more than the {} MiB there is memory for. Write a smaller raster or export the layer as a cloud-optimised GeoTIFF with share.exportRaster (\"cog\": true).",
+                super::exports::mib(most)
+            ))
+        } else {
+            super::exports::data_error(&why, path)
         }
     })
 }
@@ -5105,7 +5355,7 @@ pub(super) fn write_geotiff_with_guidance(
         // Tiles go to the file as they are made: the whole file is never held in memory.
         Some(raster::cogwrite::write_file(r, bi, Path::new(path)).map_err(|e| super::exports::data_error(&e, path))?)
     } else {
-        let bytes = raster::geotiff::write(r, bi).map_err(|e| super::exports::data_error(&e, path))?;
+        let bytes = plain_export(path, |limit| raster::geotiff::write_within(r, bi, limit))?;
         rustgis_data::io::write_atomic(Path::new(path), &bytes).map_err(|e| super::exports::io_error(&e, path))?;
         None
     };
@@ -5163,8 +5413,8 @@ pub(crate) fn write_plain_staged(
     use std::io::Write;
     let bytes: std::borrow::Cow<'_, [u8]> = match encoded {
         Some(bytes) => bytes.into(),
-        None if every => raster::geotiff::write_all(r).map_err(|e| super::exports::data_error(&e, path))?.into(),
-        None => raster::geotiff::write(r, bi).map_err(|e| super::exports::data_error(&e, path))?.into(),
+        None if every => every_band_bytes(r, path, plain_room())?.into(),
+        None => plain_export(path, |limit| raster::geotiff::write_within(r, bi, limit))?.into(),
     };
     let look = || rustgis_data::progress::check().map_err(std::io::Error::other);
     let (staged, ()) = rustgis_data::io::stage_streamed(Path::new(path), |w| {
@@ -5224,9 +5474,18 @@ fn export_notes(path: &str, r: &Raster, note: &str, summary: Option<&raster::Exp
         notes.push(loss.prefixed(path));
     }
     let Some(s) = summary else {
-        notes.push(format!("Exported {path}{note}"));
+        notes.push(match r.overview {
+            Some(_) => Note::loss(LossCode::ApproximatedOverview, format!("Exported {path}{note}")),
+            None => Note::plain(format!("Exported {path}{note}")),
+        });
         return notes;
     };
+    if let Some((fw, fh)) = r.overview {
+        notes.push(Note::loss(
+            LossCode::ApproximatedOverview,
+            format!("{path}: it holds the {} × {} overview, not the full {fw} × {fh} raster", r.width, r.height),
+        ));
+    }
     let dt = s.data_type.name();
     let rounding = if s.rounded_cells > 0 {
         Some(format!(
@@ -5364,22 +5623,6 @@ fn wrote_with_note(
         #[cfg(not(target_arch = "wasm32"))]
         crs_converted: Vec::new(),
     }
-}
-
-/// Writes the warp's file and reports the same export notes as `share.exportRaster`. Returns
-/// the COG details and the sample type when a plain file needed the all-band layout.
-pub(super) fn write_and_report(s: &mut Session, r: &Raster, path: &str, cog: bool) -> Result<(Value, Option<raster::PixelType>), String> {
-    let (wrote, all_band_type) = if cog {
-        (write_geotiff_with_guidance(r, 0, true, path, RESULT_BAND)?, None)
-    } else {
-        let (bytes, kind) = plain_bytes(r, path, plain_room())?;
-        rustgis_data::io::write_atomic(Path::new(path), &bytes).map_err(|e| super::exports::io_error(&e, path))?;
-        (wrote_geotiff(r, 0, kind.is_some(), path, None, RESULT_BAND, None)?, kind)
-    };
-    for note in wrote.notes {
-        s.say_written(note);
-    }
-    Ok((wrote.answer.get("cog").cloned().unwrap_or(Value::Null), all_band_type))
 }
 
 /// What the selected GeoTIFF writer keeps, changes or leaves out, shared by files and downloads.
@@ -5661,6 +5904,119 @@ pub(crate) fn say_scaled(s: &mut Session, what: &str, counts: raster::ScaleCount
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    mod plain_files {
+        use super::*;
+
+        fn bands() -> Raster {
+            Raster::new(
+                "bands",
+                2,
+                2,
+                vec![vec![10., 11., 12., 13.], vec![201., 202., 203., 204.]],
+                raster::GeoTransform { origin_x: 10., origin_y: 20., pixel_width: 1., pixel_height: -1. },
+                raster::Crs::LonLat,
+                None,
+                raster::ColorHint::Gray,
+                "UInt8",
+            )
+            .unwrap()
+        }
+
+        fn check_write(
+            name: &str,
+            band: usize,
+            options: Option<raster::ExportOptions>,
+            write: impl Fn(&Raster, &str) -> Result<(), String>,
+        ) {
+            let dir = std::env::temp_dir().join(format!("rustgis-plain-{name}-{}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            let path = dir.join(name);
+            let text = path.display().to_string();
+            std::fs::write(&path, b"earlier").unwrap();
+            let r = bands();
+            let with_room = |most| {
+                let old = PLAIN_ROOM.replace(Some(most));
+                let result = write(&r, &text);
+                PLAIN_ROOM.set(old);
+                result
+            };
+            let error = with_room(1).unwrap_err();
+            assert!(error.starts_with("[error.memory-budget-exceeded]") && error.contains(name), "{error}");
+            assert!(error.contains("smaller") && error.contains("cloud-optimised"), "{error}");
+            assert_eq!(std::fs::read(&path).unwrap(), b"earlier");
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no partial output");
+
+            with_room(1 << 20).unwrap();
+            let (expected, kind) = match options {
+                Some(opts) => (raster::geotiff::write_as(&r, band, opts).unwrap().0, "UInt16"),
+                None => (raster::geotiff::write(&r, band).unwrap(), "UInt8"),
+            };
+            assert_eq!(std::fs::read(&path).unwrap(), expected);
+            let back = raster::read_path(&path).unwrap();
+            assert_eq!((back.band_count(), back.data_type.as_str()), (1, kind));
+            assert_eq!(back.bands[0].data, r.bands[band].data);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn a_plain_export_holds_to_room_and_keeps_the_selected_band() {
+            check_write("selected.tif", 1, None, |r, path| write_geotiff(r, 1, false, path).map(|_| ()));
+        }
+
+        #[test]
+        fn a_plain_export_with_a_pixel_type_holds_to_room_before_writing() {
+            let options = Some(raster::ExportOptions { data_type: Some(raster::PixelType::UInt16), nodata: None });
+            check_write("typed.tif", 1, options, |r, path| export_pixels(r, 1, false, false, options, path, None).map(|_| ()));
+        }
+
+        #[test]
+        fn all_band_writes_refuse_before_replacing_or_staging_a_file() {
+            let dir = std::env::temp_dir().join(format!("rustgis-all-bands-{}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            let path = dir.join("all.tif");
+            let text = path.display().to_string();
+            std::fs::write(&path, b"earlier").unwrap();
+            let r = bands();
+            let old = PLAIN_ROOM.replace(Some(1));
+            let staged = write_plain_staged(&r, 0, true, &text, RESULT_BAND, None).map(|_| ());
+            let direct = export_pixels(&r, 0, true, false, None, &text, None).map(|_| ());
+            PLAIN_ROOM.set(old);
+            for result in [staged, direct] {
+                let error = result.unwrap_err();
+                assert!(error.contains(&text) && error.contains("every band") && error.contains("smaller raster"), "{error}");
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), b"earlier");
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
+        fn all_band_encoding_errors_keep_the_destination() {
+            let mut r = bands();
+            r.transform.pixel_height = 1.0;
+            let path = "south-up.tif";
+            let options = Some(raster::ExportOptions { data_type: Some(raster::PixelType::UInt16), nodata: None });
+            let staged = write_plain_staged(&r, 0, true, path, RESULT_BAND, None).map(|_| ());
+            let typed = export_pixels(&r, 0, true, false, options, path, None).map(|_| ());
+            for result in [staged, typed] {
+                let error = result.unwrap_err();
+                assert!(error.contains(path) && error.contains("north-up"), "{error}");
+            }
+        }
+
+        #[test]
+        fn a_plain_mosaic_holds_to_room_before_staging_its_first_band() {
+            check_write("mosaic.tif", 0, None, |r, path| {
+                // A mosaic that writes only one of its bands has no encoded file to reuse.
+                let (_, staged) = write_plain_staged(r, 0, false, path, RESULT_BAND, None)?;
+                assert_eq!(std::fs::read(path).unwrap(), b"earlier");
+                staged.commit().unwrap();
+                Ok(())
+            });
+        }
+    }
 
     /// A GeoParquet's bytes read ahead for one geometry column (`"layer"`) or system (`"crs"`) are
     /// never taken for another: the key holds both.

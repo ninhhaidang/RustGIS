@@ -481,6 +481,7 @@ fn a_map_or_view_changed_while_the_labels_were_placed_is_refused() {
                     min_size: 4.0,
                     max_size: 20.0,
                     scaling: Default::default(),
+                    legend_values: Vec::new(),
                 });
             });
         }),

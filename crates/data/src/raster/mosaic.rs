@@ -569,6 +569,9 @@ fn join(name: &str, path: &Path, reads: Vec<TileRead>, mut left: Vec<LeftOut>) -
         let c_to = (((g.origin_x + f64::from(r.raster.width) * g.pixel_width - x0) / cw).ceil().max(0.0) as usize).min(w as usize);
         let r_from = (((y0 - g.origin_y) / ch).floor().max(0.0) as usize).min(h as usize);
         let r_to = (((y0 - (g.origin_y + f64::from(r.raster.height) * g.pixel_height)) / ch).ceil().max(0.0) as usize).min(h as usize);
+        // A cell the tile's alpha draws see-through has no value in its colour and alpha bands, as in
+        // Mosaic Rasters, so it doesn't cover the tiles below (#6402).
+        let hidden = r.raster.color.alpha(bands).and_then(|(a, colour)| Some((a, r.raster.see_through_cells(colour.start)?, colour)));
         for start in (0..h as usize).step_by(rows_per_look) {
             let end = (start + rows_per_look).min(h as usize);
             for row in start.max(r_from)..end.min(r_to) {
@@ -586,7 +589,11 @@ fn join(name: &str, path: &Path, reads: Vec<TileRead>, mut left: Vec<LeftOut>) -
                     }
                     *shown = true;
                     let (at, from) = (row * w as usize + col, src_row * r.raster.width as usize + src_col as usize);
-                    for (o, b) in out.iter_mut().zip(&r.raster.bands) {
+                    let clear = hidden.as_ref().filter(|(_, hidden, _)| hidden(from));
+                    for (i, (o, b)) in out.iter_mut().zip(&r.raster.bands).enumerate() {
+                        if clear.is_some_and(|(a, _, colour)| i == *a || colour.contains(&i)) {
+                            continue;
+                        }
                         let (Some(d), Some(v)) = (o.get_mut(at), b.data.get(from)) else { continue };
                         // Earlier tiles keep their cells; later ones only fill the gaps.
                         if !r.raster.is_valid(*v) {
@@ -778,6 +785,27 @@ mod tests {
         let r = read(&dir.list(&[("a", data("tiles/a.tif")), ("b", data("tiles/b.tif"))]), None).unwrap();
         assert_eq!((r.width, r.height), (12, 4));
         assert_eq!((r.value(0, 2, 1), r.value(0, 5, 1), r.value(0, 9, 1)), (Some(1.0), None, Some(2.0)));
+    }
+
+    /// The see-through collar of the first tile leaves its cells to the next, and isn't counted among
+    /// the values that differ.
+    #[test]
+    fn a_see_through_cell_does_not_cover_the_tiles_below() {
+        let dir = Dir::new("collar");
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 1.0, pixel_height: -1.0 };
+        for (name, red, alpha) in [("a.tif", [9.0, 0.0, 0.0], [255.0, 0.0, 0.0]), ("b.tif", [9.0, 7.0, 0.0], [255.0, 255.0, 0.0])] {
+            let bands = vec![red.to_vec(), red.to_vec(), red.to_vec(), alpha.to_vec()];
+            let r = Raster::new(name, 3, 1, bands, gt, Crs::LonLat, None, ColorHint::Rgb { alpha: true }, "UInt8").unwrap();
+            std::fs::write(dir.0.join("tiles").join(name), geotiff::write(&r, 0).unwrap()).unwrap();
+        }
+        let r = read(&dir.list(&[("a", data("tiles/a.tif")), ("b", data("tiles/b.tif"))]), None).unwrap();
+        assert_eq!((r.value(0, 0, 0), r.value(0, 1, 0), r.value(3, 1, 0)), (Some(9.0), Some(7.0), Some(255.0)));
+        let hidden = r.see_through_cells(0).unwrap();
+        assert_eq!([0, 1, 2].map(hidden), [false, false, true]);
+        assert!(r.lost.is_empty(), "{:?}", r.lost);
+        // A file of it is 8-bit still, and as see-through there.
+        let file = geotiff::read(std::io::Cursor::new(geotiff::write(&r, 0).unwrap()), "whole").unwrap();
+        assert_eq!((file.data_type.as_str(), &file.bands[3].data[..]), ("UInt8", &[255.0, 255.0, 0.0][..]));
     }
 
     #[test]

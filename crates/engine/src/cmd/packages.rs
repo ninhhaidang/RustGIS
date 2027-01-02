@@ -9,6 +9,9 @@
 //! What the package holds that isn't data (its project, maps and layers, toolboxes and styles) is
 //! said with its loss code; its older version folders, copies of the same data, are said too.
 //!
+//! One given by its address (`layer.addUrl`, #5086) is downloaded, unpacked from the bytes that came
+//! ([`fetched`]) and added the same way: the project names its data in the folder, not the address.
+//!
 //! In the desktop app the unpack and the datasets' reads run on Add Data's read thread
 //! ([`ahead`]), with progress and Cancel. Native only: the browser has no folder to unpack to.
 
@@ -26,7 +29,7 @@ const NAME: &str = "Add Data";
 const MAX_NAMED: usize = 12;
 
 /// Whether `path` is named like an ArcGIS package (by its extension, in any case).
-fn has_package_name(path: &str) -> bool {
+pub(crate) fn has_package_name(path: &str) -> bool {
     Path::new(path)
         .extension()
         .and_then(|e| e.to_str())
@@ -61,7 +64,7 @@ struct Member {
 /// What [`ahead`] read: the package opened, or why not. The unpacking folders that couldn't be
 /// removed meanwhile wait to be said, whether or not the read lands
 /// ([`Session::say_packages_left_behind`]).
-pub(crate) struct PackageRead {
+pub struct PackageRead {
     opened: Result<Opened, String>,
 }
 
@@ -71,13 +74,13 @@ fn key(p: &Value) -> String {
 }
 
 /// The packages folder for `s`, or why there is none.
-fn folder(s: &Session, path: &str) -> Result<PathBuf, String> {
-    s.packages_folder_for(path).ok_or_else(|| {
-        format!(
-            "{path}: there is no folder to unpack packages to (no documents folder); name one with {}",
-            rustgis_data::dirs::PACKAGES_ENV
-        )
-    })
+pub(crate) fn folder(s: &Session, path: &str) -> Result<PathBuf, String> {
+    s.packages_folder_for(path).ok_or_else(|| no_folder(path))
+}
+
+/// Why the package `path` can't be unpacked when there is no packages folder.
+pub(crate) fn no_folder(path: &str) -> String {
+    format!("{path}: there is no folder to unpack packages to (no documents folder); name one with {}", rustgis_data::dirs::PACKAGES_ENV)
 }
 
 /// An item's path inside the package, with `/` between its parts on every system.
@@ -175,36 +178,167 @@ fn listing_params(dataset: &Path, p: &Value) -> Value {
     q
 }
 
+/// The entries of folders of an unpacked package ([`entries_of`]), by the folder's path in it: each
+/// folder is listed once, however many of its files are named. The error of one that can't be read.
+type Folders = std::collections::HashMap<PathBuf, Result<Entries, String>>;
+
+/// A folder's entries by folded name. No more than the unpacker lets a package hold.
+type Entries = std::collections::HashMap<String, Vec<(PathBuf, std::fs::FileType)>>;
+
+/// What `folder` inside `unpacked` holds, by name as names are compared
+/// ([`rustgis_data::package::folded_name`]): each entry's path in the package, and what it is
+/// itself (a link, not what it leads to). Fails when it can't be read, or on Cancel.
+fn entries_of(unpacked: &Path, folder: &Path) -> Result<Entries, String> {
+    let full = unpacked.join(folder);
+    let unread = |e: std::io::Error| format!("{}: {e}", full.display());
+    let mut entries = Entries::new();
+    for entry in std::fs::read_dir(&full).map_err(unread)? {
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        let entry = entry.map_err(unread)?;
+        // One whose name isn't text can't be asked for.
+        if let Some(name) = entry.file_name().to_str() {
+            let kind = entry.file_type().map_err(unread)?;
+            entries.entry(rustgis_data::package::folded_name(name)).or_default().push((folder.join(name), kind));
+        }
+    }
+    Ok(entries)
+}
+
+/// The error of `want` when it is spelled as none of `names`, which are its name but for case or
+/// accents.
+fn spelled_as_none(want: &str, names: &[String]) -> String {
+    let spelled = names.iter().take(MAX_NAMED).map(String::as_str).collect::<Vec<_>>().join(", ");
+    let more = if names.len() > MAX_NAMED { ", …" } else { "" };
+    format!(
+        "'{want}' may be any of {} items of the package, whose names differ by case or accents alone: name one as it is spelled there ({spelled}{more})",
+        names.len()
+    )
+}
+
 /// A file or file geodatabase inside the folder `unpacked` named by `want` (a path inside the
-/// package, `/` between its parts), when it is one: what the package holds that isn't added with
-/// the rest (a text file, data outside the folders looked through), added by itself. Not a link,
-/// nor a file reached through one (a symbolic link or a Windows junction at any part of `want`,
-/// which may lead out of the folder), a hidden file, or a path out of the folder.
-fn file_inside(unpacked: &Path, want: &str) -> Option<PathBuf> {
+/// package, `/` between its parts, without regard to case, as [`Index`] finds the datasets), when
+/// it is one, by its path as it is spelled there. Of several spelled alike but for their case (the
+/// unpacker makes no such two, but the folder may have been changed since), the one spelled as asked,
+/// also when a folder on the way to another can't be read; an error that names them when none is. It
+/// is what the package holds that isn't added with the rest (a text file, data outside the folders
+/// looked through), added by itself. Not a link, nor a file reached through one (a symbolic link or a
+/// Windows junction at any part of `want`, which may lead out of the folder), a hidden file, or a
+/// path out of the folder.
+fn file_inside(unpacked: &Path, want: &str, folders: &mut Folders) -> Result<Option<PathBuf>, String> {
     let parts: Vec<&str> = want.split('/').collect();
     let plain = parts.iter().all(|part| !part.is_empty() && !part.starts_with('.') && !part.contains(['\\', ':']));
     if !plain {
-        return None;
+        return Ok(None);
     }
-    let relative: PathBuf = parts.iter().collect();
     // Each part as it is, not what a link there leads to: folders, then the file.
-    let (_, folders) = parts.split_last()?;
+    let mut found = vec![PathBuf::new()];
+    let mut unread = None;
+    for (depth, part) in parts.iter().enumerate() {
+        let (part, last) = (rustgis_data::package::folded_name(part), depth + 1 == parts.len());
+        let mut inside = Vec::new();
+        for folder in found {
+            let entries = match folders.entry(folder) {
+                std::collections::hash_map::Entry::Occupied(known) => known.into_mut(),
+                std::collections::hash_map::Entry::Vacant(new) => {
+                    let entries = entries_of(unpacked, new.key());
+                    // On Cancel the lookup ends, whatever else could be found.
+                    rustgis_data::progress::check().map_err(|e| e.to_string())?;
+                    new.insert(entries)
+                }
+            };
+            let entries = match entries {
+                Ok(entries) => entries,
+                Err(e) => {
+                    unread.get_or_insert_with(|| e.clone());
+                    continue;
+                }
+            };
+            for (entry, kind) in entries.get(&part).into_iter().flatten() {
+                let geodatabase = || kind.is_dir() && rustgis_data::filegdb::is_geodatabase(&unpacked.join(entry));
+                let takes = if last { kind.is_file() || geodatabase() } else { kind.is_dir() };
+                if takes {
+                    inside.push(entry.clone());
+                }
+            }
+        }
+        found = inside;
+    }
+    let asked: PathBuf = parts.iter().collect();
+    // With a folder unread, what else has the name isn't known: only the one spelled as asked is sure.
+    if let Some(unread) = unread {
+        return if is_inside(unpacked, &parts) { Ok(Some(as_spelled(unpacked, &asked).unwrap_or(asked))) } else { Err(unread) };
+    }
+    if found.len() > 1 && !found.contains(&asked) {
+        found.sort();
+        return Err(spelled_as_none(want, &found.iter().map(|item| item_name(item)).collect::<Vec<_>>()));
+    }
+    Ok(if found.contains(&asked) { Some(asked) } else { found.pop() })
+}
+
+/// `asked`, a path in `unpacked`, as the system resolves it: on Windows and macOS, spelled as the disk
+/// has it, whatever the case asked. Linux may keep the one asked ([`is_one_file`]). `None` where the
+/// system doesn't say.
+fn as_spelled(unpacked: &Path, asked: &Path) -> Option<PathBuf> {
+    let (root, whole) = (unpacked.canonicalize().ok()?, unpacked.join(asked).canonicalize().ok()?);
+    whole.strip_prefix(root).ok().map(Path::to_path_buf)
+}
+
+/// The first of `items` (paths in a package) that is the same file as each, or the path itself when
+/// none before it is. Only paths alike but for case and accents are asked of `one_file`: a disk
+/// that finds a name whatever its case may keep the one asked, so that one file has several paths.
+fn first_of_each<'a>(items: impl Iterator<Item = &'a Path>, one_file: impl Fn(&Path, &Path) -> bool) -> Vec<&'a Path> {
+    let mut alike: std::collections::HashMap<String, Vec<&Path>> = std::collections::HashMap::new();
+    items
+        .map(|item| {
+            let firsts = alike.entry(rustgis_data::package::folded_name(&item.to_string_lossy())).or_default();
+            if let Some(first) = firsts.iter().copied().find(|first| *first == item || one_file(first, item)) {
+                return first;
+            }
+            firsts.push(item);
+            item
+        })
+        .collect()
+}
+
+/// Whether two paths lead to one file or folder, by what the disk knows it by. Asked on Unix alone:
+/// elsewhere only the paths are compared, which Windows gives as the disk spells them
+/// ([`as_spelled`]) unless it can't resolve them. Not two hard links of a file, which are two names
+/// the disk holds: what is read beside each (a shapefile's `.dbf`) may differ.
+fn is_one_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let known_by = |path: &Path| {
+            let m = std::fs::symlink_metadata(path).ok().filter(|m| m.is_dir() || m.nlink() == 1)?;
+            Some((m.dev(), m.ino()))
+        };
+        known_by(a).is_some_and(|a| known_by(b) == Some(a))
+    }
+    #[cfg(not(unix))]
+    {
+        a == b
+    }
+}
+
+/// Whether `parts`, spelled as they are, lead to a file or file geodatabase in `unpacked`, through no
+/// link. No folder is listed.
+fn is_inside(unpacked: &Path, parts: &[&str]) -> bool {
+    let Some((name, folders)) = parts.split_last() else { return false };
     let mut at = unpacked.to_path_buf();
     for folder in folders {
         at.push(folder);
         if !std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_dir()) {
-            return None;
+            return false;
         }
     }
-    let full = unpacked.join(&relative);
-    let found = std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_file() || (m.is_dir() && rustgis_data::filegdb::is_geodatabase(&full)));
-    found.then_some(relative)
+    at.push(name);
+    std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_file() || (m.is_dir() && rustgis_data::filegdb::is_geodatabase(&at)))
 }
 
 /// What a request asks of a package by name.
 struct Wanted {
     /// What `"layer"` gives, or what `"layers"` gives (several, each as `"layer"` takes it, in the
-    /// order given, each once whatever its case). Empty for every dataset.
+    /// order given, each once). Empty for every dataset.
     names: Vec<String>,
     /// Whether they came as `"layers"`: one that isn't there is said with what else fails, not
     /// the error of the request.
@@ -234,7 +368,8 @@ fn wanted(p: &Value, shown: &str) -> Result<Wanted, String> {
         if name.is_empty() {
             return Err(format!("{shown}: \"layers\" holds a blank name; name the layers to add, or leave it out to add every dataset"));
         }
-        if seen.insert(name.to_lowercase()) {
+        // (Two that differ by case may be two files; what they name is added once, below.)
+        if seen.insert(name.clone()) {
             names.push(name);
         }
     }
@@ -251,10 +386,17 @@ enum Miss {
     Failed(String),
 }
 
+/// What was listed so far as names were resolved ([`resolve`]).
+#[derive(Default)]
+struct Looked {
+    datasets: std::collections::HashMap<PathBuf, Result<Listed, String>>,
+    folders: Folders,
+}
+
 /// The dataset or layer of the package `want` names (a path inside it, part by part, without
 /// regard to case): the item, its name, and the layer of it that is left (as the dataset lists
-/// it). `index` is the items' lowercase names, found by [`find`]; `listed` keeps what each
-/// dataset listed, so a dataset is listed once however many of its layers are named.
+/// it). `index` is the items' folded names, found by [`Index::find`]; `looked` keeps what each
+/// dataset and folder listed, so each is listed once however many names are in it.
 fn resolve(
     unpacked: &Path,
     contents: &Contents,
@@ -262,10 +404,11 @@ fn resolve(
     index: &Index,
     want: &str,
     p: &Value,
-    listed: &mut std::collections::HashMap<PathBuf, Result<Listed, String>>,
+    looked: &mut Looked,
 ) -> Result<(PathBuf, String, Option<String>), Miss> {
     let parts: Vec<&str> = want.split('/').collect();
-    let found = index.find(&parts).and_then(|at| contents.items.get(at).zip(names.get(at))).map(|(item, name)| {
+    let at = index.find(names, &parts).map_err(Miss::Failed)?;
+    let found = at.and_then(|at| contents.items.get(at).zip(names.get(at))).map(|(item, name)| {
         let own = name.split('/').count();
         (item.clone(), name.clone(), parts.get(own..).map(|rest| rest.join("/")).filter(|rest| !rest.is_empty()))
     });
@@ -275,7 +418,7 @@ fn resolve(
         Some((item, name, Some(layer))) => {
             let dataset = unpacked.join(&item);
             // Listed once, whether it lists or fails, however many of its layers are named.
-            match listed.entry(dataset).or_insert_with_key(|dataset| layers_of(dataset, p)) {
+            match looked.datasets.entry(dataset).or_insert_with_key(|dataset| layers_of(dataset, p)) {
                 Err(e) => Err(Miss::Failed(e.clone())),
                 Ok(own) if own.names.as_ref().is_none_or(|own| own.iter().any(|n| n.eq_ignore_ascii_case(&layer))) => {
                     Ok((item, name, Some(layer)))
@@ -286,49 +429,70 @@ fn resolve(
         Some(found) => Ok(found),
         // A file the package holds that isn't added with the rest (a text file), by itself. Not a
         // package: its own unpack belongs on Add Data's read thread, not here.
-        None => match file_inside(unpacked, want) {
+        None => match file_inside(unpacked, want, &mut looked.folders).map_err(Miss::Failed)? {
             Some(item) if has_package_name(want) => Err(Miss::Nested(unpacked.join(item))),
-            Some(item) => Ok((item, want.to_string(), None)),
+            Some(item) => {
+                let name = item_name(&item);
+                Ok((item, name, None))
+            }
             None => Err(Miss::Absent),
         },
     }
 }
 
-/// The items of a package by lowercase name, to find what a path inside it names without looking
-/// at every item for each name asked for.
+/// The items of a package by folded name ([`rustgis_data::package::folded_name`]), to find what a
+/// path inside it names without looking at every item for each name asked for.
 struct Index {
-    first: std::collections::HashMap<String, usize>,
+    /// Several of one name when they differ by case or accents alone (in the package's order).
+    items: std::collections::HashMap<String, Vec<usize>>,
     /// The most parts an item's name has: a name asked for is looked up by no more of its parts.
     depth: usize,
 }
 
 impl Index {
     fn new(names: &[String]) -> Self {
-        let mut first = std::collections::HashMap::new();
+        let mut items = std::collections::HashMap::<_, Vec<usize>>::new();
         for (at, name) in names.iter().enumerate() {
-            first.entry(name.to_lowercase()).or_insert(at);
+            items.entry(rustgis_data::package::folded_name(name)).or_default().push(at);
         }
-        Self { first, depth: names.iter().map(|n| n.split('/').count()).max().unwrap_or(0) }
+        Self { items, depth: names.iter().map(|n| n.split('/').count()).max().unwrap_or(0) }
     }
 
-    /// The first item (in the package's order) whose name is the start of `parts`.
-    fn find(&self, parts: &[&str]) -> Option<usize> {
-        (1..=parts.len().min(self.depth))
-            .filter_map(|n| parts.get(..n).and_then(|head| self.first.get(&head.join("/").to_lowercase())))
-            .min()
-            .copied()
+    /// The first item (in the package's order) whose name is the start of `parts`: of several that
+    /// differ by case or accents alone (in a folder changed since the unpack, as [`file_inside`] says),
+    /// the one spelled so; an error that names them when none is.
+    fn find(&self, names: &[String], parts: &[&str]) -> Result<Option<usize>, String> {
+        let mut first: Option<usize> = None;
+        for n in 1..=parts.len().min(self.depth) {
+            let head = parts.get(..n).unwrap_or_default().join("/");
+            let Some(items) = self.items.get(&rustgis_data::package::folded_name(&head)) else { continue };
+            let at =
+                match items.as_slice() {
+                    [one] => *one,
+                    several => several.iter().copied().find(|at| names.get(*at) == Some(&head)).ok_or_else(|| {
+                        spelled_as_none(&head, &several.iter().filter_map(|at| names.get(*at).cloned()).collect::<Vec<_>>())
+                    })?,
+                };
+            first = Some(first.map_or(at, |first| first.min(at)));
+        }
+        Ok(first)
     }
 }
 
 /// Unpacks the package at `path` into `packages` and picks what `p` asks for: the dataset or layer
 /// `"layer"` names, those `"layers"` names, or every dataset. The package is looked through once,
-/// whatever the number of names.
-fn open(path: &str, packages: &Path, p: &Value) -> Result<Opened, String> {
+/// whatever the number of names. `held`: its bytes, for one that is no file on this computer, whose
+/// `path` is its file name.
+fn open(path: &str, held: Option<&[u8]>, packages: &Path, p: &Value) -> Result<Opened, String> {
     // Each error names the package or the file it is about; its cause's code goes in front.
     let in_words = |e: rustgis_data::DataError| e.code().map_or_else(|| e.to_string(), |code| code.message(&e));
     let shown = Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
     let Wanted { names: wanted, list: listed_by_name } = wanted(p, &shown)?;
-    let unpacked = package::unpack_within(Path::new(path), packages, package::Limits::default()).map_err(in_words)?;
+    let unpacked = match held {
+        Some(bytes) => package::unpack_bytes(path, bytes, packages, package::Limits::default()),
+        None => package::unpack_within(Path::new(path), packages, package::Limits::default()),
+    }
+    .map_err(in_words)?;
     #[cfg(test)]
     LOOKS.with(|n| n.set(n.get() + 1));
     let contents = package::contents(&unpacked.folder).map_err(in_words)?;
@@ -360,7 +524,7 @@ fn open(path: &str, packages: &Path, p: &Value) -> Result<Opened, String> {
         picks.extend(contents.items.iter().zip(&names).map(|(item, name)| (item.clone(), name.clone(), None)));
     } else {
         let index = Index::new(&names);
-        let mut listed = std::collections::HashMap::new();
+        let mut looked = Looked::default();
         let holds = || {
             let mut holds = names.iter().take(MAX_NAMED).cloned().collect::<Vec<_>>().join(", ");
             if names.len() > MAX_NAMED {
@@ -370,7 +534,7 @@ fn open(path: &str, packages: &Path, p: &Value) -> Result<Opened, String> {
         };
         for want in &wanted {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
-            match resolve(&unpacked.folder, &contents, &names, &index, want, p, &mut listed) {
+            match resolve(&unpacked.folder, &contents, &names, &index, want, p, &mut looked) {
                 Ok(pick) => picks.push(pick),
                 Err(miss) if !listed_by_name => {
                     return Err(match miss {
@@ -384,6 +548,8 @@ fn open(path: &str, packages: &Path, p: &Value) -> Result<Opened, String> {
                 }
                 // Said with what else fails, the first with its reason; the others by name.
                 Err(miss) => {
+                    // Not a name that fails when it is Cancel that stopped its look.
+                    rustgis_data::progress::check().map_err(|e| e.to_string())?;
                     let why = unresolved.is_empty().then(|| match miss {
                         Miss::Absent => format!("no layer of that name in the package (it holds: {})", holds()),
                         Miss::Nested(inside) => format!(
@@ -398,25 +564,30 @@ fn open(path: &str, packages: &Path, p: &Value) -> Result<Opened, String> {
         }
         // A dataset named whole holds the layers of it named too, when its whole add is known to
         // bring them: a GeoPackage's, by the tables that add takes ([`layer::gpkg_whole_tables`],
-        // already read once into `listed` when its layer was resolved).
+        // already read once into `looked` when its layer was resolved).
         // Any other, whose whole add may bring fewer layers than it lists (a spreadsheet's first
         // sheet, a GDAL file's layers with features) or more than it can (a cap), has its layer
         // added as named: a layer named twice is added twice, never left out. One named twice is
-        // added once.
-        let whole: std::collections::HashSet<&PathBuf> =
-            picks.iter().filter(|(_, _, layer)| layer.is_none()).map(|(item, ..)| item).collect();
+        // added once, also by two spellings the disk finds one file by.
+        let same = first_of_each(picks.iter().map(|(item, ..)| item.as_path()), |a, b| {
+            is_one_file(&unpacked.folder.join(a), &unpacked.folder.join(b))
+        });
+        let whole: std::collections::HashSet<&Path> =
+            picks.iter().zip(&same).filter(|((_, _, layer), _)| layer.is_none()).map(|(_, same)| *same).collect();
         let mut seen = std::collections::HashSet::new();
         let kept: Vec<bool> = picks
             .iter()
-            .map(|(item, _, layer)| {
+            .zip(&same)
+            .map(|((item, _, layer), same)| {
                 let covered = layer.as_deref().is_some_and(|l| {
-                    whole.contains(item)
-                        && listed
+                    whole.contains(same)
+                        && looked
+                            .datasets
                             .get(&unpacked.folder.join(item))
                             .and_then(|res| res.as_ref().ok())
                             .is_some_and(|info| info.whole.contains(&l.to_ascii_lowercase()))
                 });
-                !covered && seen.insert((item.clone(), layer.as_ref().map(|l| l.to_lowercase())))
+                !covered && seen.insert((*same, layer.as_ref().map(|l| l.to_lowercase())))
             })
             .collect();
         let mut kept = kept.into_iter();
@@ -434,7 +605,9 @@ fn open(path: &str, packages: &Path, p: &Value) -> Result<Opened, String> {
         template.remove("layer");
         template.remove("layers");
         // Said ignored once, of the package itself (`"undef"`, #3888), not again of each dataset.
-        template.remove("undef");
+        for k in ["undef", "variable", "index"] {
+            template.remove(k);
+        }
     }
     let mut members = Vec::with_capacity(picks.len());
     for (item, name, layer) in picks {
@@ -677,27 +850,80 @@ pub(crate) fn ahead(s: &Session, p: &Value, preview: bool) -> Option<super::read
     let path = ps(p, "path")?.to_string();
     let packages = folder(s, &path).ok()?;
     let p = p.clone();
-    Some(super::reads::ahead(NAME, key(&p), move || {
-        let opened = open(&path, &packages, &p).and_then(|opened| within_memory(&path, opened)).and_then(|mut opened| {
-            for member in &mut opened.members {
-                // Cancel looked at between datasets too, which a reader may not.
-                rustgis_data::progress::check().map_err(|e| e.to_string())?;
-                // A dataset's read that fails gives its failure to the command, as Add Data's own.
-                member.ready = super::layer::add_data_ahead(&member.params, preview).and_then(|work| work.run_here().ok());
-                // A geodatabase's feature classes and tables too, which Add Data reads as it adds
-                // them when the geodatabase is added by itself: here on the read thread, Cancel
-                // looked at row by row.
-                if let Some(gdb) = ps(&member.params, "path").filter(|path| rustgis_data::filegdb::is_geodatabase(Path::new(path))) {
-                    let layer = ps(&member.params, "layer").map(str::trim).filter(|l| !l.is_empty());
-                    let read = rustgis_data::filegdb::read_dir(Path::new(gdb), layer);
-                    super::missing_codes::look_through(read.iter().flat_map(|read| &read.layers));
-                    member.geodatabase = Some(read);
-                }
-            }
-            Ok(opened)
-        });
-        PackageRead { opened }
-    }))
+    Some(super::reads::ahead(NAME, key(&p), move || PackageRead { opened: open_and_read(&path, None, &packages, &p, preview) }))
+}
+
+/// [`open`], with each dataset's own read made after it, within the memory planned for.
+fn open_and_read(path: &str, held: Option<&[u8]>, packages: &Path, p: &Value, preview: bool) -> Result<Opened, String> {
+    let mut opened = open(path, held, packages, p).and_then(|opened| within_memory(path, opened))?;
+    for member in &mut opened.members {
+        // Cancel looked at between datasets too, which a reader may not.
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        // A dataset's read that fails gives its failure to the command, as Add Data's own.
+        member.ready = super::layer::add_data_ahead(&member.params, preview).and_then(|work| work.run_here().ok());
+        // A geodatabase's feature classes and tables too, which Add Data reads as it adds
+        // them when the geodatabase is added by itself: here on the read thread, Cancel
+        // looked at row by row.
+        if let Some(gdb) = ps(&member.params, "path").filter(|path| rustgis_data::filegdb::is_geodatabase(Path::new(path))) {
+            let layer = ps(&member.params, "layer").map(str::trim).filter(|l| !l.is_empty());
+            let read = rustgis_data::filegdb::read_dir(Path::new(gdb), layer);
+            super::missing_codes::look_through(read.iter().flat_map(|read| &read.layers));
+            member.geodatabase = Some(read);
+        }
+    }
+    Ok(opened)
+}
+
+/// What a download's parameters give each dataset of a package, as `layer.addData` takes it: the
+/// rest say how the file is fetched, or are the command's own.
+const FOR_DATASETS: &[&str] = &[
+    "layer",
+    "layers",
+    "name",
+    "x",
+    "y",
+    "wkt",
+    "crs",
+    "encoding",
+    "delimiter",
+    "paperSpace",
+    "blocks",
+    "stream",
+    "pdfLayers",
+    "fields",
+    "columns",
+    "scaled",
+];
+
+/// The package downloaded as `bytes`, named `name`, unpacked in `packages` and opened as `p`
+/// asks: for [`add_fetched`]. With `ahead` (the app, off its window), its datasets are read here
+/// too; without, as each is added.
+pub(crate) fn fetched(name: &str, bytes: &[u8], packages: &Path, p: &Value, ahead: bool) -> Result<PackageRead, String> {
+    if super::layer::is_html_page(bytes) {
+        return Err(format!("{name}: a web page answered, not a data file"));
+    }
+    let given: serde_json::Map<String, Value> = FOR_DATASETS.iter().filter_map(|&k| p.get(k).map(|v| (k.to_string(), v.clone()))).collect();
+    let p = Value::Object(given);
+    let opened = if ahead {
+        open_and_read(name, Some(bytes), packages, &p, true)?
+    } else {
+        open(name, Some(bytes), packages, &p).and_then(|opened| within_memory(name, opened))?
+    };
+    Ok(PackageRead { opened: Ok(opened) })
+}
+
+/// Adds a package downloaded ([`fetched`]), as [`add`] adds one on this computer. With `"zoom"`
+/// false the view stays, on an empty map too.
+pub(crate) fn add_fetched(s: &mut Session, p: &Value, name: &str, read: PackageRead) -> CmdResult {
+    let map = s.map().instance_id();
+    let view = (super::b(p, "zoom") == Some(false)).then(|| s.map().camera);
+    let out = add_read(s, p, name, read)?;
+    if let Some(view) = view
+        && s.map().instance_id() == map
+    {
+        s.map_mut().camera = view;
+    }
+    Ok(out)
 }
 
 /// Add Data of a package: unpacks it (or takes the read made ahead) and adds the datasets it
@@ -709,9 +935,14 @@ pub(crate) fn add(s: &mut Session, p: &Value) -> CmdResult {
         // Bounded as the read made ahead is: here each dataset is read and added in turn, but the
         // whole of it is held by the project after (#4159).
         None => PackageRead {
-            opened: folder(s, path).and_then(|packages| open(path, &packages, p)).and_then(|opened| within_memory(path, opened)),
+            opened: folder(s, path).and_then(|packages| open(path, None, &packages, p)).and_then(|opened| within_memory(path, opened)),
         },
     };
+    add_read(s, p, path, read)
+}
+
+/// Adds what was read of the package at `path` (or of that file name).
+fn add_read(s: &mut Session, p: &Value, path: &str, read: PackageRead) -> CmdResult {
     s.say_packages_left_behind();
     let Opened { unpacked, contents, members, unresolved } = read.opened?;
     let shown = Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
@@ -944,7 +1175,7 @@ pub(crate) fn list_ahead(s: &Session, p: &Value) -> Option<super::reads::ReadWor
 
 /// The package at `path` unpacked and its datasets listed ([`ListRead`]).
 fn unpack_and_list(path: &str, packages: &Path, p: &Value) -> Result<(Opened, Vec<Option<DatasetLayers>>), String> {
-    let opened = open(path, packages, &json!({"path": path}))?;
+    let opened = open(path, None, packages, &json!({"path": path}))?;
     let mut listed = Vec::with_capacity(opened.contents.items.len());
     // One session for the listings, its notices taken after each.
     let mut own = Session::new(crate::Project::default());
@@ -1175,6 +1406,70 @@ mod tests {
         dir
     }
 
+    /// Of two datasets whose names differ by case alone, the one spelled as asked is found, whole or
+    /// as the start of a layer's name; a name spelled as neither is refused, naming both. (No
+    /// package with two such files is unpacked, so the index is asked itself.)
+    #[test]
+    fn datasets_that_differ_by_case_are_told_apart() {
+        let names = ["p30/B.gpkg", "p30/b.gpkg", "p30/one.gpkg"].map(String::from);
+        let index = Index::new(&names);
+        let find = |want: &str| index.find(&names, &want.split('/').collect::<Vec<_>>());
+        assert_eq!(find("p30/B.gpkg"), Ok(Some(0)));
+        assert_eq!(find("p30/b.gpkg"), Ok(Some(1)));
+        assert_eq!(find("p30/b.gpkg/roads"), Ok(Some(1)));
+        assert_eq!(find("P30/ONE.gpkg"), Ok(Some(2)), "one alone is found in any case");
+        assert_eq!(find("p30/none.gpkg"), Ok(None));
+        for want in ["P30/b.gpkg", "P30/b.gpkg/roads"] {
+            let error = find(want).unwrap_err();
+            assert!(error.contains("'P30/b.gpkg' may be any of 2") && error.contains("(p30/B.gpkg, p30/b.gpkg)"), "{error}");
+        }
+    }
+
+    /// Cancel while the last of `"layers"` is looked for stops the request, whichever look it lands
+    /// on: it isn't said as a name that failed.
+    #[test]
+    fn cancel_at_the_last_name_stops_the_request() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        /// Cancelled from its look number `.1` on.
+        struct CancelFrom(AtomicUsize, usize);
+        impl rustgis_data::progress::Probe for CancelFrom {
+            fn cancelled(&self) -> bool {
+                self.0.fetch_add(1, Ordering::Relaxed) >= self.1
+            }
+            fn begin(&self, _: u64) {}
+            fn advance(&self, _: u64) {}
+        }
+
+        let dir = scratch("package-cancel-last");
+        let path =
+            package_of(&dir, &[("esriinfo/item.pkinfo", INFO), ("p30/a.txt", b"x"), ("p30/b.txt", b"x"), ("p30/m.city.json", MODEL)]);
+        let p = json!({"path": path.display().to_string(), "layers": ["p30/missing.txt"]});
+        let mut s = Session::new(crate::Project::default());
+        s.set_packages_folder(Some(dir.join("Packages")));
+        // Unpacked once, so that what follows looks only at its folders.
+        let missing = add(&mut s, &p).unwrap_err();
+        assert!(missing.contains("missing.txt"), "{missing}");
+        let cancelled = rustgis_data::DataError::Cancelled.to_string();
+        let mut stopped = 0;
+        for at in 0.. {
+            let probe = Arc::new(CancelFrom(AtomicUsize::new(0), at));
+            let error = {
+                let _probe = rustgis_data::progress::install(Some(probe.clone()));
+                add(&mut s, &p).unwrap_err()
+            };
+            if probe.0.load(Ordering::Relaxed) <= at {
+                assert_eq!(error, missing, "never cancelled");
+                break;
+            }
+            assert_eq!(error, cancelled, "cancelled at look {at}");
+            stopped += 1;
+        }
+        assert!(stopped > 1, "it looks at Cancel as it goes");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A reused package's listing counts datasets, without an inner format resetting that count.
     #[test]
     fn a_package_listing_counts_each_dataset() {
@@ -1304,7 +1599,7 @@ mod tests {
         let path = package_of(&dir, &[("esriinfo/item.pkinfo", INFO), ("p30/many.gpkg", &gpkg)]);
         let p = json!({"path": path.display().to_string(), "layers": ["p30/many.gpkg", "p30/many.gpkg/f_20", "p30/many.gpkg/a_15", "p30/many.gpkg/a_01"]});
         LISTINGS.with(|n| n.set(0));
-        let opened = open(&path.display().to_string(), &dir.join("Packages"), &p).unwrap();
+        let opened = open(&path.display().to_string(), None, &dir.join("Packages"), &p).unwrap();
         assert_eq!(LISTINGS.with(std::cell::Cell::get), 1, "the GeoPackage catalog is read once");
         let layers: Vec<Option<&str>> = opened.members.iter().map(|m| ps(&m.params, "layer")).collect();
         assert_eq!(layers, [None, Some("a_15")], "f_20 and a_01 are brought by the whole add; a_15 is not");
@@ -1320,7 +1615,7 @@ mod tests {
         let layers: Vec<String> = (0..30_000).map(|i| format!("p30/doc.pdf/{i}")).collect();
         let p = json!({"path": path.display().to_string(), "layers": layers});
         let started = std::time::Instant::now();
-        let opened = open(&path.display().to_string(), &dir.join("Packages"), &p).unwrap();
+        let opened = open(&path.display().to_string(), None, &dir.join("Packages"), &p).unwrap();
         assert_eq!(opened.members.len(), 30_000);
         assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
         assert!(opened.members.iter().all(|m| m.params.get("layers").is_none()));
@@ -1894,5 +2189,71 @@ mod tests {
             "{:?}",
             s.notices_since(mark)
         );
+    }
+
+    /// Of names alike but for case, those of one file are that file, and those of two are two.
+    #[test]
+    fn spellings_of_one_file_are_one_and_files_alike_but_for_case_are_not() {
+        let paths = ["p30/a.txt", "p30/b.txt", "P30/A.txt", "p30/a.txt", "p30/B.txt"].map(Path::new);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let firsts = first_of_each(paths.into_iter(), |first, item| {
+            asked.borrow_mut().push((first.to_path_buf(), item.to_path_buf()));
+            item == Path::new("P30/A.txt")
+        });
+        assert_eq!(firsts, ["p30/a.txt", "p30/b.txt", "p30/a.txt", "p30/a.txt", "p30/B.txt"].map(Path::new));
+        // The disk is asked of names alike alone, and not of one given twice.
+        let alike = [("p30/a.txt", "P30/A.txt"), ("p30/b.txt", "p30/B.txt")].map(|(a, b)| (PathBuf::from(a), PathBuf::from(b)));
+        assert_eq!(*asked.borrow(), alike);
+    }
+
+    /// A file reached by two paths is one file; two hard links of it are two names, and stay two.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_by_two_paths_is_one_and_by_two_hard_links_is_two() {
+        let dir = scratch("package-one-file");
+        std::fs::create_dir_all(dir.join("p30")).unwrap();
+        std::fs::write(dir.join("p30/a.shp"), "x").unwrap();
+        std::fs::write(dir.join("p30/b.shp"), "x").unwrap();
+        let (a, b) = (dir.join("p30/a.shp"), dir.join("p30/b.shp"));
+        assert!(is_one_file(&a, &dir.join("p30/../p30/a.shp")));
+        assert!(is_one_file(&dir.join("p30"), &dir.join("p30/../p30")));
+        assert!(!is_one_file(&a, &b));
+        assert!(!is_one_file(&a, &dir.join("p30/none.shp")));
+        let link = dir.join("p30/link.shp");
+        std::fs::hard_link(&a, &link).unwrap();
+        assert!(!is_one_file(&a, &link));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A folder named alike that can't be listed takes nothing from the file spelled as asked; any
+    /// other name is refused with why, since what else has it isn't known.
+    #[test]
+    fn an_exact_file_is_found_beside_a_folder_that_cannot_be_read() {
+        let dir = scratch("package-unread-folder");
+        std::fs::create_dir_all(dir.join("p30/A")).unwrap();
+        std::fs::write(dir.join("p30/A/both.txt"), "x").unwrap();
+        // As a listing of `p30` gives them where names differ by case.
+        let read = || {
+            let mut folders = Folders::new();
+            let mut p30 = entries_of(&dir, Path::new("p30")).unwrap();
+            let kind = p30["a"][0].1;
+            p30.get_mut("a").unwrap().insert(0, (PathBuf::from("p30/a"), kind));
+            folders.insert(PathBuf::from("p30"), Ok(p30));
+            folders.insert(PathBuf::from("p30/a"), Err("p30/a: denied".into()));
+            folders
+        };
+        let exact = PathBuf::from_iter(["p30", "A", "both.txt"]);
+        assert_eq!(file_inside(&dir, "p30/A/both.txt", &mut read()), Ok(Some(exact.clone())));
+        assert_eq!(file_inside(&dir, "p30/A/none.txt", &mut read()), Err("p30/a: denied".into()));
+        // Where the disk finds it by another case, it is that one file, spelled as it is there (Linux
+        // may keep the spelling asked).
+        if !cfg!(target_os = "linux") && dir.join("P30").exists() {
+            assert_eq!(file_inside(&dir, "P30/A/BOTH.txt", &mut read()), Ok(Some(exact.clone())));
+        }
+        // Nor does its own folder, when it can't be listed but the file in it can be reached.
+        let mut folders = read();
+        folders.insert(PathBuf::from("p30/A"), Err("p30/A: denied".into()));
+        assert_eq!(file_inside(&dir, "p30/A/both.txt", &mut folders), Ok(Some(exact)));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

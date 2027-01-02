@@ -416,6 +416,10 @@ fn blend_name(b: Blend) -> &'static str {
         Blend::Screen => "screen",
         Blend::Add => "screen;mix-blend-mode:plus-lighter",
         Blend::Overlay => "overlay",
+        Blend::SoftLight => "soft-light",
+        Blend::HardLight => "hard-light",
+        Blend::Color => "color",
+        Blend::Luminosity => "luminosity",
         Blend::Darken => "darken",
         Blend::Lighten => "lighten",
         Blend::Difference => "difference",
@@ -669,6 +673,24 @@ mod tests {
         let (mut svg, mut defs) = (String::new(), Defs::default());
         items(&mut svg, &mut defs, &list).unwrap();
         assert!(svg.contains(r#"<g style="mix-blend-mode:screen;mix-blend-mode:plus-lighter;isolation:isolate">"#), "{svg}");
+    }
+
+    /// The modes of #3998 by their CSS names.
+    #[test]
+    fn a_group_names_the_light_and_colour_modes_as_css_does() {
+        for (blend, name) in
+            [(Blend::SoftLight, "soft-light"), (Blend::HardLight, "hard-light"), (Blend::Color, "color"), (Blend::Luminosity, "luminosity")]
+        {
+            let mut d = Drawing::new(40.0, 40.0);
+            d.begin_group(1.0, blend, None);
+            let square = PathBuilder::from_rect(tiny_skia::Rect::from_xywh(0.0, 0.0, 10.0, 10.0).unwrap());
+            d.fill(square, Brush::Solid(Color::from_rgba8(200, 0, 0, 255)), FillRule::Winding, Transform::identity());
+            d.end_group();
+            let (_, _, list) = d.finish();
+            let (mut svg, mut defs) = (String::new(), Defs::default());
+            items(&mut svg, &mut defs, &list).unwrap();
+            assert!(svg.contains(&format!(r#"<g style="mix-blend-mode:{name};isolation:isolate">"#)), "{svg}");
+        }
     }
 
     /// Pixels drawn in many places (a picture marker at each point) are one `<image>` in the defs,

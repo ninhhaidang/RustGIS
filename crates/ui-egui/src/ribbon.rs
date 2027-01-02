@@ -1194,6 +1194,7 @@ fn tile_layers(ui: &mut Ui, app: &mut RustGisApp, t: &Tokens) {
     if let Some((cmd, p)) = action {
         let _ = app.run(cmd, p);
     }
+    auto_refresh_row(app, ui);
     ui.horizontal(|ui| {
         if ui.button(tl!("Add Tile Layer…")).on_hover_text(tl!("Add raster tiles, vector tiles or a map style by address.")).clicked() {
             let _ = app.run("ui.dialog", json!({"name": "addTiles"}));
@@ -1209,6 +1210,42 @@ fn tile_layers(ui: &mut Ui, app: &mut RustGisApp, t: &Tokens) {
             ui.close();
         }
     });
+}
+
+/// The Basemap menu's Auto-refresh row, for a map with web overlays (or while it is on).
+fn auto_refresh_row(app: &mut RustGisApp, ui: &mut Ui) {
+    let on = crate::autorefresh::minutes(app);
+    if on.is_none() && !crate::autorefresh::offered(app) {
+        return;
+    }
+    let mut picked = None;
+    submenu_row(ui, "", tl!("Auto-refresh overlays"), |ui| {
+        let off = choice_row(ui, on.is_none(), tl!("Off"));
+        crate::widgets::picked(ui, &off);
+        if off.clicked() {
+            picked = Some(0);
+        }
+        // An interval set by the command that isn't one of the menu's is listed, so it shows.
+        let mut choices = crate::autorefresh::CHOICES.to_vec();
+        choices.extend(on.filter(|m| !crate::autorefresh::CHOICES.contains(m)));
+        choices.sort_unstable();
+        for m in choices {
+            let minutes = m.to_string();
+            let label = if m == 1 {
+                tl!("Every minute").to_string()
+            } else {
+                crate::i18n::fmt("Every {minutes} minutes", &[("minutes", &minutes)])
+            };
+            let row = choice_row(ui, on == Some(m), label);
+            crate::widgets::picked(ui, &row);
+            if row.clicked() {
+                picked = Some(m);
+            }
+        }
+    });
+    if let Some(minutes) = picked {
+        let _ = app.run("ui.map.autoRefresh", json!({"minutes": minutes}));
+    }
 }
 
 fn offline_group(app: &mut RustGisApp, ui: &mut Ui) {
@@ -3461,17 +3498,7 @@ fn edit_tab(app: &mut RustGisApp, ui: &mut Ui) {
 
 fn share_groups(app: &mut RustGisApp, ui: &mut Ui) {
     group(ui, "Output", |ui| {
-        big(
-            ui,
-            app,
-            "export_map",
-            "Export\nMap",
-            "Export the map view as a PNG image (with labels and a scale bar).",
-            "ui.exportMap",
-            Value::Null,
-            false,
-            false,
-        );
+        export_map_button(ui, app);
         big(
             ui,
             app,
@@ -4158,6 +4185,60 @@ fn export_layout_button(ui: &mut Ui, app: &mut RustGisApp, label: &str, desc: &s
     });
 }
 
+/// The least and most pixels a side Export Map draws at `dpi`: an export holds 16 to 8000 points a
+/// side (96 to the inch) and at most 8192 pixels, past which it would lower the resolution.
+fn map_export_pixels(dpi: u32) -> std::ops::RangeInclusive<u32> {
+    (16 * dpi).div_ceil(96)..=(8000 * dpi / 96).min(8192)
+}
+
+/// Choose the resolution, the image size and the format before the save dialog or the download.
+fn export_map_button(ui: &mut Ui, app: &mut RustGisApp) {
+    let desc = "Export the map view as a PNG image (with labels and a scale bar), a GeoTIFF or a PDF.";
+    big_form_menu(ui, app, "export_map", "Export\nMap", desc, |ui, app| {
+        ui.label(tl!("Resolution"));
+        ui.horizontal(|ui| {
+            for choice in [96, 150, 192, 300] {
+                let text = crate::i18n::fmt("{dpi} dpi", &[("dpi", &choice.to_string())]);
+                ui.radio_value(&mut app.ui.map_export_dpi, choice, text);
+            }
+        });
+        let dpi = app.ui.map_export_dpi;
+        let pixels = map_export_pixels(dpi);
+        ui.label(tl!("Size"));
+        ui.horizontal(|ui| {
+            if ui.radio(app.ui.map_export_size.is_none(), tl!("Current view")).clicked() {
+                app.ui.map_export_size = None;
+            }
+            if ui.radio(app.ui.map_export_size.is_some(), tl!("Custom")).clicked() && app.ui.map_export_size.is_none() {
+                // Starts at the size the view would be drawn at.
+                let (w, h) = app.session.view_size;
+                app.ui.map_export_size = Some([w, h].map(|points| (points * f64::from(dpi) / 96.0).round() as u32));
+            }
+        });
+        let mut params = json!({"dpi": dpi});
+        if let Some(size) = &mut app.ui.map_export_size {
+            egui::Grid::new("exportMapSize").num_columns(2).show(ui, |ui| {
+                for (key, label, side) in [("width", tl!("Width"), 0), ("height", tl!("Height"), 1)] {
+                    let label = ui.label(label);
+                    // A resolution picked since can hold fewer pixels.
+                    size[side] = size[side].clamp(*pixels.start(), *pixels.end());
+                    ui.add(egui::DragValue::new(&mut size[side]).range(pixels.clone()).suffix(" px")).labelled_by(label.id);
+                    ui.end_row();
+                    // The command measures in points, 96 to the inch.
+                    params[key] = json!(f64::from(size[side]) * 96.0 / f64::from(dpi));
+                }
+            });
+            ui.weak(tl!("The whole view is fitted in the image: another shape shows more ground."));
+        }
+        ui.separator();
+        let downloads = app.services.download.is_some();
+        for (format, download, save) in [("png", "PNG", "PNG…"), ("tif", "GeoTIFF", "GeoTIFF…"), ("pdf", "PDF", "PDF…")] {
+            params["format"] = json!(format);
+            menu_item(ui, app, "", if downloads { download } else { save }, "ui.exportMap", params.clone());
+        }
+    });
+}
+
 /// The enabled plugins with a group on the Plugins tab: those with commands or tools and no tab of
 /// their own.
 fn plugins_on_shared_tab() -> impl Iterator<Item = std::sync::Arc<rustgis_engine::plugins::Plugin>> {
@@ -4509,37 +4590,60 @@ fn plugin_tab(app: &mut RustGisApp, ui: &mut Ui, plugin: &str) {
     }
 }
 
-/// A tab in Settings › Customize › Ribbon: its checkbox, and an arrow that opens those of its groups.
-fn ribbon_tab_row(ui: &mut Ui, app: &mut RustGisApp, tab: &str, caption: &str, mut shown: bool) {
+/// The ribbon's hidden tabs, and its hidden groups as (tab, group).
+pub(crate) type HiddenOnRibbon = (Vec<String>, Vec<(String, String)>);
+
+/// The ribbon's tabs as a tree of checkboxes, those `hidden` cleared: each tab's own, and an arrow
+/// that opens those of its groups (`groups_of` it), for vector and raster layers alike. Returns what
+/// was clicked: a tab, or a group of it.
+pub(crate) fn ribbon_tree(
+    ui: &mut Ui,
+    tabs: &[(String, String)],
+    groups_of: impl Fn(&str) -> Vec<(String, String)>,
+    hidden: &HiddenOnRibbon,
+) -> Option<(String, Option<String>)> {
+    let mut clicked = None;
+    for (tab, caption) in tabs {
+        if let Some(group) = ribbon_tab_row(ui, tab, caption, &groups_of(tab), hidden) {
+            clicked = Some((tab.clone(), group));
+        }
+    }
+    clicked
+}
+
+/// A tab of [`ribbon_tree`]: `Some(None)` when its own checkbox was clicked, or the group whose was.
+fn ribbon_tab_row(ui: &mut Ui, tab: &str, caption: &str, groups: &[(String, String)], hidden: &HiddenOnRibbon) -> Option<Option<String>> {
+    let mut clicked = None;
+    let mut shown = !hidden.0.iter().any(|h| h == tab);
     use egui::collapsing_header::{CollapsingState, paint_default_icon};
-    let groups = groups::of_tab(app, tab);
     let mut state = CollapsingState::load_with_default_open(ui.ctx(), ui.make_persistent_id(("ribbon_tab_row", tab)), false);
     let row = ui.horizontal(|ui| {
         let arrow = ui.add_enabled_ui(!groups.is_empty(), |ui| state.show_toggle_button(ui, paint_default_icon)).inner;
         let name = crate::i18n::fmt("Groups of {tab}", &[("tab", caption)]);
         arrow.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !groups.is_empty(), &name));
         if ui.checkbox(&mut shown, caption).clicked() {
-            let _ = app.run("ui.customizeRibbon", json!({"tab": tab}));
+            clicked = Some(None);
         }
     });
     // A closed row leaves no empty space under it. The click that closed it is kept here: egui
     // stores it as the body is drawn.
     if state.openness(ui.ctx()) <= 0.0 {
         state.store(ui.ctx());
-        return;
+        return clicked;
     }
     ui.scope(|ui| {
         // Under the tab's name, past its checkbox. Only here: the arrow's own width is the indent too.
         ui.spacing_mut().indent = 40.0;
         state.show_body_indented(&row.response, ui, |ui| {
-            for (group, caption) in &groups {
-                let mut on = !app.ui.hidden_groups.iter().any(|(t, g)| t == tab && g == group);
+            for (group, caption) in groups {
+                let mut on = !hidden.1.iter().any(|(t, g)| t == tab && g == group);
                 if ui.checkbox(&mut on, caption.as_str()).clicked() {
-                    let _ = app.run("ui.customizeRibbon", json!({"tab": tab, "group": group}));
+                    clicked = Some(Some(group.clone()));
                 }
             }
         });
     });
+    clicked
 }
 
 /// The Settings tab: theme, scale, customization, language, start-up, datum grids, map tiles,
@@ -4550,13 +4654,13 @@ fn settings_tab(app: &mut RustGisApp, ui: &mut Ui) {
         scale_menu(app, ui);
     });
     group(ui, "Customize", |ui| {
-        let hidden = app.ui.hidden_tabs.clone();
+        let hidden = (app.ui.hidden_tabs.clone(), app.ui.hidden_groups.clone());
         // RustGIS's tabs, extensions' and plugins' tabs.
         let mut all = all_tabs(app);
         all.retain(|(id, _)| !FIXED_TABS.contains(&id.as_str()));
         big_form_menu(ui, app, "settings", "Ribbon", "Choose which tabs and groups the ribbon shows.", move |ui, app| {
-            for (tab, caption) in &all {
-                ribbon_tab_row(ui, app, tab, caption, !hidden.iter().any(|h| h == tab));
+            if let Some((tab, group)) = ribbon_tree(ui, &all, |tab| groups::of_tab(app, tab), &hidden) {
+                let _ = app.run("ui.customizeRibbon", json!({"tab": tab, "group": group}));
             }
         });
         big(
@@ -4583,8 +4687,12 @@ fn settings_tab(app: &mut RustGisApp, ui: &mut Ui) {
     group(ui, "Setup", |ui| {
         let tip = "Use a setup file (.rgissetup), such as a class's, until RustGIS closes. Your own settings aren't changed.";
         big(ui, app, "open", "Open\nSetup…", tip, "ui.setup.open", Value::Null, false, false);
-        let tip = "Save how RustGIS looks and starts now to a setup file, to share it.";
+        let tip = "Save how RustGIS looks and starts to a setup file, to share it. You can choose its tabs and groups there.";
         big(ui, app, "save", "Save\nSetup…", tip, "ui.setup.save", Value::Null, false, false);
+        let tip = "Use a setup that comes with RustGIS, with only the tabs one kind of work needs.";
+        big_form_menu(ui, app, "pane", "Built-in\nSetups", tip, |ui, app| crate::setup::built_in_menu(app, ui));
+        let tip = "Choose the settings of yours that no setup changes, such as larger text or your language.";
+        big_form_menu(ui, app, "lock", "Always\nMine", tip, |ui, app| crate::setup::mine_menu(app, ui));
         // The menu of the setup's name on the tab row, which stays where the name doesn't fit.
         if app.setup.name().is_some() {
             let tip = "Keep the setup in use as your own settings, show everything, or leave it.";
@@ -4595,7 +4703,15 @@ fn settings_tab(app: &mut RustGisApp, ui: &mut Ui) {
         language_menu(app, ui);
         worldview_menu(app, ui);
     });
-    group(ui, "Start-up", |ui| start_project_menu(app, ui));
+    let startup_caption = if app.embedded { "This Session Only" } else { "Start-up" };
+    group_as(ui, "Start-up", startup_caption, |ui| {
+        if !app.embedded {
+            start_project_menu(app, ui);
+            start_projection_menu(app, ui);
+            start_extent_menu(app, ui);
+        }
+        start_basemap_menu(app, ui);
+    });
     group(ui, "Zoom", |ui| {
         point_scale_menu(app, ui);
         scale_list_menu(app, ui);
@@ -4956,6 +5072,13 @@ fn start_project_menu(app: &mut RustGisApp, ui: &mut Ui) {
         "What RustGIS opens with: the World Atlas sample or a blank map."
     };
     big_menu(ui, app, "map", &label, tip, move |ui, app| {
+        let note = if app.web_preview {
+            "Preview settings last until this page closes."
+        } else {
+            "The saved choice is the default for the next launch."
+        };
+        ui.label(tl!(note));
+        ui.separator();
         for (w, name) in [(StartWith::Sample, tl!("World Atlas")), (StartWith::Blank, tl!("Blank Map"))] {
             if choice_row(ui, with == w, name).clicked() {
                 let _ = app.run("ui.startup", json!({"project": w.json()}));
@@ -4994,9 +5117,6 @@ fn start_project_menu(app: &mut RustGisApp, ui: &mut Ui) {
             }
         }
     });
-    start_projection_menu(app, ui);
-    start_extent_menu(app, ui);
-    start_basemap_menu(app, ui);
 }
 
 /// Settings › Start-up › Basemap: what new maps are drawn on, and the blank one's paper colour.
@@ -7475,6 +7595,69 @@ mod tests {
         assert!((pixels - width / 25.4 * 96.0).abs() <= 1.0, "{pixels} px at 96 dpi");
     }
 
+    /// Export Map's menu writes the pixels typed, whatever the size of the view (#6409).
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    #[test]
+    fn the_export_map_menu_writes_the_size_and_resolution_picked() {
+        use egui_kittest::kittest::NodeT;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("map.png");
+        let mut h = tab_harness(cities(), share_groups);
+        let export = |h: &mut egui_kittest::Harness<'_, RustGisApp>| {
+            // An export that fails must not leave the file before it to be read.
+            let _ = std::fs::remove_file(&path);
+            crate::dialogs::PICKED.with(|c| *c.borrow_mut() = Some(path.display().to_string()));
+            h.get_by_label("PNG…").click();
+            h.run();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+            while crate::exportjob::land(h.state_mut()) {
+                assert!(std::time::Instant::now() < deadline, "the map export did not finish");
+                std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: export completion is polled by the app frame
+            }
+            image::image_dimensions(&path).unwrap()
+        };
+        let menu = |h: &mut egui_kittest::Harness<'_, RustGisApp>| {
+            h.get_by_role_and_label(egui::accesskit::Role::Button, "Export Map").click();
+            h.run();
+        };
+
+        // Untouched, the menu writes what the button wrote: the view at 192 dpi.
+        menu(&mut h);
+        assert_eq!(h.get_by_label("192 dpi").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+        assert_eq!(h.get_by_label("Current view").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+        assert!(h.query_by_label("Width").is_none());
+        h.get_by_label("GeoTIFF…");
+        h.get_by_label("PDF…");
+        let (w, height) = h.state().session.view_size;
+        let view = [w, height].map(|points| (points * 2.0).round() as u32);
+        assert_eq!(<[u32; 2]>::from(export(&mut h)), view);
+
+        // Custom starts at the view's own size, and holds the pixels set at any resolution.
+        menu(&mut h);
+        h.get_by_label("Custom").click();
+        h.run();
+        assert_eq!(h.state().ui.map_export_size, Some(view));
+        for (dpi, size) in [(192, [1921, 1080]), (300, [1921, 1080]), (150, [333, 777])] {
+            if h.query_by_label("Custom").is_none() {
+                menu(&mut h);
+            }
+            h.get_by_label(&format!("{dpi} dpi")).click();
+            h.state_mut().ui.map_export_size = Some(size);
+            h.run();
+            assert_eq!(<[u32; 2]>::from(export(&mut h)), size, "{dpi} dpi");
+        }
+
+        // A side can't be set past what an export holds, so the file is never smaller than typed.
+        menu(&mut h);
+        h.get_by_label("96 dpi").click();
+        h.run();
+        h.state_mut().ui.map_export_size = Some([9000, 1]);
+        h.run();
+        assert_eq!(h.state().ui.map_export_size, Some([8000, 16]));
+        assert_eq!(map_export_pixels(300), 50..=8192);
+    }
+
     /// A plugin command's sign-in line says which sign-in, and where to give it when it's missing
     /// (#2378).
     #[test]
@@ -7520,6 +7703,36 @@ mod tests {
         );
         h.run();
         h
+    }
+
+    #[test]
+    fn start_with_is_hidden_in_an_embedded_view() {
+        let mut h = tab_harness(RustGisApp::with_sample(), settings_tab);
+        assert!(h.query_by_label_contains("Start With").is_some(), "the normal app offers the startup choice");
+
+        h.state_mut().embedded = true;
+        h.run();
+        assert!(h.query_by_label_contains("Start With").is_none(), "an embedded app cannot save a startup project");
+        assert!(h.query_by_label_contains("Projection").is_none(), "embedded views cannot apply a startup projection");
+        assert!(h.query_by_label_contains("Extent").is_none(), "embedded views cannot apply a startup extent");
+        assert!(h.query_by_label_contains("Basemap").is_some(), "the basemap still applies to new maps");
+    }
+
+    #[test]
+    fn start_with_explains_how_long_preferences_last() {
+        let mut h = tab_harness(RustGisApp::with_sample(), settings_tab);
+        h.get_by_label_contains("Start With").click();
+        h.run();
+        let saved = "The saved choice is the default for the next launch.";
+        assert!(h.query_by_label(saved).is_some());
+
+        h.state_mut().web_preview = true;
+        h.run();
+        assert!(
+            h.query_by_label("Preview settings last until this page closes.").is_some(),
+            "the preview explains its preference lifetime"
+        );
+        assert!(h.query_by_label(saved).is_none());
     }
 
     /// The Display Filters box is the selected layer's: its own filter, or what was typed for it,

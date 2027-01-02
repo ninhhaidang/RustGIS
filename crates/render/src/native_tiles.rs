@@ -391,7 +391,7 @@ pub(crate) fn paint(
     quality: FilterQuality,
     place: &dyn Fn(Coord) -> Option<(f32, f32)>,
 ) {
-    paint_blended(pm, img, area, clip, opacity, tiny_skia::BlendMode::SourceOver, quality, place);
+    paint_blended(&mut pm.as_mut(), img, area, clip, opacity, tiny_skia::BlendMode::SourceOver, quality, place);
 }
 
 /// How a tile layer's pictures are sampled where they're drawn at another size: blended, or
@@ -405,7 +405,7 @@ pub(crate) fn sampling(t: &rustgis_map::TileLayer) -> FilterQuality {
 
 /// [`paint`], combined with what is beneath by `blend`.
 pub(crate) fn paint_blended(
-    pm: &mut Pixmap,
+    pm: &mut tiny_skia::PixmapMut,
     img: &Pixmap,
     area: [f64; 4],
     clip: [f64; 4],

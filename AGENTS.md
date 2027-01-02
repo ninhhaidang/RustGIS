@@ -14,6 +14,9 @@ Before picking work, read [ROADMAP.md](ROADMAP.md) (check Underway) and
 | the browser app (`apps/rustgis-web`) | [`apps/rustgis-web/AGENTS.md`](apps/rustgis-web/AGENTS.md) |
 | a reply to a review comment | [`.agents/skills/review-replies/SKILL.md`](.agents/skills/review-replies/SKILL.md) |
 
+To add a command, tool, format, pane, dialog or saved setting, see
+[where each one goes](docs/contributing.md#i-want-to-add).
+
 ## Never crash
 - No `unwrap()`, `expect()`, `panic!`, `unreachable!`, `todo!` or `unsafe` in non-test code.
 - Input from files and command parameters is hostile: `get()` over indexing, clamp sizes, bound
@@ -85,6 +88,16 @@ Before picking work, read [ROADMAP.md](ROADMAP.md) (check Underway) and
 Say in the pull request which of these the change reaches, and why the rest don't apply: desktop,
 browser, command line, Python, phone; ribbon, shortcuts, command search; the Assistant and MCP,
 including their tool descriptions; plugins; and the way back (undo, remove, reopen).
+
+## Fix the same thing everywhere
+Some code does the same job in several places. When you change one, check whether the others need it
+too, and say which you checked:
+- the ways a format is read: `layer.addData` by path or linked, `layer.addDataBytes`,
+  `layer.addDataText`, `layer.addDownload`, a zip, GDAL, DuckDB;
+- the overlay tools in `crates/analysis/src/tools.rs`;
+- the commands that add data or open a project: `layer.add*`, `service.add`, `project.open*`,
+  `project.import*`;
+- a `#[cfg(target_arch = "wasm32")]` branch and its desktop twin.
 
 ## Provenance
 - No third-party vendor icons, images, styles, fonts, help text or code. Icons are drawn in

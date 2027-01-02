@@ -278,7 +278,15 @@ fn a_block_of_nested_sizes_glows() {
         let base =
             rustgis_map::Symbol { size: 6.0, fill: Rgba::rgb(255, 0, 0), ..rustgis_map::Symbol::default_for(GeometryType::Point, 0) };
         let l = map.layer_mut(id).unwrap();
-        l.renderer = rustgis_map::Renderer::Proportional { field: "n".into(), base, min_size: 10.0, max_size: 30.0, min: 1.0, max: 9.0 };
+        l.renderer = rustgis_map::Renderer::Proportional {
+            field: "n".into(),
+            base,
+            min_size: 10.0,
+            max_size: 30.0,
+            min: 1.0,
+            max: 9.0,
+            legend_values: Vec::new(),
+        };
         l.glow = glow;
         map
     };
@@ -318,7 +326,15 @@ fn a_block_of_nested_sizes_says_its_shadow_past_it_only_when_it_shows() {
             ..rustgis_map::Symbol::default_for(GeometryType::Point, 0)
         };
         let l = map.layer_mut(id).unwrap();
-        l.renderer = rustgis_map::Renderer::Proportional { field: "n".into(), base, min_size: 10.0, max_size: 30.0, min: 1.0, max: 9.0 };
+        l.renderer = rustgis_map::Renderer::Proportional {
+            field: "n".into(),
+            base,
+            min_size: 10.0,
+            max_size: 30.0,
+            min: 1.0,
+            max: 9.0,
+            legend_values: Vec::new(),
+        };
         (l.name, l.shadow) = ("Towns".into(), Some(black_shadow(100.0)));
         let _ = crate::approximations::take();
         drawn(&map, LegendOptions { sizes: rustgis_map::layout::LegendSizes::Nested, ..opts(false) }, false);

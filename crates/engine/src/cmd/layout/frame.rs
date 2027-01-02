@@ -8,12 +8,13 @@ const MAX_FRAME_SHAPE_POINTS: usize = 10_000;
 /// A map frame's `shape` as `p` gives it: a rectangle (none given), circle, ellipse, a polygon or
 /// lasso of `points` in the frame's unit square, or the polygons of a layer of the frame's map
 /// that a `where` picks (#3457), grown by a `buffer` of millimetres on the page (shrunk when it is
-/// negative), an object `{"layer", "where"?, "buffer"?}`.
+/// negative), an object `{"layer", "where"?, "selectedOnly"?, "buffer"?}`; `selectedOnly` takes only
+/// its selected features (#5083).
 pub(crate) fn frame_shape(p: &Value) -> Result<FrameShape, String> {
     if let Some(o) = p.get("shape").and_then(Value::as_object) {
         let layer = o.get("layer").and_then(Value::as_str).map(str::trim).filter(|l| !l.is_empty());
         let layer = layer
-            .ok_or("shape is {\"layer\": name, \"where\"?: filter, \"buffer\"?: mm} when it is an object, and this one names no layer")?;
+            .ok_or("shape is {\"layer\": name, \"where\"?: filter, \"selectedOnly\"?: true, \"buffer\"?: mm} when it is an object, and this one names no layer")?;
         let filter = match o.get("where") {
             None | Some(Value::Null) => None,
             Some(Value::String(w)) => Some(w.trim()).filter(|w| !w.is_empty()).map(str::to_string),
@@ -27,7 +28,11 @@ pub(crate) fn frame_shape(p: &Value) -> Result<FrameShape, String> {
                 .filter(|b| b.abs() <= most)
                 .ok_or_else(|| format!("a frame shape's buffer is millimetres on the page, from -{most} (inward) to {most} (outward)"))?,
         };
-        return Ok(FrameShape::Layer { layer: layer.to_string(), filter, buffer });
+        let selected_only = match o.get("selectedOnly") {
+            None | Some(Value::Null) => false,
+            Some(v) => v.as_bool().ok_or("a frame shape's selectedOnly is true or false")?,
+        };
+        return Ok(FrameShape::Layer { layer: layer.to_string(), filter, buffer, selected_only });
     }
     Ok(match given_name(p, "shape", "rectangle, circle, ellipse, polygon or lasso, or {\"layer\": name}")?.unwrap_or("rectangle") {
         "rectangle" => FrameShape::Rectangle,
@@ -488,7 +493,11 @@ fn basis_text_mm(l: &Layout, m: &rustgis_map::Map, b: &BoxBasis) -> f64 {
             if i > 0 {
                 lines.push(0.0);
             }
-            let wide = crate::render::report::width_mm(line.trim_end_matches('\r'), b.size as f32, b.bold || part.look.bold);
+            let wide = crate::render::report::width_mm(
+                line.trim_end_matches('\r'),
+                part.look.size.unwrap_or(b.size as f32),
+                b.bold || part.look.bold,
+            );
             if let Some(last) = lines.last_mut() {
                 *last += wide;
             }

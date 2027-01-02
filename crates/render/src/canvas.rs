@@ -205,6 +205,22 @@ impl Canvas {
         try_canvas_pixmap(width, height).map(Canvas::recording_on)
     }
 
+    /// A canvas that records, with the picture `pm` on it. It takes the pixels of `pm` for its own,
+    /// so a large picture isn't held twice. `None` when the picture can't be compressed, so that a
+    /// map is never lost without a word; one with nothing showing is a canvas with nothing on it.
+    pub(crate) fn recording_of(mut pm: Pixmap) -> Option<Canvas> {
+        let picture = vector::Pixels::new(pm.as_ref());
+        if picture.is_none() && pm.pixels().iter().any(|p| p.alpha() != 0) {
+            return None;
+        }
+        pm.fill(tiny_skia::Color::TRANSPARENT);
+        let mut c = Canvas::recording_on(pm);
+        if let (Some(r), Some(picture)) = (&mut c.rec, picture) {
+            r.drawing.image_compressed(picture, Transform::identity(), 1.0, false);
+        }
+        Some(c)
+    }
+
     /// A canvas that records, the size of `pm`, which it draws onto before placing (see the
     /// module); `pm` is transparent.
     pub(crate) fn recording_on(pm: Pixmap) -> Canvas {
@@ -629,7 +645,13 @@ impl Canvas {
         if self.rec.is_none() || mask.is_some() || blend.is_none() {
             let bounds = Rect::from_xywh(x as f32, y as f32, pixmap.width() as f32, pixmap.height() as f32);
             let bounds = bounds.and_then(|b| b.transform(transform));
-            self.on_pixels(bounds, |pm, (dx, dy)| pm.draw_pixmap(x, y, pixmap, paint, transform.post_translate(dx, dy), mask));
+            let mut drew = true;
+            self.on_pixels(bounds, |pm, (dx, dy)| {
+                drew = crate::color_blend::draw_pixmap(&mut pm.as_mut(), x, y, pixmap, paint, transform.post_translate(dx, dy), mask);
+            });
+            if !drew {
+                self.mark_allocation_failed();
+            }
             return;
         }
         let at = transform.pre_translate(x as f32, y as f32);
@@ -825,7 +847,9 @@ impl Canvas {
             };
             // A padded child's pixels are moved back onto its map, then onto this one's.
             let at = self.moved(transform).pre_translate(-(child.pad.left as f32), -(child.pad.top as f32));
-            self.pixels().draw_pixmap(0, 0, child.pm.as_ref(), &paint, at, mask.as_ref());
+            if !crate::color_blend::draw_pixmap(&mut self.pixels().as_mut(), 0, 0, child.pm.as_ref(), &paint, at, mask.as_ref()) {
+                self.mark_allocation_failed();
+            }
             return;
         }
         let Some(drawing) = child.into_drawing() else {
@@ -927,6 +951,10 @@ fn blend_of(mode: BlendMode) -> Option<Blend> {
         BlendMode::Screen => Blend::Screen,
         BlendMode::Plus => Blend::Add,
         BlendMode::Overlay => Blend::Overlay,
+        BlendMode::SoftLight => Blend::SoftLight,
+        BlendMode::HardLight => Blend::HardLight,
+        BlendMode::Color => Blend::Color,
+        BlendMode::Luminosity => Blend::Luminosity,
         BlendMode::Darken => Blend::Darken,
         BlendMode::Lighten => Blend::Lighten,
         BlendMode::Difference => Blend::Difference,

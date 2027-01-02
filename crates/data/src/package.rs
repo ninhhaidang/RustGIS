@@ -218,16 +218,37 @@ pub fn unpack(package: &Path) -> Result<Unpacked> {
 /// unpack it hasn't room for is refused; when the free space can't be read, the unpack goes on.
 pub fn unpack_within(package: &Path, packages: &Path, limits: Limits) -> Result<Unpacked> {
     let shown = package.file_name().map_or_else(|| package.display().to_string(), |n| n.to_string_lossy().into_owned());
-    let in_words = |e: sevenz_rust2::Error| damaged(&shown, e);
     let name = folder_name(package)?;
     crate::open_guard::check(package)?;
-    let mut file = File::open(package).map_err(|e| failed(&shown, "opening the package", e))?;
+    let file = File::open(package).map_err(|e| failed(&shown, "opening the package", e))?;
+    let again = || file.try_clone().map_err(|e| failed(&shown, "reading the package", e));
+    unpack_from(&shown, &name, again()?, again, packages, limits)
+}
+
+/// [`unpack_within`] for a package held as `bytes` (one downloaded), whose file name is `file_name`.
+/// The same package unpacked before, from a file too, is found by what it holds.
+pub fn unpack_bytes(file_name: &str, bytes: &[u8], packages: &Path, limits: Limits) -> Result<Unpacked> {
+    let name = folder_name(Path::new(file_name))?;
+    let again = || Ok(std::io::Cursor::new(bytes));
+    unpack_from(file_name, &name, again()?, again, packages, limits)
+}
+
+/// Unpacks the package `file` reads to `name` in `packages`; `again` reads it a second time.
+fn unpack_from<R: Read + Seek>(
+    shown: &str,
+    name: &str,
+    mut file: R,
+    again: impl FnOnce() -> Result<R>,
+    packages: &Path,
+    limits: Limits,
+) -> Result<Unpacked> {
+    let in_words = |e: sevenz_rust2::Error| damaged(shown, e);
     let fingerprint = Fingerprint::of(&mut file).map_err(|e| match e.kind() {
-        std::io::ErrorKind::UnexpectedEof => not_a_package(&shown),
-        _ => failed(&shown, "reading the package", e),
+        std::io::ErrorKind::UnexpectedEof => not_a_package(shown),
+        _ => failed(shown, "reading the package", e),
     })?;
-    Staging::remove_left_behind(packages, &name, LEFT_FOR);
-    let place = Place::find(packages, &name, &fingerprint, &shown)?;
+    Staging::remove_left_behind(packages, name, LEFT_FOR);
+    let place = Place::find(packages, name, &fingerprint, shown)?;
     // A folder this package was unpacked to, whose marker holds the description: nothing to decode.
     let id = fingerprint.id();
     if let Place::Unpacked(folder, Marker { entries, bytes, info: Some(info), .. }) = place {
@@ -240,12 +261,12 @@ pub fn unpack_within(package: &Path, packages: &Path, limits: Limits) -> Result<
     // so if that choice changes. The crate exposes nothing to assert on, so no test pins it: check
     // `ArchiveReader`'s decoder choice again when updating the crate.
     let memory_kb = memory::planned(256 << 20, usize::try_from(4_u64 << 30).unwrap_or(usize::MAX), 1) / 1024;
-    let mut description = file.try_clone().map_err(|e| failed(&shown, "reading the package", e))?;
+    let mut description = again()?;
     let mut reader = ArchiveReader::new_with_memory_limit(file, Password::empty(), memory_kb).map_err(in_words)?;
     reader.set_thread_count(1);
-    let plan = plan(&shown, reader.archive().files.as_slice(), limits)?;
-    let pkinfo = read_description(&shown, &reader, &plan, memory_kb, &mut description)?;
-    let info = read_pkinfo(&shown, &pkinfo)?;
+    let plan = plan(shown, reader.archive().files.as_slice(), limits)?;
+    let pkinfo = read_description(shown, &reader, &plan, memory_kb, &mut description)?;
+    let info = read_pkinfo(shown, &pkinfo)?;
 
     let target = match place {
         Place::Unpacked(folder, marker) => {
@@ -254,9 +275,9 @@ pub fn unpack_within(package: &Path, packages: &Path, limits: Limits) -> Result<
         Place::Free(target) => target,
     };
 
-    room_for(&shown, packages, plan.bytes)?;
-    fs::create_dir_all(packages).map_err(|e| failed(&shown, &format!("making the folder {}", packages.display()), e))?;
-    let staging = Staging::create(&shown, &target)?;
+    room_for(shown, packages, plan.bytes)?;
+    fs::create_dir_all(packages).map_err(|e| failed(shown, &format!("making the folder {}", packages.display()), e))?;
+    let staging = Staging::create(shown, &target)?;
     progress::begin(usize::try_from(plan.bytes).unwrap_or(usize::MAX));
     let mut stopped: Option<DataError> = None;
     let mut written = 0usize;
@@ -268,11 +289,11 @@ pub fn unpack_within(package: &Path, packages: &Path, limits: Limits) -> Result<
             Ok(Some(relative)) => relative,
             Ok(None) if entry.is_directory() => return Ok(EntryDecision::Continue),
             _ => {
-                stopped = Some(inconsistent(&shown));
+                stopped = Some(inconsistent(shown));
                 return Ok(EntryDecision::Stop);
             }
         };
-        match write_entry(&shown, &staging.path, &relative, entry, data) {
+        match write_entry(shown, &staging.path, &relative, entry, data) {
             Ok(()) => Ok(EntryDecision::Continue),
             Err(e) => {
                 stopped = Some(e);
@@ -285,13 +306,13 @@ pub fn unpack_within(package: &Path, packages: &Path, limits: Limits) -> Result<
     }
     result.map_err(in_words)?;
     if written != plan.entries {
-        return Err(inconsistent(&shown));
+        return Err(inconsistent(shown));
     }
     progress::check()?;
-    staging.check_and_sync(&shown, reader.archive().files.as_slice())?;
+    staging.check_and_sync(shown, reader.archive().files.as_slice())?;
     let marker = Marker { fingerprint, entries: plan.entries, bytes: plan.bytes, info: Some(info.clone()) };
-    marker.write(&staging.path).map_err(|e| failed(&shown, "writing the unpacked folder", e))?;
-    match staging.finish(&shown, &target, &marker.fingerprint)? {
+    marker.write(&staging.path).map_err(|e| failed(shown, "writing the unpacked folder", e))?;
+    match staging.finish(shown, &target, &marker.fingerprint)? {
         // Another unpack of this same package finished first: its folder is as good as this one.
         Finished::Already => Ok(Unpacked { folder: target, info, id, reused: true, entries: marker.entries, bytes: marker.bytes }),
         Finished::Here => Ok(Unpacked { folder: target, info, id, reused: false, entries: marker.entries, bytes: marker.bytes }),
@@ -389,7 +410,13 @@ impl Place {
 /// Reads `item.pkinfo` from the block that holds it, through `source` (a second handle on the
 /// package). In a solid block the entries before it are decoded too, to reach it: those are read
 /// through in pieces of 64 KiB with Cancel looked at between them, as the description is.
-fn read_description(shown: &str, reader: &ArchiveReader<File>, plan: &Plan, memory_kb: usize, source: &mut File) -> Result<Vec<u8>> {
+fn read_description<R: Read + Seek>(
+    shown: &str,
+    reader: &ArchiveReader<R>,
+    plan: &Plan,
+    memory_kb: usize,
+    source: &mut R,
+) -> Result<Vec<u8>> {
     let archive = reader.archive();
     let entry = archive.files.get(plan.pkinfo).ok_or_else(|| inconsistent(shown))?;
     if !entry.has_stream {
@@ -649,8 +676,9 @@ fn folded(path: &Path) -> String {
     parts.join("/")
 }
 
-/// One part of a path, folded as [`folded`] does.
-fn folded_name(part: &str) -> String {
+/// One part of a path as names are compared in a package: without regard to case, nor to whether an
+/// accent is written with its letter or after it.
+pub fn folded_name(part: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
     part.nfc().collect::<String>().to_lowercase()
 }
@@ -714,7 +742,7 @@ struct Fingerprint {
 }
 
 impl Fingerprint {
-    fn of(file: &mut File) -> std::io::Result<Self> {
+    fn of(file: &mut (impl Read + Seek)) -> std::io::Result<Self> {
         let length = file.seek(SeekFrom::End(0))?;
         file.seek(SeekFrom::Start(0))?;
         let mut header = [0u8; 32];

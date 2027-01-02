@@ -1486,7 +1486,9 @@ fn geoparquet_refuses_invalid_column_ranges() {
         for kind in 0..5 {
             let bytes = parquet_with_bad_chunk(&original, col, kind);
             let error = open_bytes("bad.parquet", bytes.clone(), None).err().unwrap().to_string();
-            assert!(error.contains("column chunk"), "{col}/{kind}: {error}");
+            // `parquet` refuses a negative offset or size itself; RustGIS refuses the other bad ranges.
+            let said = if kind < 3 { "must not be negative" } else { "column chunk" };
+            assert!(error.contains(said), "{col}/{kind}: {error}");
             assert!(crate::io::read_layers("bad.parquet", &bytes).is_err());
             std::fs::write(&path, &bytes).unwrap();
             assert!(matches!(open_path(&path, None), Err(DataError::Format(_))));
@@ -3217,9 +3219,9 @@ fn flatgeobuf_and_geoparquet_by_address() {
         );
         let fetched = sent.load(std::sync::atomic::Ordering::Relaxed);
         assert!(fetched < total / 4, "{name}: fetched {fetched} of {total} bytes");
-        // A sample of the whole file, spread over it.
-        let s = src.read(&Request { extent: None, limit: 500, own: None }).unwrap();
-        assert!(!s.complete && s.features.len() <= 500 && s.features.len() >= 250, "{name}: {}", s.features.len());
+        // A sample of the whole file, spread over it. FlatGeobuf's runs hold one feature more than this limit.
+        let s = src.read(&Request { extent: None, limit: 513, own: None }).unwrap();
+        assert!(!s.complete && (500..=513).contains(&s.features.len()), "{name}: {}", s.features.len());
     }
 
     // Files without an index or a covering are read whole instead. Not plain.parquet: the
@@ -3736,6 +3738,10 @@ fn shapefile_in_place_keeps_large_whole_numbers_exact() {
             Value::Float(12.5)
         ]
     );
+    let (whole, _) = crate::io::read_path(&p).unwrap();
+    assert_eq!(whole.fields[0].ty, FieldType::Double, "12.5 must survive a later save");
+    let ids: Vec<_> = whole.features.iter().map(|f| f.attrs[0].clone()).collect();
+    assert_eq!(ids, got);
 }
 
 #[test]
@@ -3772,7 +3778,7 @@ fn geojson_in_place_rejects_partial_collections_with_a_notice() {
         let src = geojson::GeoJsonSource::open_with(&p, "x", in_memory).unwrap();
         assert_eq!(src.info().count, Some(1));
         assert_eq!(src.skipped_at_open(), 1);
-        assert_eq!(src.info().notes.texts().collect::<Vec<_>>(), ["1 features had unreadable geometry"]);
+        assert_eq!(src.info().notes.texts().collect::<Vec<_>>(), ["1 feature had unreadable geometry"]);
         let (ds, streamed_report) = materialize(&src).unwrap();
         assert_eq!(ds.features, whole.features);
         assert_eq!(streamed_report.skipped, report.skipped);

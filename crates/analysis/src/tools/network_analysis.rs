@@ -551,6 +551,22 @@ pub(super) fn service_area_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>
                         let (ca, cb) = (if sg.ahead { ca } else { f64::INFINITY }, if sg.back { cb } else { f64::INFINITY });
                         for (band, facility, from, to) in bands(ca, cb, c, la, lb, &limits) {
                             let (start, end) = (along(a, b, from), along(a, b, to));
+                            // The cost to a vertex and along the way to it can differ in the last digit,
+                            // which cuts a piece without length there. A cut on an end is that end, with its
+                            // values, not ones worked out between the two.
+                            if start == end {
+                                continue;
+                            }
+                            let on_end = |at: Coord, share: f64| {
+                                if at == a {
+                                    0.0
+                                } else if at == b {
+                                    1.0
+                                } else {
+                                    share
+                                }
+                            };
+                            let (from, to) = (on_end(start, from), on_end(end, to));
                             let key = (sg.row, band, facility);
                             let lines = local.entry(key).or_default();
                             let joined = lines.last().is_some_and(|line| line.last() == Some(&start));
@@ -558,7 +574,7 @@ pub(super) fn service_area_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>
                                 Some(line) if joined => line.push(end),
                                 _ => lines.push(vec![start, end]),
                             }
-                            if let Some((vertices, lists)) = source.filter(|(_, (z, m))| z.is_some() || m.is_some()) {
+                            if let Some((vertices, _)) = source.filter(|(_, (z, m))| z.is_some() || m.is_some()) {
                                 let fraction = |idx: Option<usize>| {
                                     idx.and_then(|i| facilities.get(i))
                                         .map(|(_, p)| p.fraction)
@@ -568,8 +584,7 @@ pub(super) fn service_area_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>
                                 let tb = if stop + 2 == stops.len() { 1.0 } else { fraction(lb)? };
                                 let mut read = |share, said: &mut crate::heights::Between| {
                                     let t = share_between(ta, tb, share);
-                                    rows.read(vertices, t);
-                                    crate::heights::between_lists(lists, vertices, t, said).ok_or_else(|| crate::heights::misplaced(TOOL))
+                                    rows.between(vertices, t, said).ok_or_else(|| crate::heights::misplaced(TOOL))
                                 };
                                 let mut repeated = crate::heights::Between::default();
                                 let first = read(from, if joined { &mut repeated } else { &mut said })?;
@@ -2621,6 +2636,28 @@ mod tests {
         let one = rows(1);
         assert!(one.len() > 100);
         assert_eq!(one, rows(4));
+    }
+
+    /// The cost to a line's other end, added up along it, can differ in the last digit from the one
+    /// its last segment gives: that end is still given once, with its own height and measure.
+    #[test]
+    fn service_area_from_a_vertex_ends_with_the_last_vertexs_values() {
+        for i in 0..200 {
+            let i = f64::from(i);
+            let (x, y) = (i * 0.317 - 30.0, i * 0.233 - 20.0);
+            let line = vec![c(x, y), c(x + 0.0031, y + (i - 100.0) * 0.000_037), c(x + 0.0072, y - 0.0013)];
+            for shop in [line[0], line[2]] {
+                let mut net = Dataset::new("roads", GeometryType::Polyline, vec![]);
+                let zm = Zm::new(Some(vec![15.6, f64::NAN, 7.3]), Some(vec![3.0, 0.0, 29.2])).unwrap();
+                net.push_next_shape(Some(Shape::with_zm(Geometry::Line(vec![line.clone()]), zm.clone()).unwrap()), vec![]);
+                let inputs = map(vec![net, points("shops", &[Some(shop)])]);
+                let r = service_area(&inputs, &json!({"network": "roads", "facilities": "shops", "breaks": "5"})).unwrap();
+                let row = dataset(&r).features.row(0).unwrap();
+                assert_eq!(row.geometry().as_deref(), Some(&Geometry::Line(vec![line.clone()])), "line {i}");
+                assert_eq!(format!("{:?}", row.zm().as_deref()), format!("{:?}", Some(&zm)), "line {i}");
+                assert!(r.losses.iter().all(|l| l.code != rustgis_data::loss::LossCode::ApproximatedZm), "line {i}: {:?}", r.losses);
+            }
+        }
     }
 
     #[test]

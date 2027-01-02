@@ -1352,6 +1352,9 @@ pub struct Raster {
     /// when this raster is exported; a raster made from it (clipped, reprojected) starts
     /// without.
     pub copyright: Option<String>,
+    /// The credits `copyright` joins, each as it was given, when it was made from several. Not in the
+    /// file: a layer keeps them (`Layer::credit_sources`).
+    pub credits: Vec<String>,
     /// The file says 0 is white (a TIFF's MinIsWhite): the values are as stored, and a stretch of
     /// them is drawn the other way round. A raster with other values made from it starts without.
     pub white_is_zero: bool,
@@ -1484,7 +1487,7 @@ impl Raster {
         color: ColorHint,
         data_type: impl Into<String>,
     ) -> Result<Raster> {
-        Raster::build(name, width, height, bands, transform, crs, nodata, color, data_type, true)
+        Raster::build(name, width, height, bands, transform, crs, nodata, color, data_type, true, None)
     }
 
     /// [`Raster::new`] without statistics (each band's are empty): a part of a larger raster,
@@ -1500,7 +1503,24 @@ impl Raster {
         color: ColorHint,
         data_type: impl Into<String>,
     ) -> Result<Raster> {
-        Raster::build(name, width, height, bands, transform, crs, nodata, color, data_type, false)
+        Raster::build(name, width, height, bands, transform, crs, nodata, color, data_type, false, None)
+    }
+
+    /// Builds a window on a larger grid. The window can have an empty geographic extent
+    /// (for example, outside an orthographic disk) if the containing grid can be placed.
+    pub fn new_window(
+        name: impl Into<String>,
+        width: u32,
+        height: u32,
+        bands: Vec<Vec<f32>>,
+        transform: GeoTransform,
+        crs: Crs,
+        nodata: Option<f64>,
+        color: ColorHint,
+        data_type: impl Into<String>,
+        grid: (GeoTransform, u32, u32),
+    ) -> Result<Raster> {
+        Raster::build(name, width, height, bands, transform, crs, nodata, color, data_type, true, Some(grid))
     }
 
     fn build(
@@ -1514,6 +1534,7 @@ impl Raster {
         color: ColorHint,
         data_type: impl Into<String>,
         measure: bool,
+        grid: Option<(GeoTransform, u32, u32)>,
     ) -> Result<Raster> {
         let n = (width as usize).checked_mul(height as usize).ok_or_else(|| DataError::Format("raster too large".into()))?;
         if n == 0 || bands.is_empty() {
@@ -1578,6 +1599,7 @@ impl Raster {
             rounded: Vec::new(),
             rounded_some: Vec::new(),
             copyright: None,
+            credits: Vec::new(),
             white_is_zero: false,
             sample_bits: None,
             in_physical_units: false,
@@ -1589,7 +1611,9 @@ impl Raster {
             extent: Extent::EMPTY,
         };
         r.extent = r.compute_extent();
-        if r.extent.is_empty() {
+        if r.extent.is_empty()
+            && grid.is_none_or(|(transform, width, height)| extent_of(&transform, r.transformer(), width, height).is_empty())
+        {
             return Err(DataError::Format("the raster's location couldn't be worked out".into()));
         }
         Ok(r)
@@ -2376,20 +2400,30 @@ impl Raster {
 
     /// The pixel under a place in the raster's own system.
     pub fn pixel_at_world(&self, w: Coord) -> Option<(i64, i64)> {
-        let (c, r) = self.transform.to_pixel(w);
-        let (c, r) = (self.wrap_col(c).floor(), r.floor());
-        (c >= 0.0 && r >= 0.0 && c < self.width as f64 && r < self.height as f64).then_some((c as i64, r as i64))
+        self.pixel_at_world_on(w, self.transform, (self.width, self.height))
+    }
+
+    /// Pixel lookup on the original grid of a raster held at an overview.
+    pub fn pixel_at_world_on(&self, w: Coord, transform: GeoTransform, (width, height): (u32, u32)) -> Option<(i64, i64)> {
+        let (c, r) = transform.to_pixel(w);
+        let c = self.wrap_col_on(c, transform, width).floor();
+        let r = r.floor();
+        (c >= 0.0 && r >= 0.0 && c < f64::from(width) && r < f64::from(height)).then_some((c as i64, r as i64))
     }
 
     /// A column off a geographic grid moved round by whole turns of 360° onto it, when that
     /// lands on it: a grid stored from 0 to 360° has the place at -100° at its 260° column.
     /// Any other column is returned as it is.
     pub fn wrap_col(&self, c: f64) -> f64 {
-        let w = f64::from(self.width);
+        self.wrap_col_on(c, self.transform, self.width)
+    }
+
+    fn wrap_col_on(&self, c: f64, transform: GeoTransform, width: u32) -> f64 {
+        let w = f64::from(width);
         if (0.0..w).contains(&c) || !self.transformer.is_geographic() {
             return c;
         }
-        let turn = 360.0 / self.transform.pixel_width.abs();
+        let turn = 360.0 / transform.pixel_width.abs();
         let wrapped = c.rem_euclid(turn);
         if wrapped < w { wrapped } else { c }
     }
@@ -2600,12 +2634,13 @@ pub fn read_tiff_with_sidecar(file_name: &str, bytes: &[u8], pam: Option<&pam::P
 
 /// [`read_path`], applying a picture's world file when `world` is true.
 fn read_path_placing(path: &Path, world: bool, crs: Option<&str>) -> Result<Raster> {
-    read_path_placing_in(path, world, crs, true)
+    read_path_placing_in(path, world, crs, true, &grads::Pick::default())
 }
 
 /// [`read_path_placing`], with or without the Arc/Info grid route (`grids`): a caller that can't check a grid's files
 /// before they are opened asks for none, so a folder is then what it was before that route, whatever it holds.
-fn read_path_placing_in(path: &Path, world: bool, crs: Option<&str>, grids: bool) -> Result<Raster> {
+/// `pick` is the grid read of a GrADS descriptor, and nothing to any other file.
+fn read_path_placing_in(path: &Path, world: bool, crs: Option<&str>, grids: bool, pick: &grads::Pick) -> Result<Raster> {
     // An Arc/Info binary grid: its folder, or its `hdr.adf` (#4633). Before any reader chosen by a name's
     // suffix: a folder called `rain.json`, `x.gpkg` or `elevation.parquet` is still a folder holding a grid.
     #[cfg(not(target_arch = "wasm32"))]
@@ -2662,6 +2697,8 @@ fn read_path_placing_in(path: &Path, world: bool, crs: Option<&str>, grids: bool
     #[cfg(target_arch = "wasm32")]
     let pam = sidecar.as_ref();
     let sidecar_nodata = pam.and_then(pam::Pam::nodata);
+    // Whether the grid read of a GrADS file isn't its first, the one a sidecar's band 1 describes.
+    let mut another_grid = false;
     let mut r = match ext.as_str() {
         "tif" | "tiff" => {
             // A scan is its pixels whatever its tags say; otherwise a `"crs"` given places a file
@@ -2715,7 +2752,11 @@ fn read_path_placing_in(path: &Path, world: bool, crs: Option<&str>, grids: bool
             }
         }
         // A GrADS descriptor and the data file it names beside it, read a row at a time.
-        "ctl" => grads::read_file(path)?,
+        "ctl" => {
+            let (r, first) = grads::read_file(path, pick)?;
+            another_grid = !first;
+            r
+        }
         #[cfg(not(target_arch = "wasm32"))]
         "hdf" if hdf4::is_hdf4_file(path) => return read_hdf4(path, None, crs).map(|(r, _)| r),
         #[cfg(not(target_arch = "wasm32"))]
@@ -2746,7 +2787,12 @@ fn read_path_placing_in(path: &Path, world: bool, crs: Option<&str>, grids: bool
         };
     }
     if let Some(p) = pam {
-        if matches!(ext.as_str(), "tif" | "tiff") {
+        if another_grid {
+            r.lost.push(crate::loss::Note::loss(
+                crate::loss::LossCode::DroppedScale,
+                format!("{} wasn't applied: it describes the file's first grid", pam::SIDECAR),
+            ));
+        } else if matches!(ext.as_str(), "tif" | "tiff") {
             r.apply_tiff_pam(p);
         } else {
             r.apply_pam(p, pam::SIDECAR);
@@ -2801,6 +2847,7 @@ pub struct Part {
     /// For a part given in whole pixels of the full image ([`Part::pixels`]): its columns and
     /// rows (half-open), and the full image's size they are of.
     pixels: Option<((u32, u32), (u32, u32), (u32, u32))>,
+    measure: bool,
 }
 
 impl Part {
@@ -2814,6 +2861,7 @@ impl Part {
             right,
             bottom,
             pixels: None,
+            measure: true,
         })
     }
 
@@ -2829,6 +2877,12 @@ impl Part {
         let mut part = Part::new(f(cols.0, full.0), f(rows.0, full.1), f(cols.1, full.0), f(rows.1, full.1))?;
         part.pixels = Some((cols, rows, full));
         Some(part)
+    }
+
+    /// Reads a temporary window without calculating its band statistics.
+    pub fn without_statistics(mut self) -> Self {
+        self.measure = false;
+        self
     }
 
     /// The columns and rows of a grid `w` × `h` the part covers, out to whole pixels: one at
@@ -2872,7 +2926,14 @@ pub struct PartRead {
 /// part read decodes whole ([`read_path_part`]); `None` when they can't be read.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn chunk_size(path: &Path) -> Option<(u32, u32)> {
-    geotiff::chunk_size(path)
+    geotiff::chunk_layout(path).map(|(size, _)| size)
+}
+
+/// The full image's tile size, or `Some(None)` for strips. Returns `None` if the
+/// TIFF header cannot be read.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn tiled_chunk_size(path: &Path) -> Option<Option<(u32, u32)>> {
+    geotiff::chunk_layout(path).map(|(size, tiled)| tiled.then_some(size))
 }
 
 /// Bits per sample the GeoTIFF at `path` stores (the most of any sample), which a part of it is
@@ -3085,7 +3146,7 @@ pub fn read_path_with(path: &Path, subdataset: Option<&str>, crs: Option<&str>) 
 /// [`read_path`] for a caller that can't check an Arc/Info grid's files before they are opened (Mosaic Rasters): the
 /// grid route is not taken, in this very dispatch, so a folder is "not a regular file" whatever it holds or gains meanwhile.
 pub fn read_file_path(path: &Path) -> Result<Raster> {
-    read_path_placing_in(path, true, None, false)
+    read_path_placing_in(path, true, None, false, &grads::Pick::default())
 }
 
 /// [`read_path_with`] without the Arc/Info grid route, as [`read_file_path`] (a STAC mosaic's list).
@@ -3107,7 +3168,7 @@ fn read_path_with_placing_in(path: &Path, subdataset: Option<&str>, crs: Option<
     #[cfg(not(target_arch = "wasm32"))]
     if grids && aig::is_grid_path(&path.to_string_lossy()) {
         let ignored = elevation_ignores_path(&path.to_string_lossy(), subdataset, crs);
-        let mut r = read_path_placing_in(path, world, crs, grids)?;
+        let mut r = read_path_placing_in(path, world, crs, grids, &grads::Pick::default())?;
         r.lost.extend(ignored);
         return Ok(r);
     }
@@ -3173,8 +3234,13 @@ fn read_path_with_placing_in(path: &Path, subdataset: Option<&str>, crs: Option<
     if (subdataset.is_some() || crs.is_some()) && gdal::is_gdal_raster_name(&path.to_string_lossy()) {
         return read_converted(path, &gdal::convert(path, subdataset, crs)?);
     }
-    let ignored = elevation_ignores_path(&path.to_string_lossy(), subdataset, crs);
-    let mut r = read_path_placing_in(path, world, crs, grids)?;
+    // A GrADS descriptor's variable, level and time (`grads:rr[level=2,time=3]`).
+    let picked = subdataset
+        .map(str::trim)
+        .filter(|s| grads::is_kept_pick(s) && grads::is_descriptor_name(&path.to_string_lossy()) && !path.is_dir());
+    let pick = picked.map(grads::Pick::of_text).transpose()?.unwrap_or_default();
+    let ignored = elevation_ignores_path(&path.to_string_lossy(), subdataset.filter(|_| picked.is_none()), crs);
+    let mut r = read_path_placing_in(path, world, crs, grids, &pick)?;
     r.lost.extend(ignored);
     Ok(r)
 }
@@ -3220,7 +3286,8 @@ const MOSAIC_DESKTOP_ONLY: &str = "a raster mosaic names tile files on this comp
 /// and the file is read without them. A command may give them, and so may a project saved when
 /// these files went through GDAL. `None` for other files, or when neither is given.
 ///
-/// A GrADS descriptor says the same of them: its first variable is read, as WGS 84.
+/// A GrADS descriptor says the same of them: its grid is chosen by other parameters, and is read as
+/// WGS 84.
 /// Name-only (never inspects the local filesystem, so uploads and byte imports stay independent of
 /// folders in the working directory); local path readers use [`elevation_ignores_path`].
 pub fn elevation_ignores(name: &str, subdataset: Option<&str>, crs: Option<&str>) -> Option<String> {
@@ -3246,7 +3313,7 @@ pub fn elevation_ignores(name: &str, subdataset: Option<&str>, crs: Option<&str>
 /// a `.ctl` (by [`elevation_ignores`]) or a data file read with a descriptor given as text alike.
 pub fn grads_ignores(subdataset: Option<&str>, crs: Option<&str>) -> Option<String> {
     let given = |v: Option<&str>| v.is_some_and(|v| !v.trim().is_empty());
-    const FIRST: &str = "a GrADS descriptor is read at its first variable, level and time";
+    const FIRST: &str = "a GrADS descriptor's grid is chosen with \"variable\" and \"index\"";
     const PLACE: &str = "a GrADS grid is read as WGS 84 longitude/latitude";
     match (given(subdataset), given(crs)) {
         (true, true) => Some(format!("the \"layer\" and \"crs\" given are ignored: {FIRST}, and {PLACE}")),
@@ -4190,7 +4257,8 @@ pub(crate) fn read_prj_file(prj: &Path) -> std::io::Result<Option<String>> {
 /// Longitude/latitude bounds of a `width` × `height` grid placed by `transform` in `transformer`'s
 /// system, from points along its edges and inside it ([`Raster::compute_extent`]): also for a
 /// placement checked before any pixel is moved.
-fn extent_of(transform: &GeoTransform, transformer: &Transformer, width: u32, height: u32) -> Extent {
+/// The extent is empty when none of the sampled points can be placed.
+pub fn extent_of(transform: &GeoTransform, transformer: &Transformer, width: u32, height: u32) -> Extent {
     let mut e = Extent::EMPTY;
     let (w, h) = (width as f64, height as f64);
     let steps = 32;

@@ -435,6 +435,96 @@ fn a_geopackage_layer_held_in_a_third_system_saves_twice_in_place() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An update a GeoPackage trigger skips leaves the saved value in the layer. Say that once,
+/// without saying the save rounded a time or left out a zone it never wrote (#5866).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_ignored_geopackage_update_reports_the_skipped_edit() {
+    use rustgis_data::loss::LossCode;
+    use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value};
+
+    let dir = std::env::temp_dir().join(format!("rustgis-ignored-update-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("t.gpkg");
+    let mut ds = Dataset::new("t", GeometryType::Point, vec![Field::new("seen", FieldType::DateTime)]);
+    let original = Value::parse("2026-03-05T14:30:00", FieldType::DateTime);
+    ds.push(Some(Geometry::Point(rustgis_data::Coord::new(1.0, 2.0))), vec![original.clone()]);
+    rustgis_data::io::write_path(&ds, &path).unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TRIGGER skip BEFORE UPDATE ON t WHEN NEW.seen LIKE '2026-03-05%' BEGIN SELECT RAISE(IGNORE); END;")
+        .unwrap();
+    let mut s = crate::common::new_session(Project::default());
+    s.run("gpkg.addLayer", &json!({"path": path, "table": "t", "name": "T"})).unwrap();
+    s.run("edit.enable", &json!({"on": true})).unwrap();
+    s.run("edit.fieldTimeZone", &json!({"layer": "T", "field": "seen", "zone": "America/Chicago"})).unwrap();
+    for (time, updated) in [("2026-03-05T14:31:00.123456", 0), ("2026-03-06T14:31:00Z", 1)] {
+        s.run("edit.setValue", &json!({"layer": "T", "row": 0, "field": "seen", "value": time})).unwrap();
+        let mark = s.notice_mark();
+        let result = s.run("gpkg.saveEdits", &json!({"layer": "T"})).unwrap();
+        let losses: Vec<_> = s.notices_since(mark).iter().filter_map(|n| n.loss()).collect();
+        assert_eq!(result["updated"], updated, "{losses:?}");
+        let ds = &s.map().layer_by_name("T").unwrap().dataset;
+        let seen = ds.value(0, ds.field_index("seen").unwrap()).to_value();
+        if updated == 0 {
+            assert_eq!(losses, [LossCode::ChangedDatabase]);
+            assert_eq!(seen, original);
+        } else {
+            assert!(losses.is_empty(), "{losses:?}");
+            assert_eq!(seen, Value::parse(time, FieldType::DateTime));
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A skipped height edit leaves the stored height. A measure only the layer has can stay
+/// on that point, but must not be transferred from a point moved elsewhere.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_skipped_geopackage_update_keeps_measures_only_at_the_same_place() {
+    use rustgis_data::loss::LossCode;
+    use rustgis_data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Shape, Value, Zm, ZmDrops};
+
+    let dir = std::env::temp_dir().join(format!("rustgis-skipped-height-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("t.gpkg");
+    let point = |x, z, m| {
+        let zm = Zm::new(Some(vec![z]), m).unwrap();
+        Shape::with_zm(Geometry::Point(Coord::new(x, 1.0)), zm).unwrap()
+    };
+    let mut ds = Dataset::new("t", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+    for _ in 0..2 {
+        ds.push_shape(Some(point(1.0, 5.0, None)), vec![Value::Text("a".into())]);
+    }
+    rustgis_data::io::write_path(&ds, &path).unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TRIGGER skip BEFORE UPDATE ON t BEGIN SELECT RAISE(IGNORE); END;")
+        .unwrap();
+    let mut s = crate::common::new_session(Project::default());
+    let loaded = s.run("gpkg.addLayer", &json!({"path": path, "table": "t", "name": "T"})).unwrap();
+    let id = loaded["layer"].as_u64().unwrap() as u32;
+    s.run("edit.enable", &json!({"on": true})).unwrap();
+    let features = &mut s.map_mut().layer_mut(id).unwrap().dataset.features;
+    for (row, x) in [1.0, 3.0].into_iter().enumerate() {
+        features.set_shape(row, Some(point(x, 8.0, Some(vec![42.0]))), &mut ZmDrops::default());
+    }
+    let mark = s.notice_mark();
+    let saved = s.run("gpkg.saveEdits", &json!({"layer": id})).unwrap();
+    assert_eq!(saved["updated"], 0);
+    let features = &s.map().layer(id).unwrap().dataset.features;
+    for row in 0..2 {
+        assert_eq!(features.geometry(row).as_deref(), Some(&Geometry::Point(Coord::new(1.0, 1.0))));
+        assert_eq!(features.zm(row).unwrap().z(), Some([5.0].as_slice()));
+    }
+    assert_eq!(features.zm(0).unwrap().m(), Some([42.0].as_slice()));
+    assert_eq!(features.zm(1).unwrap().m(), None);
+    let skipped: Vec<_> = s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::ChangedDatabase)).collect();
+    assert_eq!(skipped.len(), 1);
+    assert!(skipped[0].text.contains("2 GeoPackage updates"), "{}", skipped[0].text);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A new feature of a GeoPackage layer held in a third system with a coordinate that isn't a
 /// number is named as one on save, not as "row new".
 #[cfg(not(target_arch = "wasm32"))]
@@ -583,6 +673,145 @@ impl ExportDb {
 impl Drop for ExportDb {
     fn drop(&mut self) {
         self.clean();
+    }
+}
+
+/// What adding the whole database at `address`, or its table `layer`, says it left out for having no
+/// geometry column: how many, and with which loss.
+#[cfg(not(target_arch = "wasm32"))]
+fn said_non_spatial(s: &mut Session, address: &str, layer: Option<&str>) -> Vec<(usize, Option<rustgis_data::loss::LossCode>)> {
+    let mark = s.notice_mark();
+    s.run("layer.addDatabase", &json!({"database": address, "layer": layer})).unwrap();
+    let ending = " table(s) or view(s) not added: no geometry column";
+    s.notices_since(mark)
+        .iter()
+        .filter_map(|n| {
+            let count = n.text.strip_suffix(ending)?.rsplit(' ').next()?.parse().ok()?;
+            Some((count, n.loss()))
+        })
+        .collect()
+}
+
+/// Adding a whole PostGIS database counts its tables and views without a geometry column, as
+/// adding a DuckDB file does (#6402): not PostGIS's own, nor each partition of one.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "needs a live PostGIS database with table creation rights in RUSTGIS_TEST_POSTGIS"]
+fn postgis_add_database_counts_the_tables_without_geometry_live() {
+    use rustgis_data::loss::LossCode::DroppedTable;
+    let Some(mut live) = ExportDb::open(&["others_sites", "others_plain", "others_parts"]) else { return };
+    let [sites, plain, parts] = [0, 1, 2].map(|i| format!("public.{}", live.tables[i]));
+    live.db
+        .batch_execute(&format!(
+            "CREATE TABLE {sites} (id int PRIMARY KEY, geom geometry(Point, 4326));
+             INSERT INTO {sites} VALUES (1, ST_SetSRID(ST_MakePoint(5, 6), 4326));"
+        ))
+        .unwrap();
+    let mut s = live.session();
+    let url = live.url.clone();
+    // PostGIS's own tables aren't counted, and the test needs a database without others.
+    assert_eq!(said_non_spatial(&mut s, &url, None), [], "the database has tables of its own without geometry");
+    live.db
+        .batch_execute(&format!(
+            "CREATE TABLE {plain} (id int PRIMARY KEY, result text);
+             CREATE VIEW {plain}_view AS SELECT * FROM {plain};
+             CREATE TABLE {parts} (id int) PARTITION BY RANGE (id);
+             CREATE TABLE {parts}_a PARTITION OF {parts} FOR VALUES FROM (0) TO (9);
+             CREATE TABLE {parts}_b PARTITION OF {parts} FOR VALUES FROM (9) TO (19);"
+        ))
+        .unwrap();
+    assert_eq!(said_non_spatial(&mut s, &url, None), [(3, Some(DroppedTable))]);
+    // One asked for by name leaves nothing out.
+    assert_eq!(said_non_spatial(&mut s, &url, Some(&sites)), []);
+}
+
+/// The partitions of a table the user can't read are counted, as nothing else stands for them, and
+/// those of one they can read aren't.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "needs a live PostGIS database in RUSTGIS_TEST_POSTGIS whose user may make roles"]
+fn postgis_partitions_of_an_unreadable_table_are_counted_live() {
+    struct Role(postgres::Client, String);
+    impl Drop for Role {
+        fn drop(&mut self) {
+            let _ = self.0.batch_execute(&format!("DROP OWNED BY {0}; DROP ROLE {0}", self.1));
+        }
+    }
+    let Some(mut live) = ExportDb::open(&["role_sites", "role_parts"]) else { return };
+    let [sites, parts] = [0, 1].map(|i| format!("public.{}", live.tables[i]));
+    let name = format!("rustgis_reader_{}", std::process::id());
+    let mut role = Role(postgres::Client::connect(&live.url, postgres::NoTls).unwrap(), name.clone());
+    role.0.batch_execute(&format!("CREATE ROLE {name}")).unwrap();
+    live.db
+        .batch_execute(&format!(
+            "CREATE TABLE {sites} (id int PRIMARY KEY, geom geometry(Point, 4326));
+             INSERT INTO {sites} VALUES (1, ST_SetSRID(ST_MakePoint(5, 6), 4326));
+             CREATE TABLE {parts} (id int) PARTITION BY RANGE (id);
+             CREATE TABLE {parts}_a PARTITION OF {parts} FOR VALUES FROM (0) TO (9);
+             CREATE TABLE {parts}_b PARTITION OF {parts} FOR VALUES FROM (9) TO (19);
+             GRANT SELECT ON {sites}, {parts}_a, {parts}_b TO {name};"
+        ))
+        .unwrap();
+    let url = if live.url.contains("://") {
+        let sep = if live.url.contains('?') { '&' } else { '?' };
+        format!("{}{sep}options=-c%20role%3D{name}", live.url)
+    } else {
+        format!("{} options='-c role={name}'", live.url)
+    };
+    let mut s = crate::common::new_session(Project::default());
+    let counts = |s: &mut Session| said_non_spatial(s, &url, None).into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+    assert_eq!(counts(&mut s), [2]);
+    live.db.batch_execute(&format!("GRANT SELECT ON {parts} TO {name}")).unwrap();
+    assert_eq!(counts(&mut s), [1]);
+}
+
+/// A shape edit must not replace a stored curve type with the segments drawn on the map (#6167).
+/// Exercise the command path in the live PostGIS job, including an attribute-only save.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "needs a live PostGIS database with table creation rights in RUSTGIS_TEST_POSTGIS"]
+fn postgis_save_preserves_curves_live() {
+    let Some(mut live) = ExportDb::open(&["curve_edits"]) else { return };
+    let table = format!("public.{}", live.tables[0]);
+    live.db.batch_execute(&format!("CREATE TABLE {table} (id int PRIMARY KEY, name text, geom geometry(Geometry, 4326))")).unwrap();
+    for (wkt, approximated) in [
+        ("CIRCULARSTRING(0 0,1 1,2 0)", true),
+        ("CIRCULARSTRING(0 0,1 0,2 0)", false),
+        ("COMPOUNDCURVE((0 0,1 0),(1 0,2 0))", false),
+        ("MULTICURVE((0 0,1 0))", false),
+        ("CURVEPOLYGON((0 0,1 0,1 1,0 0))", false),
+        ("MULTISURFACE(((0 0,1 0,1 1,0 0)))", false),
+        ("GEOMETRYCOLLECTION(MULTICURVE((0 0,1 0)))", false),
+        ("CIRCULARSTRING(0 0,1 0,2 0,3 0.000001,4 0)", true),
+        ("CIRCULARSTRING(0 0,1 0,0 0)", true),
+        ("CURVEPOLYGON(CIRCULARSTRING(0 0,1 1,2 0,1 -1,0 0))", true),
+        ("GEOMETRYCOLLECTION(MULTICURVE(CIRCULARSTRING(0 0,1 1,2 0)))", true),
+        ("COMPOUNDCURVE((0 0,0 1,0 2),CIRCULARSTRING(0 2,1 3,2 2))", true),
+    ] {
+        live.db.batch_execute(&format!("TRUNCATE {table}; INSERT INTO {table} VALUES (1, 'Curve', 'SRID=4326;{wkt}')")).unwrap();
+        let mut s = live.session();
+        let mark = s.notice_mark();
+        s.run("pg.addLayer", &json!({"table": table, "name": "Shapes"})).unwrap();
+        let curves: Vec<_> = s
+            .notices_since(mark)
+            .iter()
+            .filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::ApproximatedCurve))
+            .map(|n| n.text.clone())
+            .collect();
+        assert_eq!(curves.len(), usize::from(approximated), "{wkt}: {curves:?}");
+        if approximated {
+            assert!(curves[0].contains("1 feature had curves"), "{wkt}: {curves:?}");
+        }
+        s.run("edit.enable", &json!({"on": true})).unwrap();
+        s.run("edit.setValue", &json!({"layer": "Shapes", "row": 0, "field": "name", "value": "Bend"})).unwrap();
+        s.run("pg.saveEdits", &json!({"layer": "Shapes"})).unwrap();
+        s.run("edit.vertex", &json!({"layer": "Shapes", "row": 0, "action": "move", "index": 0, "lon": -0.1, "lat": 0})).unwrap();
+        let refused = s.run("pg.saveEdits", &json!({"layer": "Shapes"})).unwrap_err();
+        assert!(refused.contains("curve type"), "{wkt}: {refused}");
+        let sql = format!("SELECT name, ST_AsEWKB(geom) = ST_AsEWKB(ST_GeomFromText($1, 4326)) FROM {table} WHERE id = 1");
+        let row = live.db.query_one(&sql, &[&wkt]).unwrap();
+        assert_eq!(row.get::<_, String>(0), "Bend", "{wkt}");
+        assert!(row.get::<_, bool>(1), "{wkt}");
     }
 }
 
@@ -1351,6 +1580,35 @@ fn postgis_export_layer_round_trips_live() {
     for (a, b) in was.dataset.features.rows().zip(back.dataset.features.rows()) {
         assert_eq!(a.geometry(), b.geometry());
     }
+}
+
+/// `selectedOnly` writes the selected features alone, less those the layer's query leaves out;
+/// without it all are written, and the selection left unused is said.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "needs a live PostGIS database with table creation rights in RUSTGIS_TEST_POSTGIS"]
+fn postgis_export_layer_writes_the_selection_live() {
+    let Some(mut live) = ExportDb::open(&["export_selected", "export_whole"]) else { return };
+    let (table, whole) = (live.tables[0].clone(), live.tables[1].clone());
+    let mut s = live.session();
+    squares(&mut s, "Squares", "name", &["a", "b", "c", "d"]);
+    s.run("select.byAttributes", &json!({"layer": "Squares", "where": "n >= 10"})).unwrap();
+    s.run("layer.definitionQuery", &json!({"layer": "Squares", "where": "n <= 20"})).unwrap();
+    let r = s.run("pg.exportLayer", &json!({"layer": "Squares", "table": table, "selectedOnly": true})).unwrap();
+    assert_eq!(r["features"].as_u64(), Some(2), "{r}");
+    let names: String =
+        live.db.query_one(&format!("SELECT string_agg(name, ',' ORDER BY name) FROM public.\"{table}\""), &[]).unwrap().get(0);
+    assert_eq!(names, "b,c");
+    let mark = s.notice_mark();
+    s.run("pg.exportLayer", &json!({"layer": "Squares", "table": whole})).unwrap();
+    assert!(s.notices_since(mark).iter().any(|n| n.text.contains("was not used: selectedOnly")));
+    assert_eq!(live.count(&whole), 3);
+    // A query that leaves out all that is selected doesn't replace a table by an empty one.
+    s.run("layer.definitionQuery", &json!({"layer": "Squares", "where": "n < 10"})).unwrap();
+    let replace = json!({"layer": "Squares", "table": whole, "selectedOnly": true, "replace": true});
+    let e = s.run("pg.exportLayer", &replace).unwrap_err();
+    assert!(e.contains("leaves out every selected feature"), "{e}");
+    assert_eq!(live.count(&whole), 3);
 }
 
 /// A name already taken is refused with the table unchanged; `replace` replaces a table that

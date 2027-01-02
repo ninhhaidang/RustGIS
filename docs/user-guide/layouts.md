@@ -402,7 +402,11 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   a basin or an island is drawn alone with its outline as the map's edge (#3457): pick
   **Polygons of** the layer in the frame's **Shape** box in the Format pane, and type a **Filter**
   to keep some of them (empty: all), or run `layout.addFrame` or `layout.update` with `"shape": {"layer": "Massif", "where": "name =
-  'Caparaó'"}` (the `where` is optional; the layer's definition query applies too). The outline
+  'Caparaó'"}` (the `where` is optional; the layer's definition query applies too). Check
+  **Selected only** (`"selectedOnly": true` in the shape) to take only the layer's selected
+  features, of those the filter keeps: the frame then follows the selection, and while nothing is
+  selected it is drawn as its rectangle, which is said. Such a frame doesn't highlight that
+  layer's selection. The outline
   is worked out each time the frame is drawn, so it follows a pan, a zoom, a new scale or bearing
   and edits to the layer; holes are kept, and polygons that overlap are joined into one map,
   though the border runs along each polygon's own edge. Polygons that reach past the frame are
@@ -769,6 +773,11 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     the layer and `exclude` leaves it out; it has no classes for `classLabels` or `hiddenClasses`,
     and takes no patch (`null` or `{}` still takes away one kept from before). `patchWidth` sizes the
     bar's width; `patchHeight` doesn't change it.
+  - **Bins**: a point layer drawn as hexagon or square bins is listed in the same way, with a bar of
+    the colours the map fills the bins with, High for the most points a bin on the map holds and Low
+    for a single point. When no bin holds more than one point, all are in the High colour.
+    What a legend keeps for the classes and patches of a layer changed to a heat map or bins stays in
+    the project: the change says that it doesn't show, and it applies again once the points are drawn.
   - **Rasters drawn by classes** (Colormap, Unique Values, Classify) are listed under their name
     with the rows the Layers pane shows for them: a swatch of each class's colour and its label,
     the class name in the file when it has one, else the value or the range. The legend lists the
@@ -879,7 +888,7 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     stop where their texts or the ink of their symbols would touch. With the usual symbols and Segoe
     UI, a layer's row stops at about 95 percent of its height and a class's at about 90, so lower
     values change nothing more; a name broken into lines stays as far from the next as its lines are
-    from each other. A block of nested sizes or a heat map's bar takes
+    from each other. A block of nested sizes, or the bar of a heat map or bins, takes
     the space round it, not inside, and never less than now. The title, headings, names over
     classes, web layers' legend pictures and the gap between columns don't change. The columns, the
     fit and the cut-off notice count the new heights. `null` gives the usual back.
@@ -928,8 +937,8 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     **Fit** don't change. Turned off, the colour and width are kept. PDF and SVG keep it as vector.
   - **Layer names** (`"showLayerNames"`, on by default): off, the name over each layer's classes,
     and over a web layer's legend picture, is left off. A layer drawn in one symbol keeps its name
-    beside its swatch, since that is what labels it, and a heat map keeps its name over its colour
-    bar; classes that carry no label of their own
+    beside its swatch, since that is what labels it, and a heat map or bins keep the name over their
+    colour bar; classes that carry no label of their own
     (some raster classes) are then drawn as bare swatches.
     With the names off, a layer's classes start at their column's left edge, in line with those
     layers: each class row takes one indent (about 1.6 mm at the default text size) less room across, so
@@ -1052,6 +1061,31 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     point so fitting stays bounded. Like a name's lines, a text stays whole with its row: a row the
     box has no height for is left out, and said. Sizes drawn one inside another have no room for
     one.
+  - **Class details from fields** (`"classDetails"`, set by commands): in place of its classes, a
+    layer is given the fields its codes, titles and texts are in:
+    `layout.update {"element": 3, "classDetails": {"Geology": {"code": "SYMBOL", "title": "NAME", "text": "DESCRIPTION"}}}`.
+    Every class of Unique Values or Graduated Colors gets the values of its first feature, in the
+    layer's order, among those the legend's map frame draws: the ones that the definition query, the
+    time window and the display filters for its scale keep on the map series page shown, wherever the
+    frame is. A layer that is off or out of its scale range is read too, as it would be drawn; of two
+    layers of one name, which share their details, the one drawn comes first. A part no field is named
+    for stays as it was. They are read once, when the command runs, and kept as if given class by
+    class: change one with its label, and run the command again after the data, the classes or the
+    filters change. A field's name is a text, while a class is given an object or `null`, so a class
+    called `code`, `title` or `text` can still be given details by its label; the two forms can't be
+    mixed in one layer. What isn't taken whole is said:
+    - a class whose other features have different values, which gets its first one's;
+    - an empty or null value, which takes that part off the class;
+    - a value past a part's limit, which is cut to it;
+    - a class without a feature that is drawn, which keeps the details it had;
+    - `<all other values>` and `No data`, when features fall there (and a class under that same
+      label): they may be of several kinds, so one feature's details don't name them. Give them
+      details by that label.
+
+    A field the layer hasn't is refused, and so are a layer with no class that has a feature, one
+    drawn without classes (or by sizes alone), one with too many features to class by its expression,
+    and one read from its file a part at a time: load all its features first (**Layers › Load All
+    Features**). Titles are refused too while a class that gets one has a text in `"classLabels"`.
   - **Patches** (`"patches"`, or the colour button beside a class in the Layers section): a patch
     of the legend's own for a layer or a class, drawn in place of its symbol's colours while the map
     keeps the symbol, a white outline on white paper say:
@@ -1215,13 +1249,19 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   21, the ends included), the labels' **Text size** (4 to 100 points, 8 unless set; the bar makes
   room for them), their **Decimals** (Automatic, or 0 to 6 with the thousands set apart and the
   layout's decimal mark, never shortened to `K` or `M`; too few for the ticks' step repeats a
-  label) and **Reverse** (high values first). Where labels would touch, the first and last
-  that fit in the box are drawn and those between are thinned evenly, as on the scale bar, so an
+  label) and **Reverse** (high values first). A raster coloured at fixed values (`stops`) has the
+  bar run from its first value to its last, whatever the stretch, and its own values labelled in
+  place of the ticks, each where it stands; stepped, it has a box for each colour, all as wide,
+  with the value the colour starts at on its edge. Of its labels, one that would touch the label
+  before it or the last is left out, and that is said with the page's cut-off texts. Colours closer
+  together than the page can show look like one. On other colorbars, where labels would touch, the
+  first and last that fit in the box are drawn and those between are thinned evenly, as on the
+  scale bar, so an
   end label that doesn't fit gives way to the next one that does; where even those two would
   touch, only the one nearer the left, or the top, is drawn. Labels that don't fit in the box,
   and an end left out because the two would touch, are said with the page's cut-off texts. An RGB
   raster or a hillshade
-  without a tint has no colour scale and shows a placeholder, as does a picked layer that was
+  with neither a tint nor values of its own has no colour scale and shows a placeholder, as does a picked layer that was
   renamed or removed (it is kept by name, like a table or chart frame's layer) until another is
   picked. From a command:
   `layout.addElement={"kind":"colorbar","layer":"DEM","title":"Elevation (m)","orientation":"vertical","ticks":3,"textSize":12,"decimals":1}`.
@@ -1417,14 +1457,17 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     line is spread, and `layout.addElement` and `layout.update` say so. Scripts set
     `"align": "justify"`.
 
-  - **Read marks** (#5198) draws parts of a text in a look of their own: `**bold**`, `*italic*`
-    and `{color=#A8431F}a colour{/color}` (`#RRGGBB`, or `#RRGGBBAA` with its opacity). The marks
-    aren't drawn. They nest and may span lines, but stars don't reach across the ends of a colour.
+  - **Read marks** (#5198) draws parts of a text in a look of their own: `**bold**`, `*italic*`,
+    `{color=#A8431F}a colour{/color}` (`#RRGGBB`, or `#RRGGBBAA` with its opacity) and
+    `{size=8}a size{/size}` (in points, 2 to 400). The marks
+    aren't drawn. They nest and may span lines, but stars don't reach across the ends of a colour
+    or a size. The parts of a line share its baseline, and a line is as tall as its largest part,
+    so a smaller second line sits closer, and the block is aligned by its real height.
     A star next to a space on its inner side is no mark (`2 * 3`), a mark without its other end is
     drawn as typed, and a backslash draws the star or backslash after it as it is (`\*`, `\\`).
     Dynamic text is filled in after the marks are read, so a star in a value it shows is
     drawn. Wrapping, justifying, case, outline and hatch work on the marked parts; a halo keeps the
-    text's one colour. Every part has the text's size: `{size=…}` isn't read, nor any other word, and
+    text's one colour. Any other word in braces, such as `{weight=…}`, isn't read, and
     `layout.addElement` and `layout.update` say which marks in braces are drawn as typed. PDF and
     SVG keep each part as text. It is off by default. Scripts set `"markup": true`. A project with
     such a text needs this release or a later one to open.
@@ -1523,8 +1566,9 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   **Format** pane, which opens as a tab beside the other right-hand panes. Closing the pane keeps
   the element selected; selecting an element, or clicking the selected one, opens it again. With
   the layout in a [window of its own](#a-layout-in-a-window-of-its-own), the pane is in that
-  window, beside the sheet, and stays there. The
-  wheel zooms the page, and each layout keeps its own zoom and pan while the project is open.
+  window, beside the sheet, and stays there. With a map frame selected, use **Full Extent** near
+  the top of the **Format** pane to fit its map after resizing the frame.
+  The wheel zooms the page, and each layout keeps its own zoom and pan while the project is open.
   **Delete** (or **Backspace**, the delete key on a
   Mac) deletes the selected element, and **Ctrl+D** (**⌘D** on a Mac) duplicates it: the copy is
   placed 5 mm down and to the right, on top, and selected. The **arrow keys** nudge it 1 mm, or
@@ -1539,6 +1583,24 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   element over or under every other, and **Bring Forward** and **Send Backward** move it one
   place, to put a legend over a map frame, say. A locked element keeps its place. From a command:
   `layout.arrange={"element":4,"to":"front"}` (`front`, `forward`, `backward` or `back`).
+- **Align and distribute** (from a command for now; the layout view selects one element at a
+  time): `layout.align={"elements":[4,5,6],"to":"left"}` lines the elements up with the left edge
+  of the box they take up together (`left`, `centerH`, `right`, `top`, `middle` or `bottom`), or
+  with the page's edge with `"relativeTo":"page"`, which also takes a single element.
+  `layout.distribute={"elements":[4,5,6],"axis":"horizontal"}` keeps the first along the axis where
+  it is and spaces the others after it, up to the furthest edge of the row, with equal gaps or,
+  with `"by":"centers"`, equal distances between centres; it needs three elements that can move,
+  and, by gaps, refuses boxes wider together than the row they span (by centres they may overlap).
+  A move that would take an element the command moves itself past ±5000 mm is refused, and
+  nothing moves. A turned element lines up by the box its turn takes up, and a hidden one counts
+  like any other. An element that is locked is left where it is, with a notice; it still marks the
+  edge the others line up with in `layout.align`, and is left out of the row in
+  `layout.distribute`. One drawn where its frame's map shows a place, or a profile beside its
+  frame, is not moved on its own either, and a notice names it: it goes where its frame goes, so
+  it moves when the frame does. The answer's `moved` lists the stored x and y that changed, so a
+  profile is listed and an anchored element is not, and a profile may end past ±5000 mm beside a
+  frame at the page's edge. A notice also says which elements the move takes
+  past the page's edge. A command that moves nothing is no step to undo.
 - **Locked**, at the top of the Format pane, keeps a finished element from being changed by
   mistake: it can still be selected (a lock marks its corner, and it has no handles), but not
   moved, resized, deleted or edited, and a locked map frame's map isn't panned or zoomed. A map

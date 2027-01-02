@@ -52,6 +52,8 @@ impl PreparedCommand {
 pub(crate) struct ToolOp {
     pub(crate) pin: ToolPin,
     pub(crate) params: Value,
+    /// The credits of the layers it reads, taken as it starts.
+    credits: Vec<String>,
 }
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct RasterOp {
@@ -250,20 +252,25 @@ impl Session {
     }
 
     fn capture_read_inner(&mut self, command: &str, params: &Value) -> Result<crate::cmd::reads::ReadAhead, String> {
+        // Before the policy plan or the journal makes a copy of inline document text.
+        if command == crate::cmd::arcgis_pro::ID {
+            crate::cmd::arcgis_pro::check_size(params)?;
+        }
         if crate::cmd::reads::in_background(command).is_none() {
             return Err(crate::cmd::reads::not_in_background(command));
         }
         let original_params = params;
         // Zooms without params (the ribbon's Full Extent and Zoom To Layer), label commands, Paste
-        // Symbology, tasks, notebooks, Feature Cache's fills, Prepare Plugin Environment and
-        // summaries and trends over time and a STAC search with null params read as `{}`; other reads
-        // still need an object.
+        // Symbology, Suggest Visibility Ranges, tasks, notebooks, Feature Cache's fills, Prepare
+        // Plugin Environment and summaries and trends over time, a STAC search or collection list and
+        // Check Map Colors with null params read as `{}`; other reads still need an object.
         let null_as_empty = crate::cmd::shown::COMMANDS.contains(&command)
             || matches!(
                 command,
                 "labels.convert"
                     | "labels.report"
                     | "layer.pasteSymbology"
+                    | "map.suggestScaleRanges"
                     | "task.run"
                     | "notebook.run"
                     | "cache.fill"
@@ -273,6 +280,8 @@ impl Session {
                     | "cube.reduce"
                     | "cube.trend"
                     | "stac.search"
+                    | "stac.collections"
+                    | "map.checkColors"
             );
         let mut params = if null_as_empty && params.is_null() {
             Default::default()
@@ -305,6 +314,8 @@ impl Session {
                 | "raster.scaled"
                 | "edit.previewShapeConversion"
                 | "layer.sizeBy"
+                | "layer.styleRoads"
+                | "map.checkColors"
                 | "analysis.route"
                 | "analysis.simulate"
                 | "style.apply"
@@ -417,7 +428,14 @@ impl Session {
         // Feature Cache's fills are project-wide, and sign-in and a plugin's environment own no map.
         let project_wide = matches!(
             command,
-            "project.importQgis" | "project.open" | "offline.keepRows" | "ee.signIn" | "cache.fill" | "cache.auto" | "plugin.prepare"
+            "project.importArcgisPro"
+                | "project.importQgis"
+                | "project.open"
+                | "offline.keepRows"
+                | "ee.signIn"
+                | "cache.fill"
+                | "cache.auto"
+                | "plugin.prepare"
         ) && owner.native_tool_owner();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.with_deferred_downloads(|s| {
@@ -754,6 +772,7 @@ impl Session {
                 return Err(format!(
                     "{}; RustGIS can't show its operations before reading it; import it yourself",
                     match id {
+                        "project.importArcgisPro" => "it reads files named by an ArcGIS Pro document",
                         "project.importQgis" => "it adds the files and web addresses a QGIS project names",
                         "map.import" => "it adds the files and web addresses a map file names",
                         _ => "it adds the files and web addresses a GeoLibre project names",
@@ -1360,9 +1379,16 @@ impl Session {
     /// Pins schema/runner/load and effective parameters before granting a raw tool token.
     pub(crate) fn authorize_tool(&mut self, tool: &str, params: &Value) -> Result<Authorized<ToolOp>, String> {
         let node = self.tool_node(tool, params)?;
+        // Taken now, so a layer an earlier step of an approved plan made is found. A choice is read
+        // as the tool reads it; one it refuses is refused below, once admitted.
+        let resolved = match &node.op {
+            Op::Tool(pin) => pin.resolved.resolve_params(params).ok(),
+            _ => None,
+        };
+        let credits = self.inputs_credits(&node, resolved.as_ref().unwrap_or(params));
         let node = self.admit(node)?;
         let Op::Tool(pin) = &node.op else { return Err("not a tool".into()) };
-        Ok(Authorized { op: ToolOp { pin: pin.clone(), params: pin.resolved.resolve_params(params)? }, node })
+        Ok(Authorized { op: ToolOp { pin: pin.clone(), params: pin.resolved.resolve_params(params)?, credits }, node })
     }
     /// The synthetic clicked-point input uses only the builtin captured by its command plan.
     pub(crate) fn point_tool(&self, params: &Value) -> Result<Authorized<ToolOp>, String> {
@@ -1372,7 +1398,7 @@ impl Session {
         }
         let pin = node.fixed_tool.as_ref().ok_or("the command has no captured buffer tool")?;
         pin.current()?;
-        Ok(Authorized { op: ToolOp { pin: pin.clone(), params: pin.resolved.resolve_params(params)? }, node })
+        Ok(Authorized { op: ToolOp { pin: pin.clone(), params: pin.resolved.resolve_params(params)?, credits: Vec::new() }, node })
     }
     /// Runs a pinned tool and records symbolic output identities for later frozen wires.
     pub(crate) fn invoke_tool(&mut self, op: Authorized<ToolOp>, control: &Arc<rustgis_analysis::control::Control>) -> CmdResult {
@@ -1666,7 +1692,21 @@ impl Session {
     }
     /// Copies the admitted tool authority without consulting its public name again.
     pub(crate) fn tool_continuation(&self, op: &Authorized<ToolOp>) -> Result<Continuation, String> {
-        self.continuation_for(op.node.clone())
+        Ok(Continuation { credits: op.op.credits.clone(), ..self.continuation_for(op.node.clone())? })
+    }
+    /// The credits of what a vector tool makes of the layers `node` reads (#5081): theirs, as the map
+    /// shows them now, each once. None for another tool.
+    fn inputs_credits(&self, node: &Node, params: &Value) -> Vec<String> {
+        let passes = |pin: &ToolPin| rustgis_analysis::passes_credits(pin.spec()) && rustgis_analysis::reads_layers(pin.spec().id, params);
+        if !matches!(&node.op, Op::Tool(pin) if passes(pin)) {
+            return Vec::new();
+        }
+        let layer = |target: &Target| match target {
+            Target::Layer { key, .. } => key.get(self),
+            Target::LayerInMap { map, id, instance, .. } => LayerKey { map: *map, id: *id, instance: *instance }.get(self),
+            _ => None,
+        };
+        rustgis_map::distinct_credits(node.targets.iter().filter_map(layer).flat_map(rustgis_map::Layer::credits_shown))
     }
     /// Own private identity snapshots cross workers; display copies never become authority.
     fn continuation_for(&self, node: Arc<Node>) -> Result<Continuation, String> {
@@ -1713,6 +1753,7 @@ impl Session {
             sources,
             time_sources: node_time_sources(&node),
             tables,
+            credits: Vec::new(),
             s3: reads.then(|| crate::render::rustgis_tiles::s3::account_identity().map(|identity| vec![identity])).transpose()?,
         })
     }
@@ -1759,6 +1800,13 @@ impl Session {
             s.resume(c, |s| s.run_plugin(op))?
         })
     }
+    /// Whether the executing command was admitted with a file effect. A raster job captures
+    /// this before leaving the command so a later memory decision cannot add that effect.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn admitted_file_effect(&self, command: &str) -> bool {
+        self.policy.nodes.last().is_some_and(|node| node.id() == command && node.effects.contains(super::Effect::Files))
+    }
+
     /// Applies the engine decision to non-command plugin host capabilities.
     pub(crate) fn host_effect(&self, effects: super::Effects, what: &'static str) -> Result<(), String> {
         let node = Node {

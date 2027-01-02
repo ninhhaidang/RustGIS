@@ -2,11 +2,17 @@
 
 #[path = "../common/mod.rs"]
 mod common;
+mod layout_scale_font;
 use common::raster_fixture::dem_b64;
 use common::*;
 use rustgis_engine::{Project, Session, sample};
 use serde_json::{Value, json};
 
+mod layout_documents;
+mod layout_export;
+mod publication_and_legend;
+
+mod layout_align;
 mod layout_bivariate;
 mod layout_chart_notices;
 mod layout_colorbar;
@@ -21,6 +27,7 @@ mod layout_extent_fill;
 mod layout_extents;
 mod layout_files;
 mod layout_frame_scale;
+mod layout_frame_selected;
 mod layout_frame_theme;
 mod layout_grid_halo;
 mod layout_grid_labels_outside;
@@ -30,6 +37,8 @@ mod layout_grid_type_steps;
 mod layout_halo_damage;
 mod layout_import_reads;
 mod layout_legend_class_details;
+/// Class details read from the fields of the layer (#5196).
+mod layout_legend_class_fields;
 mod layout_legend_counts;
 mod layout_legend_font;
 mod layout_legend_frame;
@@ -74,6 +83,7 @@ mod layout_scale_division;
 mod layout_scale_halo;
 mod layout_sections;
 mod layout_series_margin;
+mod layout_slid_labels;
 mod layout_table;
 mod layout_text_halo;
 mod layout_text_hatch;

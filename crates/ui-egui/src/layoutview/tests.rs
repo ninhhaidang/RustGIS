@@ -285,7 +285,7 @@ fn ink_reads_no_map_or_picture() {
     let reversed = FrameShape::Polygon(vec![(0.0, 0.0), (0.0, 1.0), (1.0, 0.0)]);
     assert_eq!(boxed(Box::new(map(full, reversed))), INK, "inside a polygon wound the other way");
     // A shape from a layer's polygons (#3457) is only placed as the frame is drawn: its box counts.
-    let shaped = FrameShape::Layer { layer: "Area".into(), filter: None, buffer: 0.0 };
+    let shaped = FrameShape::Layer { layer: "Area".into(), filter: None, buffer: 0.0, selected_only: false };
     assert_eq!(boxed(Box::new(map(corner, shaped))), INK, "a frame shaped by a layer, by its box");
     let hidden = |l: &mut Layout| {
         map(full, FrameShape::Rectangle)(l);
@@ -4032,6 +4032,7 @@ fn a_legends_class_has_a_patch_colour_and_a_reset() {
             min_size: 4.0,
             max_size: 16.0,
             scaling: Default::default(),
+            legend_values: Vec::new(),
         });
     }
     h.run_steps(2);
@@ -4045,21 +4046,26 @@ fn a_legends_class_has_a_patch_colour_and_a_reset() {
     }
 }
 
-/// A heat map's colour bar takes no patch (#5082), but a layer of the same name not drawn as one
-/// keeps its patch buttons, though the heat map comes first.
+/// The colour bar of a heat map (#5082) or bins takes no patch, but a layer of the same name not
+/// drawn as one keeps its patch buttons, though the other comes first.
 #[test]
-fn a_heat_map_leaves_its_namesake_its_patch_buttons() {
-    use egui_kittest::kittest::Queryable;
+fn a_heat_map_or_bins_leave_their_namesake_its_patch_buttons() {
     use rustgis_engine::map::effects::{Aggregation, HeatMap};
+    let bins = Aggregation::bins(true, 24.0);
+    leaves_its_namesake_its_patch_buttons(Aggregation { heat: Some(HeatMap::default()), ..bins.clone() });
+    leaves_its_namesake_its_patch_buttons(bins);
+}
+
+fn leaves_its_namesake_its_patch_buttons(aggregation: rustgis_engine::map::effects::Aggregation) {
+    use egui_kittest::kittest::Queryable;
     let (mut h, _, _) = legend_tree(0, json!({}));
     let layers = &mut h.state_mut().session.map_mut().layers;
-    let heat = Aggregation { heat: Some(HeatMap::default()), ..Aggregation::bins(true, 24.0) };
     assert_eq!(layers[0].name, "Cities");
-    layers[0].aggregation = Some(heat);
+    layers[0].aggregation = Some(aggregation);
     h.run_steps(2);
     h.get_by_label("Show the labels of Cities").click();
     h.run_steps(5);
-    assert!(h.query_by_label("Patch colour of Cities").is_none(), "a heat map alone has none");
+    assert!(h.query_by_label("Patch colour of Cities").is_none(), "a colour bar alone has none");
     let countries = h.state_mut().session.map_mut().layers.iter_mut().find(|l| l.name == "Countries").unwrap();
     countries.name = "Cities".into();
     let classes = rustgis_engine::render::layout::class_row_labels(countries);
@@ -5739,6 +5745,39 @@ fn the_layout_view_says_a_picture_drawn_as_a_grey_box_once() {
     }
     assert_eq!(said(&mut app), Vec::<String>::new());
     assert_eq!(app.layout.picture_warning, None);
+}
+
+/// A frame shaped by the selected features is drawn again as the selection changes, and says that it
+/// is drawn as its rectangle each time nothing is selected, once however often it is then drawn (#5083).
+#[test]
+fn a_frame_says_it_lost_its_shape_each_time_nothing_is_selected() {
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Shaped"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let frame = |e: &&rustgis_engine::map::layout::Element| matches!(e.kind, ElementKind::MapFrame { .. });
+    let id = app.session.project.layouts[li].elements.iter().find(frame).unwrap().id;
+    app.run("layout.update", json!({"element": id, "shape": {"layer": "Countries", "selectedOnly": true}})).unwrap();
+    let mark = app.session.notice_mark();
+    let said = |h: &egui_kittest::Harness<'_, RustGisApp>| {
+        let notices = h.state().session.notices_since(mark);
+        notices.iter().filter(|n| n.text.ends_with("no feature of 'Countries' is selected")).count()
+    };
+    let mut h = format_harness(app);
+    h.run_steps(3);
+    assert_eq!(said(&h), 1);
+    for times in [2, 3] {
+        h.state_mut().layout.zoom += 0.5;
+        h.run_steps(3);
+        assert_eq!(said(&h), times - 1, "not said again for the same page");
+        let before = h.state().layout.key;
+        h.state_mut().run("select.byAttributes", json!({"layer": "Countries", "where": "NAME = 'Brazil'"})).unwrap();
+        h.run_steps(3);
+        assert_ne!(h.state().layout.key, before, "drawn again");
+        assert_eq!(said(&h), times - 1);
+        h.state_mut().run("select.clear", json!({})).unwrap();
+        h.run_steps(3);
+        assert_eq!(said(&h), times);
+    }
 }
 
 /// The layout view checks its pictures once a layout and revision: a zoom draws the page again

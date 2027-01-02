@@ -3495,6 +3495,7 @@ pub(crate) mod tests {
             z_adjust: None,
             tones: None,
             rock_hachures: None,
+            stops: None,
         }
     }
 
@@ -3795,6 +3796,7 @@ pub(crate) mod tests {
                 z_adjust: None,
                 tones: None,
                 rock_hachures: None,
+                stops: None,
             };
             style.resampling = Resampling::Nearest;
             let mut pm = Pixmap::new(1, 1).unwrap();
@@ -4120,6 +4122,7 @@ pub(crate) mod tests {
                 z_adjust: None,
                 tones: None,
                 rock_hachures: None,
+                stops: None,
             };
             style.resampling = Resampling::Nearest;
             let view = View {
@@ -4188,6 +4191,7 @@ pub(crate) mod tests {
                 z_adjust: None,
                 tones: None,
                 rock_hachures: None,
+                stops: None,
             };
             style.resampling = Resampling::Nearest;
             let view = View {
@@ -4722,6 +4726,7 @@ pub(crate) mod tests {
             z_adjust: None,
             tones: None,
             rock_hachures: None,
+            stops: None,
         };
         style.resampling = resampling;
         let view = View {

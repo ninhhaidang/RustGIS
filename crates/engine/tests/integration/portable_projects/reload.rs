@@ -334,7 +334,7 @@ fn reload_reopens_fgb_preserving_presentation_and_resets_feature_state_with_undo
     layer.labels.enabled = true;
     layer.labels.default.field = "rank".into();
     layer.labels.default.size = 17.0;
-    layer.labels.default.moved.push(MovedLabel { id: fid, at: [12.0, 34.0] });
+    layer.labels.default.moved.push(MovedLabel { id: fid, at: [12.0, 34.0], line: None });
     layer.selection = vec![0];
     let renderer = serde_json::to_value(&layer.renderer).unwrap();
     let mut labels = layer.labels.clone();
@@ -1576,7 +1576,7 @@ fn project_open_says_saved_source_opening_notes_and_clean_sources_say_nothing() 
     .unwrap();
     let handle = rustgis_engine::data::source::open_path(&path, None).unwrap();
     let source = SourceLayer::from_path(path.to_str().unwrap(), None, handle);
-    assert!(source.info().unwrap().notes.iter().any(|note| note.contains("1 features had unreadable geometry")));
+    assert!(source.info().unwrap().notes.iter().any(|note| note.contains("1 feature had unreadable geometry")));
     let clean_path = f.file("clean.geojson");
     std::fs::write(
         &clean_path,
@@ -1603,13 +1603,9 @@ fn project_open_says_saved_source_opening_notes_and_clean_sources_say_nothing() 
     let mark = reopened.notice_mark();
     reopened.run("project.open", &json!({"path": project})).unwrap();
     let notes = &reopened.map().layer(id).unwrap().source.as_ref().unwrap().info().unwrap().notes;
-    assert!(notes.iter().any(|note| note.contains("1 features had unreadable geometry")));
+    assert!(notes.iter().any(|note| note.contains("1 feature had unreadable geometry")));
     let notices = reopened.notices_since(mark);
-    assert_eq!(
-        notices.iter().filter(|notice| notice.text.contains("Survey: 1 features had unreadable geometry")).count(),
-        1,
-        "{notices:?}"
-    );
+    assert_eq!(notices.iter().filter(|notice| notice.text.contains("Survey: 1 feature had unreadable geometry")).count(), 1, "{notices:?}");
     assert!(!notices.iter().any(|notice| notice.text.contains("Clean:")), "{notices:?}");
     assert_eq!(first_point(&loaded(&reopened, id)), Coord::new(8.0, 48.0));
     assert_eq!(first_point(&loaded(&reopened, clean_id)), Coord::new(9.0, 49.0));
@@ -1619,7 +1615,7 @@ fn project_open_says_saved_source_opening_notes_and_clean_sources_say_nothing() 
     reopened.run("layer.reloadData", &json!({"layer": id})).unwrap();
     let reload_notices = reopened.notices_since(reload_mark);
     assert_eq!(
-        reload_notices.iter().filter(|notice| notice.text.contains("Survey: 1 features had unreadable geometry")).count(),
+        reload_notices.iter().filter(|notice| notice.text.contains("Survey: 1 feature had unreadable geometry")).count(),
         1,
         "reload: {reload_notices:?}"
     );
@@ -1630,7 +1626,7 @@ fn project_open_says_saved_source_opening_notes_and_clean_sources_say_nothing() 
         imported.run(cmd, &json!({"path": file})).unwrap();
         let notices = imported.notices_since(mark);
         assert_eq!(
-            notices.iter().filter(|notice| notice.text.contains("Survey: 1 features had unreadable geometry")).count(),
+            notices.iter().filter(|notice| notice.text.contains("Survey: 1 feature had unreadable geometry")).count(),
             1,
             "{cmd}: {notices:?}"
         );

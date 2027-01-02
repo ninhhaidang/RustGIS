@@ -161,7 +161,7 @@ fn a_label_moved_by_hand_or_shown_over_others_is_not_stacked() {
     obstacle(&mut m, at(&v, end), 4.0);
     let layer = m.layer_mut(id).unwrap();
     let feature = layer.dataset.features.first().unwrap().id;
-    layer.labels.default.moved = vec![rustgis_map::symbology::MovedLabel { id: feature, at: [here.x, here.y] }];
+    layer.labels.default.moved = vec![rustgis_map::symbology::MovedLabel { id: feature, at: [here.x, here.y], line: None }];
     assert_eq!(placed(&mut m, &v, NAME).unwrap().text, NAME, "moved by hand");
     class(&mut m, id).moved.clear();
     class(&mut m, id).show_all = true;

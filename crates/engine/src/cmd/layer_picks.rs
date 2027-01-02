@@ -103,7 +103,9 @@ fn members(p: &Value, path: &str) -> Result<Vec<Member>, String> {
             template.remove("name");
         }
         // Said ignored once, of the file ([`add`]), not again for each layer.
-        template.remove("undef");
+        for k in ["undef", "variable", "index"] {
+            template.remove(k);
+        }
         if !super::layer::takes_dbf_encoding(path) {
             template.remove("encoding");
         }

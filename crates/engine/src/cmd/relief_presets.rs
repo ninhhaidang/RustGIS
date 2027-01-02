@@ -3,7 +3,8 @@
 //! ambient, balanced light, aerial perspective, terrain type, flat-area detail, generalisation,
 //! texture shading, adapted light, coloured light, rock and rock hachures), not the colour ramp,
 //! stretch or resampling: the ramp belongs to the data and the map's purpose, the light to the
-//! terrain, so one preset serves many maps. A few come built in ([`BUILT_IN`]); those the user saves
+//! terrain, so one preset serves many maps. Colours at fixed values (`stops`, #4002) are kept with
+//! it when the relief saved has them, as they are the same on any elevation model. A few come built in ([`BUILT_IN`]); those the user saves
 //! are kept with the app's preferences (`Session::relief_presets`), not the project, which holds
 //! only the values applied. A preset is `raster.symbology`'s keys for a Shaded Relief, so a setting
 //! a later RustGIS adds joins them without a new format; one this version doesn't know is kept, and
@@ -12,6 +13,7 @@
 use serde_json::{Map, Value, json};
 
 use super::ps;
+use crate::notice_text::NoticeText;
 use crate::{CmdResult, CommandSpec as C, Session};
 use rustgis_map::raster::RasterRenderer;
 
@@ -42,6 +44,10 @@ const LIGHT_DEFAULTS: &[(&str, fn() -> Value)] = &[
     ("rock", || json!(false)),
     ("rockHachures", || json!(false)),
 ];
+
+/// The keys a preset holds beside [`LIGHT_DEFAULTS`], only when its relief has them (#4002): the
+/// layer's own colours stay under a preset without.
+const COLOR_KEYS: [&str; 2] = ["stops", "stepped"];
 
 /// The presets that come built in: id, label, and the settings they give (the rest at
 /// [`LIGHT_DEFAULTS`]). Values as first chosen; tests on real DEMs may tune them.
@@ -75,7 +81,7 @@ pub fn commands() -> Vec<C> {
     vec![
         C::new("raster.reliefPreset", "Relief Preset", "Style › Rendering", apply).roles(&[]).effects(crate::policy::Effects::NONE)
             .when(super::raster::need_raster)
-            .params(r##"{"layer"?, "preset": "a preset's name: one built in (\"classic\", today's defaults; \"alpine\", low sun, strong shadows, rock; \"plain\", high Z factor, balanced, flat-area detail; \"softPrint\", light shadows, high ambient; \"rollingHills\", for seas of convex hills in the humid tropics; \"coastalEscarpment\", for a coastal plain under a steep range) or one saved with raster.saveReliefPreset (the layer becomes a Shaded Relief lit by the preset's sun, Z factor, cast shadows, sky, fill light, ambient, balanced light, aerial perspective, terrain type, flat-area detail, generalisation, texture shading, light adapted to the landforms, coloured light, rock and rock hachures, each one the preset leaves out at its default; its band, colour ramp (a qualitative one gives a grey relief) and resampling are kept, and an existing Shaded Relief's stretch; a layer drawn otherwise takes raster.symbology's stretch for a new relief)", "settings"?: "the preset's settings as an object, used in place of the named preset's (a recorded step holds them, so a replay doesn't depend on the presets saved where it runs)"}"##),
+            .params(r##"{"layer"?, "preset": "a preset's name: one built in (\"classic\", today's defaults; \"alpine\", low sun, strong shadows, rock; \"plain\", high Z factor, balanced, flat-area detail; \"softPrint\", light shadows, high ambient; \"rollingHills\", for seas of convex hills in the humid tropics; \"coastalEscarpment\", for a coastal plain under a steep range) or one saved with raster.saveReliefPreset (the layer becomes a Shaded Relief lit by the preset's sun, Z factor, cast shadows, sky, fill light, ambient, balanced light, aerial perspective, terrain type, flat-area detail, generalisation, texture shading, light adapted to the landforms, coloured light, rock and rock hachures, each one the preset leaves out at its default; its band, colour ramp (a qualitative one gives a grey relief), colours at fixed values (\"stops\", unless the preset holds its own) and resampling are kept, and an existing Shaded Relief's stretch; a layer drawn otherwise takes raster.symbology's stretch for a new relief)", "settings"?: "the preset's settings as an object, used in place of the named preset's (a recorded step holds them, so a replay doesn't depend on the presets saved where it runs)"}"##),
         C::new("raster.saveReliefPreset", "Save Relief Preset", "Style › Rendering", save).roles(&[]).effects(crate::policy::Effects::NONE).param_effects(|p| {
             if ["save", "remove"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null())) {
                 crate::policy::Effects::NONE.with(crate::policy::Effect::Reserved)
@@ -84,7 +90,7 @@ pub fn commands() -> Vec<C> {
             }
         })
             .view()
-            .params(r##"{"layer"?, "save"?: "a name (1 to 40 characters, not a built-in preset's) to save the Shaded Relief layer's light under, with the app's preferences (at most 50; one saved under it already, case aside, is replaced)", "remove"?: "a saved preset's name, to remove it"}"##),
+            .params(r##"{"layer"?, "save"?: "a name (1 to 40 characters, not a built-in preset's) to save the Shaded Relief layer's light, and its \"stops\" when it has them, under, with the app's preferences (at most 50; one saved under it already, case aside, is replaced)", "remove"?: "a saved preset's name, to remove it"}"##),
     ]
 }
 
@@ -163,6 +169,9 @@ fn foreign_keys(settings: Option<&Value>) -> Vec<String> {
                 })
                 .map(|(ik, _)| format!("{k}.{ik}"))
                 .collect(),
+            _ if COLOR_KEYS.contains(&k.as_str()) && super::raster::color_stops(settings.unwrap_or(&Value::Null), None).is_ok() => {
+                Vec::new()
+            }
             _ if !LIGHT_DEFAULTS.iter().any(|(d, _)| d == k) || unreadable_value(k, v) => vec![k.clone()],
             _ => Vec::new(),
         })
@@ -316,14 +325,29 @@ fn apply(s: &mut Session, p: &Value) -> CmdResult {
     let had_tones = matches!(renderer, Some(RasterRenderer::ShadedRelief { tones: Some(_), .. }));
     let own = renderer.as_ref().and_then(RasterRenderer::ramp);
     let ramp = own.clone().filter(|r| !r.is_qualitative());
-    // A qualitative ramp left for grey is said, and named in the answer.
-    let greyed = own
-        .filter(|r| r.is_qualitative())
-        .map(|r| format!("the qualitative colour ramp \"{}\" can't colour heights, so the relief is grey", r.name()));
     if let Some(b) = renderer.as_ref().and_then(|r| r.bands().first().copied()) {
         params.insert("band".into(), json!(b + 1));
     }
-    params.insert("grey".into(), json!(true));
+    // The preset's colours at fixed values, or else the layer's own (#4002).
+    let own_stops = renderer.as_ref().and_then(RasterRenderer::stops).cloned();
+    let given =
+        super::raster::color_stops(&Value::Object(settings.clone()), None).map_err(|e| format!("relief preset \"{label}\": {e}"))?;
+    let stops_replaced = given.is_some() && own_stops.is_some() && given != own_stops;
+    let stops = given.or(own_stops);
+    match &stops {
+        Some(stops) => {
+            params.insert("stops".into(), super::raster::stops_json(stops));
+            params.insert("stepped".into(), json!(stops.stepped()));
+        }
+        None => {
+            params.insert("grey".into(), json!(true));
+        }
+    }
+    // A qualitative ramp left for grey is said, and named in the answer.
+    let greyed = own
+        .as_ref()
+        .filter(|r| r.is_qualitative() && stops.is_none())
+        .map(|r| format!("the qualitative colour ramp \"{}\" can't colour heights, so the relief is grey", r.name()));
     let mut unknown: Vec<String> = Vec::new();
     for (key, default) in LIGHT_DEFAULTS {
         let value = settings.get(*key).filter(|v| !v.is_null()).cloned().unwrap_or_else(default);
@@ -372,23 +396,35 @@ fn apply(s: &mut Session, p: &Value) -> CmdResult {
         };
         params.insert((*key).to_string(), value);
     }
-    unknown.splice(0..0, settings.keys().filter(|k| !LIGHT_DEFAULTS.iter().any(|(d, _)| d == k)).cloned());
+    let known = |k: &str| LIGHT_DEFAULTS.iter().any(|(d, _)| *d == k) || COLOR_KEYS.contains(&k);
+    unknown.splice(0..0, settings.keys().filter(|k| !known(k)).cloned());
     // A layer's own ramp stays (a preset is the light alone), and tones colour a relief that has
     // none: they are left out, and said, so the layer isn't left with both (#3997).
-    let tones_left_out = ramp.is_some() && params.get("tones").is_some_and(|v| !v.is_null());
+    let tones_left_out = (ramp.is_some() || stops.is_some()) && params.get("tones").is_some_and(|v| !v.is_null());
     if tones_left_out {
         params.insert("tones".into(), Value::Null);
     }
-    // A preset's light color takes the tones too, which `raster.symbology` says itself.
+    // A preset's light color or stops take the tones too, which `raster.symbology` says itself.
     let light_color = ["sunColor", "shadowColor"].iter().any(|k| params.get(*k).is_some_and(|v| !v.is_null()));
+    let colored = light_color || stops.is_some();
     super::raster::symbology(s, &Value::Object(params))?;
     if let Some(rl) = s.map_mut().layer_mut(id).and_then(|l| l.raster.as_mut()) {
         if let RasterRenderer::ShadedRelief { ramp: kept, .. } = &mut rl.style.renderer {
-            *kept = ramp;
+            // Under stops, a relief's own ramp waits whatever it is.
+            *kept = if stops.is_some() && was_relief { own } else { ramp.clone() };
         }
         if let Some(stretch) = stretch.filter(|_| was_relief) {
             rl.style.stretch = stretch;
         }
+    }
+    if stops_replaced {
+        s.notify_loss(
+            rustgis_data::loss::LossCode::DroppedColorStops,
+            NoticeText::format(
+                "relief preset \"{label}\": the layer's colors at fixed values were replaced by the preset's",
+                [("label", label.to_string().into())],
+            ),
+        );
     }
     // The light applied lacks them: a loss, with its code, though the preset keeps them.
     if !unknown.is_empty() {
@@ -406,7 +442,7 @@ fn apply(s: &mut Session, p: &Value) -> CmdResult {
         .layer(id)
         .and_then(|l| l.raster.as_ref())
         .is_some_and(|rl| matches!(rl.style.renderer, RasterRenderer::ShadedRelief { tones: Some(_), .. }));
-    if had_tones && !has_tones && !light_color {
+    if had_tones && !has_tones && !colored {
         s.notify_loss(
             rustgis_data::loss::LossCode::DroppedReliefColor,
             format!("relief preset \"{label}\": the layer's tones were removed, as the preset holds none").into(),
@@ -415,7 +451,13 @@ fn apply(s: &mut Session, p: &Value) -> CmdResult {
     if tones_left_out {
         s.notify_loss(
             rustgis_data::loss::LossCode::DroppedReliefColor,
-            format!("relief preset \"{label}\": its tones were left out, as the layer has a color ramp that colors the relief").into(),
+            NoticeText::format(
+                match stops {
+                    Some(_) => "relief preset \"{label}\": its tones were left out, as the layer has color stops that color the relief",
+                    None => "relief preset \"{label}\": its tones were left out, as the layer has a color ramp that colors the relief",
+                },
+                [("label", label.to_string().into())],
+            ),
         );
     }
     if let Some(said) = &greyed {
@@ -459,6 +501,7 @@ pub fn preset_of(renderer: &RasterRenderer) -> Option<Map<String, Value>> {
         z_adjust,
         tones,
         rock_hachures,
+        stops,
         // Every field named, so one a later change adds isn't left out of presets unnoticed. The
         // band and ramp belong to the data, not the light.
         band: _,
@@ -503,6 +546,10 @@ pub fn preset_of(renderer: &RasterRenderer) -> Option<Map<String, Value>> {
         ),
     );
     m.insert("rock".into(), rock.map_or(json!(false), |r| json!({"from": r.from, "to": r.to, "color": r.color.hex()})));
+    if let Some(stops) = stops {
+        m.insert("stops".into(), super::raster::stops_json(stops));
+        m.insert("stepped".into(), json!(stops.stepped()));
+    }
     Some(m)
 }
 

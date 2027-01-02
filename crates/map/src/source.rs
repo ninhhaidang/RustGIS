@@ -11,6 +11,7 @@
 //! each read fetch what they need off the frame (desktop and browser alike), the read landing
 //! when its bytes have.
 
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -62,7 +63,8 @@ const READ_NOTE_KINDS: usize = 32;
 /// read of another sample) is the same kind. A count is a number that starts the note or a clause
 /// (after `: `, `, `, `; ` or `(`) and is followed by a space, as notes put their counts ("3 of the
 /// shapes read …", "so far, 2 values …"). Any other number (an EPSG code, a column's place, a
-/// count written mid-clause) is kept, so notes that differ in it are kinds of their own.
+/// count written mid-clause) is kept, so notes that differ in it are kinds of their own. The
+/// unreadable geometry notice changes the noun with the count, so both forms share a kind.
 fn note_kind(note: &str) -> String {
     let mut kind = String::with_capacity(note.len());
     let mut rest = note;
@@ -73,8 +75,13 @@ fn note_kind(note: &str) -> String {
         // A run of digits is whole, so only the note's first can have nothing before it.
         let opens = (kind.is_empty() && before.is_empty()) || [": ", ", ", "; ", "("].iter().any(|p| before.ends_with(p));
         kind.push_str(before);
-        kind.push_str(if opens && after.starts_with(' ') { "#" } else { digits });
-        rest = after;
+        if opens && let Some(tail) = after.strip_prefix(" features had unreadable geometry") {
+            kind.push_str("# feature had unreadable geometry");
+            rest = tail;
+        } else {
+            kind.push_str(if opens && after.starts_with(' ') { "#" } else { digits });
+            rest = after;
+        }
     }
     kind.push_str(rest);
     kind
@@ -540,6 +547,17 @@ pub struct GpkgEdit {
     pub limit: usize,
     /// Every column's stored fingerprint and the loaded feature's hash, by key.
     pub versions: Versions,
+    /// The keys of the loaded rows whose stored geometry holds more than the feature does: parts that
+    /// weren't read, or a curve. Missing in a project means unknown until Discard Edits reloads the rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_whole: Option<Arc<BTreeSet<u64>>>,
+}
+
+impl GpkgEdit {
+    /// Whether the table may hold more of the feature `id` than the layer does.
+    pub fn may_hold_more(&self, id: u64) -> bool {
+        self.not_whole.as_ref().map_or_else(|| self.versions.get(id).is_some(), |keys| keys.contains(&id))
+    }
 }
 
 /// FNV-1a's starting value.
@@ -741,6 +759,25 @@ pub fn versions_of<'a>(
             seen.insert(id).then(|| (id, RowVersion { version, hash: row_hash(f) }))
         })
         .collect()
+}
+
+/// [`GpkgEdit::not_whole`] after a save, of the rows in the new baseline `now`: as the save read each
+/// one back, else as `before` has it.
+pub fn not_whole_after(
+    before: Option<&Arc<BTreeSet<u64>>>,
+    now: &Versions,
+    saved: &rustgis_data::source::edits::Saved,
+) -> Option<Arc<BTreeSet<u64>>> {
+    let mut keys = BTreeSet::clone(before?);
+    for &(key, more) in &saved.not_whole {
+        if more {
+            keys.insert(key)
+        } else {
+            keys.remove(&key)
+        };
+    }
+    keys.retain(|key| now.get(*key).is_some());
+    Some(keys.into())
 }
 
 /// A MySQL or MariaDB table a layer reads live.
@@ -5785,6 +5822,14 @@ mod tests {
         let expected = [&notes[0], &notes[2], &notes[4], &notes[5], &notes[6], &notes[7], &notes[8], &notes[9]];
         assert_eq!(said.iter().collect::<Vec<_>>(), expected);
         assert_eq!(super::note_kind("12 of 40 read; 3 left"), "# of 40 read; # left");
+
+        use rustgis_data::loss::{LossCode, Note};
+        let single = Note::loss(LossCode::DroppedFeature, "1 feature had unreadable geometry");
+        let multiple = Note::loss(LossCode::DroppedFeature, "2 features had unreadable geometry");
+        let older_single = Note::loss(LossCode::DroppedFeature, "1 features had unreadable geometry");
+        let mut source = super::SourceLayer::default();
+        source.saw_read_notes(&[single.clone(), multiple, older_single]);
+        assert_eq!(source.take_read_notes(), [single], "count and singular/plural grammar stay one note kind");
     }
 
     /// A layer brought back by undo keeps what its live opening said; another opening keeps its own.
@@ -6225,6 +6270,17 @@ mod tests {
         // A copy (an undo snapshot) shares the versions.
         let copy = edit.clone();
         assert!(std::sync::Arc::ptr_eq(&copy.versions.0, &edit.versions.0));
+    }
+
+    #[test]
+    fn a_save_updates_the_list_of_rows_loaded_in_part() {
+        let now = [2, 3, 4].map(|key| (key, super::RowVersion { version: 1, hash: 0 })).into_iter().collect();
+        // Row 1 is deleted, row 2 isn't read back, row 3 is whole and row 4 isn't.
+        let saved = rustgis_data::source::edits::Saved { not_whole: vec![(3, false), (4, true)], ..Default::default() };
+        let before = std::sync::Arc::new([1, 2, 3].into());
+        let after = |before| super::not_whole_after(before, &now, &saved);
+        assert_eq!(after(Some(&before)), Some(std::sync::Arc::new([2, 4].into())));
+        assert_eq!(after(None), None);
     }
 
     /// The hash is FNV-1a over the row's JSON, the same as the projects saved with it hold.

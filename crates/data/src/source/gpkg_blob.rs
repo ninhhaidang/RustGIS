@@ -4,6 +4,14 @@
 use crate::FieldType;
 use rustgis_geom::Extent;
 
+/// `error` with the row of the table it is about.
+pub(super) fn at_row(key: i64, error: crate::DataError) -> crate::DataError {
+    match error {
+        crate::DataError::Format(why) => crate::DataError::Format(format!("row {key}: {why}")),
+        error => error,
+    }
+}
+
 /// A GeoPackage geometry blob flagged empty: valid, with nothing to draw.
 pub(crate) fn is_empty_blob(b: &[u8]) -> bool {
     b.starts_with(b"GP") && b.get(3).is_some_and(|f| f & 0b1_0000 != 0)

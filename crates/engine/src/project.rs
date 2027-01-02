@@ -13,6 +13,7 @@ use crate::render::rustgis_tiles::address::Reach;
 
 #[path = "project_capabilities.rs"]
 pub(crate) mod capabilities;
+pub mod capability_list;
 #[path = "project_label_losses.rs"]
 pub(crate) mod label_losses;
 pub(crate) use capabilities::{
@@ -55,12 +56,14 @@ pub fn opens_as_project(name: &str) -> bool {
 }
 
 /// The command that opens a file given by its path, as the desktop app's command line and a file
-/// dropped on its window do: native projects replace it, GeoLibre projects import a map, a
+/// dropped on its window do: native projects replace it, GeoLibre and ArcGIS Pro files import a map, a
 /// Photoshop curves file (`.acv`, any case) is the selected raster's tone curve, as Tone Curve's
 /// Open… and the browser's item list read it, and other files are added as data.
 pub fn open_command(path: &str) -> &'static str {
     if rustgis_map::geolibre::is_project_file(path) {
         "project.importGeolibre"
+    } else if rustgis_map::cim::is_file(path) {
+        "project.importArcgisPro"
     } else if opens_as_project(path) {
         "project.open"
     } else if path.trim().to_ascii_lowercase().ends_with(".acv") {
@@ -81,228 +84,13 @@ pub const FORMAT: u32 = 2;
 pub const READ_FORMAT: u32 = 2;
 /// The saved additions this RustGIS understands. Writers require only capabilities used by
 /// their payload, so a format-2 reader without them refuses instead of discarding their fields.
-pub const CAPABILITIES: &[&str] = &[
-    "terrain-block",
-    "terrain-block-shape",
-    "terrain-block-polygon",
-    "terrain-water",
-    "terrain-water-shore",
-    "terrain-block-water",
-    "terrain-block-water-bed",
-    "terrain-block-walls-layer",
-    "terrain-block-walls-top",
-    "shaded-relief-effects",
-    "normalized-legend-urls",
-    "tile-style-file",
-    "field-origin",
-    "slope-percent",
-    "terrain-method",
-    "terrain-edges",
-    "shaded-relief-light",
-    "table-export-order",
-    "tabulate-intersection-unit",
-    "tabulate-intersection-empty-zones",
-    "layout-element-background",
-    SIZE_BY_CAPABILITY,
-    "picture-markers",
-    crate::cmd::group_file::LAYER_GROUP,
-    "graticule-mgrs",
-    "graticule-on-top",
-    "graticule-color",
-    "snapping-modes",
-    "raster-shared-files",
-    "ascii-grid-crs",
-    "geotiff-crs",
-    "grads-undef-kept",
-    "layout-element-ink",
-    "layout-element-wrap",
-    "layout-text-block",
-    "layout-text-justify",
-    "layout-text-polygon",
-    "layout-text-markup",
-    "layout-text-literal",
-    "layout-curved-lines",
-    "layout-chart-data",
-    "layout-chart-look",
-    "layout-chart-classes",
-    "layout-chart-stack",
-    "layout-chart-facing",
-    "layout-chart-outline",
-    "layout-chart-treemap",
-    "layout-chart-percent",
-    "layout-chart-range",
-    "layout-table-look",
-    "layout-table-rows",
-    "layout-table-in-frame",
-    "layout-colorbar-labels",
-    "layout-colorbar-classes",
-    "layout-north-arrow-font",
-    "layout-scale-bar-font",
-    "layout-scale-bar-halo",
-    "layout-north-arrow-halo",
-    "layout-north-arrow-svg",
-    "layout-text-halo",
-    "layout-text-outline",
-    "layout-text-hatch",
-    "layout-legend-halo",
-    "layout-scale-bar-division-value",
-    "layout-element-rotation",
-    "layout-grid-halo",
-    "layout-grid-labels-outside",
-    "layout-grid-step-y",
-    "layout-multi-grid",
-    "field-generation",
-    "field-package",
-    FIELD_CONFLICTS,
-    "offline-map-area-id",
-    "crs-wkt",
-    "zarr-window",
-    "grib-rows-source",
-    "blank-paper",
-    "blank-paper-white",
-    "layout-frame-border",
-    "layout-section",
-    "layout-profile",
-    "layout-section-line",
-    "layout-profile-fills",
-    "layout-section-scale",
-    "layout-section-points",
-    "layout-profile-highlight",
-    "layout-bivariate",
-    "layout-bivariate-shares",
-    NATIVE_COORDINATES,
-    CRS_BLOCK,
-    POLYGON_ON_LEFT,
-    FEATURE_HEIGHTS,
-    ENGINEERING_CRS,
-    "layout-text-size",
-    "layout-legend-fit",
-    "layout-legend-class-labels",
-    "layout-legend-hidden-classes",
-    "layout-legend-headings",
-    "layout-legend-class-titles",
-    "layout-legend-class-texts",
-    "layout-legend-patches",
-    "layout-legend-counts",
-    "layout-legend-subtitle",
-    "layout-legend-patch-size",
-    "layout-legend-patch-shape",
-    "layout-legend-line-patch",
-    "layout-legend-scaling",
-    "layout-legend-wrap",
-    "layout-legend-font",
-    "layout-legend-level-style",
-    "layout-legend-level-size",
-    "layout-legend-nested-sizes",
-    "layout-extent-indicators",
-    "layout-extent-numbers",
-    "layout-map-graticule",
-    "layout-frame-theme",
-    "layout-extent-fill",
-    "layout-frame-layer-shape",
-    "layout-frame-shape-buffer",
-    "layout-legend-order",
-    "layout-legend-column-breaks",
-    "layout-legend-one-row",
-    "layout-picture-source",
-    DBF_ENCODING,
-    FIELD_TIME_ZONE,
-    LIDAR_CRS_OVERRIDE,
-    PARQUET_COLUMNS,
-    PARQUET_CRS_OVERRIDE,
-    PARQUET_GEOMETRY_COLUMN,
-    "layout-scale-bar-details",
-    "label-guide",
-    "label-weight",
-    PROJECT_CRS,
-    "dggs-system",
-    "raster-pmtiles-format",
-    "model-layer-lists",
-    "label-clearance",
-    "svg-markers",
-    "label-duplicates",
-    "label-stack",
-    "label-shrink",
-    "label-overrun",
-    "label-repel",
-    "label-repel-breaks",
-    "label-callout-from",
-    "label-priority",
-    "label-callout-line",
-    "layer-raster-mask",
-    "layer-shadow",
-    "layer-glow",
-    "layer-tone",
-    "layer-tone-mask",
-    "layer-joins",
-    "layer-credit",
-    "add-data-credit",
-    ATTENTION_EXCLUSIONS,
-    "unique-keep-order",
-    UNIQUE_HEADING,
-    CLASSES_OFF,
-    FILL_LEVELS,
-    LINE_ARROWS,
-    LINE_GRADIENTS,
-    "tile-resampling",
-    "tile-source-style",
-    "pmtiles-flavour",
-    "raster-mosaic-operator",
-    "tile-mask",
-    "earth-engine-source",
-    "earth-engine-composite",
-    "layout-page-color",
-    "layout-day-first-date",
-    "layout-publication-language",
-    "layout-publication-scale",
-    "layout-publication-locator-map",
-    "layout-text-statistics",
-    "layout-publication-parts",
-    "layout-publication-legend",
-    "shaded-relief-shadow-softness",
-    "shaded-relief-aerial",
-    "shaded-relief-terrain-type",
-    "shaded-relief-flats",
-    "layout-publication-crs",
-    "shaded-relief-generalize",
-    "shaded-relief-texture",
-    "shaded-relief-rock-hachures",
-    PROJECT_OPEN_LAYOUT,
-    "label-obstacles",
-    LINE_WIDTH_BY_CAPABILITY,
-    "shaded-relief-light-color",
-    "raster-tone-curve",
-    "shaded-relief-adapt",
-    HEAT_MAP,
-    "raster-relief-preset",
-    "raster-scaled",
-    "tile-public-dates",
-    "scan-exif",
-    "scan-fit",
-    "scan-turn",
-    POINT_CLUSTERS,
-    FEATURES_MERGED,
-    POLYGONS_INVERTED,
-    "layout-element-anchor",
-    POINT_DISPLACEMENT,
-    DISPLACEMENT_CENTRE_OUTLINE,
-    SHARED_ITEM_REMOTE,
-    SHARED_ITEM_MAP,
-    "raster-class-style",
-    "raster-classify-manual",
-    "layout-element-shadow",
-    "layout-ellipse-shadow",
-    FRAME_PICTURE_TEXT_SHADOW,
-    KEYFRAME_TURN,
-    "shaded-relief-z-scaling",
-    EMPTY_GROUP_ORDER,
-    MAP_THEMES,
-    TABLE_DEFINITION_QUERY,
-    "shaded-relief-tones",
-    "layout-picture-clip",
-    BLEND_ADD,
-    FEATURE_BLEND,
-];
+/// [`capability_list`] says what needs each.
+pub const CAPABILITIES: &[&str] = &capability_list::NAMES;
+/// A layer or tile layer blended with Soft Light, Hard Light, Color or Luminosity
+/// (`Blend::is_tones`, #3998): an older reader doesn't know the mode, so it can't read the layer.
+pub(crate) const BLEND_TONES: &str = "blend-tones";
+/// A raster coloured at fixed values (#4002).
+pub(crate) const RASTER_COLOR_STOPS: &str = "raster-color-stops";
 /// A layer whose features blend with each other (`Layer::feature_blend`, #2521): an older reader
 /// would draw them over one another and save the project again without it.
 pub(crate) const FEATURE_BLEND: &str = "feature-blend";
@@ -312,6 +100,12 @@ pub(crate) const BLEND_ADD: &str = "blend-add";
 /// A standalone table with a definition query (`Table::definition_query`, #4075): an older reader
 /// would open the table without it and save the project again without the query.
 pub(crate) const TABLE_DEFINITION_QUERY: &str = "table-definition-query";
+/// A saved `select.byAttributes` given a standalone table (`"table"`, #4602): an older reader would
+/// ignore it and select in a layer.
+pub(crate) const SELECT_TABLE: &str = "select-table";
+/// A saved `edit.delete` given a standalone table (`"table"`, #6501): an older reader would ignore
+/// it and delete the selected features.
+pub(crate) const DELETE_TABLE_ROWS: &str = "delete-table-rows";
 /// A soft shadow on a layout map frame, picture or text with a background (`Element::shadow`,
 /// #3458): an older reader whose rectangles and ellipses alone cast one would drop it on load and
 /// save the layout without it.
@@ -384,6 +178,10 @@ pub(crate) const LINE_ARROWS: &str = "line-arrows";
 /// A line stroke that keeps a gradient along its line (`LineStroke::gradient`, #2524): an older
 /// reader would draw the stroke in one colour and save the project without the gradient.
 pub(crate) const LINE_GRADIENTS: &str = "line-gradients";
+/// A line layer whose gradients take a colour from an expression (`SymbolBy::gradient_from`,
+/// `gradient_to`, #2524): an older reader would draw every feature in the stroke's own two colours
+/// and save the project without the expressions.
+pub(crate) const LINE_GRADIENT_EXPRESSIONS: &str = "line-gradient-expressions";
 /// A point layer drawn displaced (`Aggregation::displacement`, #882 piece 8c): an older reader
 /// would draw it as bins and save it so.
 pub(crate) const POINT_DISPLACEMENT: &str = "point-displacement";
@@ -397,6 +195,10 @@ pub(crate) const SHARED_ITEM_REMOTE: &str = "shared-item-remote";
 /// (`RemoteItem::datasets`). An older reader would save the project without them, and a layer that
 /// later takes an earlier one's id would replace its dataset.
 pub(crate) const SHARED_ITEM_MAP: &str = "shared-item-map";
+/// A layer listing rows its GeoPackage holds more of than it does, curves or parts that weren't loaded
+/// (`GpkgEdit::not_whole`, #6170): an older reader would merge or cut them without the list, and its next
+/// save to the table would delete the only copy of the curves.
+pub(crate) const GPKG_NOT_WHOLE: &str = "gpkg-not-whole";
 /// A layer or table keeping the explicit encoding used to read its dBASE text.
 pub(crate) const DBF_ENCODING: &str = "dbf-encoding";
 /// A date-time field with a time zone set (`Field::zone`, #1994): an older reader would compare its
@@ -418,6 +220,10 @@ pub(crate) const SIZE_BY_CAPABILITY: &str = "classified-point-size";
 /// Line widths from a numeric field (`Layer::size_by` on a line layer, #3684): an older reader
 /// would keep the mapping unused and draw every line at its symbol's width.
 pub(crate) const LINE_WIDTH_BY_CAPABILITY: &str = "line-width-by-field";
+/// The values chosen for a legend of sizes (`legend_values` of Proportional Symbols or of
+/// `Layer::size_by`, #3388): an older reader would list the range's ends and middle and save the
+/// project without them.
+pub(crate) const SIZE_LEGEND_VALUES: &str = "size-legend-values";
 /// The most entries a document's `requires` may list: past it the document is refused without
 /// the rest being read.
 pub(crate) const MAX_REQUIRES: usize = 512;

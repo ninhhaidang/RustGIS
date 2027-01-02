@@ -1918,7 +1918,7 @@ fn a_vector_written_into_a_tif_comes_back_as_a_vector() {
     assert!(broken.ends_with("\"coordinates\":\"x\"}}]}") && broken.matches("\"Feature\"").count() == 2, "{broken}");
     let r = finish(&job, &mut [("output.tif".into(), broken.into_bytes())], &[], None);
     let said =
-        r.messages.iter().chain(r.losses.iter().map(|l| &l.text)).any(|m| m.starts_with("Flowpaths: 1 features had unreadable geometry"));
+        r.messages.iter().chain(r.losses.iter().map(|l| &l.text)).any(|m| m.starts_with("Flowpaths: 1 feature had unreadable geometry"));
     assert!(said, "{:?} {:?}", r.messages, r.losses);
     // A JSON report written into the `.tif` is shown as one, whole: a `<` in it isn't taken for a
     // tag, and one with a `type` of its own isn't taken for GeoJSON.
@@ -2060,7 +2060,7 @@ fn a_vector_output_with_no_features_is_said_and_not_added_as_a_table() {
     let r = finish(&job, &mut [("output.geojson".into(), unreadable.to_vec())], &[], None);
     assert!(matches!(r.output, Output::Layers(ref l) if l.is_empty()), "{:?}", r.output);
     assert_eq!(r.messages, ["Polygonize: the output 'PR' has no features that could be read, so no layer is added"]);
-    assert!(r.losses.iter().any(|l| l.text.starts_with("PR: 1 features had unreadable geometry")), "{:?}", r.losses);
+    assert!(r.losses.iter().any(|l| l.text.starts_with("PR: 1 feature had unreadable geometry")), "{:?}", r.losses);
     // Features without a geometry are still a table, said by nothing new.
     let rows = br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"n":1},"geometry":null}]}"#;
     let r = finish(&job, &mut [("output.geojson".into(), rows.to_vec())], &[], None);

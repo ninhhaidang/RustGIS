@@ -122,6 +122,16 @@ pub fn bold_thickening(px: f32) -> f32 {
     if px.is_finite() && px > 0.0 { (px / 30.0).clamp(0.25, 3.0) } else { 0.0 }
 }
 
+/// The semibold face at `path`, or its family's bold one where that isn't installed: some packages
+/// have no semibold (Arch's `noto-fonts` of 2026-11), and without either, bold text would be
+/// drawn in the regular face.
+fn semibold_or_bold(path: &str, read: impl Fn(&str) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+    read(path).or_else(|| {
+        let bold = path.replace("-SemiBold.", "-Bold.");
+        (bold != path).then(|| read(&bold)).flatten()
+    })
+}
+
 /// The interface fonts, discovered once.
 pub fn ui_fonts() -> &'static UiFonts {
     static F: OnceLock<UiFonts> = OnceLock::new();
@@ -129,7 +139,7 @@ pub fn ui_fonts() -> &'static UiFonts {
         if std::env::var_os("RUSTGIS_BUILTIN_FONTS").is_none() {
             for (r, b) in CANDIDATES {
                 if let Some(regular) = read(r) {
-                    let semibold = read(b).unwrap_or_else(|| regular.clone());
+                    let semibold = semibold_or_bold(b, read).unwrap_or_else(|| regular.clone());
                     return UiFonts { regular, semibold, source: (*r).to_string() };
                 }
             }
@@ -138,7 +148,7 @@ pub fn ui_fonts() -> &'static UiFonts {
                     if let (Some(r_rel), Some(b_rel)) = (r.strip_prefix(LINUX_SYSTEM_FONTS), b.strip_prefix(LINUX_SYSTEM_FONTS)) {
                         let r_path = root.join(r_rel);
                         if let Some(regular) = read_path(&r_path) {
-                            let semibold = read_path(&root.join(b_rel)).unwrap_or_else(|| regular.clone());
+                            let semibold = semibold_or_bold(b_rel, |rel| read_path(&root.join(rel))).unwrap_or_else(|| regular.clone());
                             return UiFonts { regular, semibold, source: r_path.display().to_string() };
                         }
                     }
@@ -1727,6 +1737,18 @@ mod tests {
         for (c, script) in cases {
             assert_eq!(CjkScript::of(c), script, "{c}");
         }
+    }
+
+    /// A family installed without its semibold face is drawn in its bold one, not in its regular.
+    #[test]
+    fn bold_stands_in_for_a_missing_semibold() {
+        let installed = |files: &'static [&'static str]| move |p: &str| files.contains(&p).then(|| p.as_bytes().to_vec());
+        let of = |path: &str, files| super::semibold_or_bold(path, installed(files)).map(|b| String::from_utf8(b).unwrap());
+        let (semibold, bold) = ("noto/NotoSans-SemiBold.ttf", "noto/NotoSans-Bold.ttf");
+        assert_eq!(of(semibold, &["noto/NotoSans-SemiBold.ttf", "noto/NotoSans-Bold.ttf"]).as_deref(), Some(semibold));
+        assert_eq!(of(semibold, &["noto/NotoSans-Bold.ttf"]).as_deref(), Some(bold));
+        assert_eq!(of(semibold, &["noto/NotoSans-Regular.ttf"]), None);
+        assert_eq!(of("dejavu/DejaVuSans-Bold.ttf", &["dejavu/DejaVuSans.ttf"]), None);
     }
 
     /// Bold is thickened by hand only where the bold face is the regular one, with no weight axis

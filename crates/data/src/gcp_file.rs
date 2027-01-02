@@ -443,7 +443,8 @@ fn row_of(columns: &[Column], cells: &[&str], qgis: bool) -> Result<Point, Strin
     let (Some(col), Some(row), Some(x), Some(y)) = (col, row, x, y) else {
         return Err(format!("{} cells, fewer than the columns the point needs", cells.len()));
     };
-    let row = if qgis { -row } else { row };
+    // Subtract from zero in both directions so either sign of zero stays positive.
+    let row = if qgis { 0.0 - row } else { row };
     Ok(Point { col, row, x, y, on })
 }
 
@@ -585,7 +586,7 @@ pub fn write(format: Format, out: &Out) -> Result<(String, Vec<Note>), String> {
             let mut s = format!("#CRS: {}\n{POINTS_HEADER}\n", one_line(&wkt));
             for (i, p) in out.points.iter().enumerate() {
                 let (dx, dy) = out.residuals.get(i).copied().flatten().unwrap_or((0.0, 0.0));
-                s.push_str(&format!("{},{},{},{},{},{},{},{}\n", p.x, p.y, p.col, -p.row, u8::from(p.on), dx, dy, dx.hypot(dy)));
+                s.push_str(&format!("{},{},{},{},{},{},{},{}\n", p.x, p.y, p.col, 0.0 - p.row, u8::from(p.on), dx, dy, dx.hypot(dy)));
             }
             Ok((s, transformation_note(".points file", out.transformation)))
         }
@@ -717,6 +718,24 @@ mod tests {
         let projected = read(PROJECTED, None).unwrap();
         assert_eq!(projected.points.len(), 5);
         assert_eq!(projected.crs.map(Crs::epsg), Some(9377));
+    }
+
+    #[test]
+    fn points_reads_either_zero_as_positive_zero() {
+        for source_y in ["0", "-0"] {
+            let text = format!("{POINTS_HEADER}\n-60,40,0,{source_y},1,0,0,0\n");
+            let row = read(&text, None).unwrap().points[0].row;
+            assert!(row == 0.0 && !row.is_sign_negative(), "sourceY {source_y} became row {row}");
+        }
+    }
+
+    #[test]
+    fn points_writes_either_zero_as_zero() {
+        for row in [0.0, -0.0] {
+            let points = [pt(0.0, row, -60.0, 40.0, true)];
+            let (text, _) = write(Format::Points, &out(&points, Crs::LonLat, None)).unwrap();
+            assert_eq!(text.lines().nth(2).unwrap().split(',').nth(3), Some("0"));
+        }
     }
 
     #[test]

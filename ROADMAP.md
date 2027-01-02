@@ -108,7 +108,7 @@ features build on.
 - Recovering a project with an invalid date
   ([#853](https://github.com/opengeos/RustGIS/issues/853) has the plan for dates; the date types,
   files, database providers and a time zone for a field's date-times without one are in).
-- A way to convert a layer's heights to another vertical system, the rest of Phase 1 of
+- A way to convert a layer's heights to another vertical system, a follow-up to the finished Phase 1 of
   [#726](https://github.com/opengeos/RustGIS/issues/726). The formats that can hold heights and
   measures now keep them, and so do the tools whose results follow their input's own vertices and
   edges. [Data formats](docs/user-guide/data-formats.md) names the exceptions, such as measures in
@@ -142,9 +142,9 @@ Big layers work, or say plainly where they stop
 - Waiting on upstream releases: Control-click menus on macOS
   ([#707](https://github.com/opengeos/RustGIS/issues/707)) and asking to save on ⌘Q
   ([#966](https://github.com/opengeos/RustGIS/issues/966)), both on winit.
-- Docs: a pass over the user guide and the comparison pages against the app today, and short task
-  tutorials for newcomers: buffer, select and export a list; edit a layer and save the result; a
-  print layout _(open)_.
+- Docs: a pass over the user guide and the comparison pages against the app today, and a short
+  task tutorial for newcomers: a print layout _(open)_. The buffer, spatial selection and export,
+  and edit and save walkthroughs are in [Getting Started](docs/getting-started.md).
 
 ### Plugins
 What plugin authors have asked for. An addition that plugins declare through
@@ -213,7 +213,7 @@ And alongside it:
   ([#882](https://github.com/opengeos/RustGIS/issues/882)) (inverted polygons, merged features
   and arrow lines import, and styles export as QML, today); add SLD styles.
 - A histogram for raster stretches.
-- More than two synced maps side by side _(open)_; auto-refresh for web service layers _(open)_.
+- More than two synced maps side by side _(open)_; auto-refresh kept with the project, and for web feature layers _(open)_.
 - GPU map: vector tiles and labels on the GPU tile layer
   ([#635](https://github.com/opengeos/RustGIS/issues/635),
   [#596](https://github.com/opengeos/RustGIS/issues/596)).
@@ -239,13 +239,13 @@ attributes kept.
   come: closest facility, isochrones through the map's right-click menu, barriers and turns;
   location-allocation and vehicle routing as a guided workflow over the GeoLibre suite's network
   tools, once their results are checked against known answers. Follow the [ribbon
-  guidelines](docs/contributing.md#ribbon-guidelines) for where it goes.
+  guidelines](docs/ribbon-guidelines.md) for where it goes.
 - Emerging hot spots on the time slider (Hot Spot Analysis with Getis-Ord Gi\* is done).
 - Charts linked to the selection: histogram, scatter, bar and box plots of a layer's fields
   (Infographics draws bar charts by group and scatter plots of two fields, over the whole layer
   or the view, today).
 - ISEA3H (DGGAL) and DGGRID grids, next to Generate Tessellation's H3, S2, A5 and hexagons _(open)_.
-- Reverse geocoding; a viewshed that fetches its own elevation, where today Elevation From Tiles
+- Reverse geocoding of a layer's points; a viewshed that fetches its own elevation, where today Elevation From Tiles
   makes the DEM layer first _(open)_.
 
 ### Lay out and share
@@ -272,8 +272,8 @@ Open questions rather than plans; discuss before building.
   which of them build for the web app ([#663](https://github.com/opengeos/RustGIS/issues/663)).
 - Native NetCDF-4/HDF5 without GDAL ([#396](https://github.com/opengeos/RustGIS/issues/396)),
   kerchunk and Icechunk.
-- Broader QGIS project compatibility and opening ArcGIS Pro projects (supported QGIS projects
-  already open as maps).
+- Broader QGIS compatibility and ArcGIS Pro project files (`.aprx`). RustGIS opens
+  supported QGIS projects and feature layers from ArcGIS Pro `.lyrx` and `.mapx` files.
 - An in-app Python console, and notebooks whose Python cells run beside the map (`.ipynb` files
   open and save today, but their Python cells don't run;
   [#1056](https://github.com/opengeos/RustGIS/issues/1056)); an R package.

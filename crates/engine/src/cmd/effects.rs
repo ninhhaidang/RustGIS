@@ -627,7 +627,7 @@ pub fn commands() -> Vec<C> {
         .roles(&[])
         .effects(crate::policy::Effects::NONE)
         .when(need_layer)
-        .params(r#"{"layer"?, "mode": "normal"|"multiply"|"screen"|"add"|"overlay"|"darken"|"lighten"|"difference" | "features": one of the same modes} (either or both; one left out stays as it is. mode: how a raster or feature layer's colours combine with what is beneath it; "add" sums them, as Plus, Addition or Linear Dodge in other programs. features: how a feature layer's features combine with each other where they overlap, on the layer's own picture; "add" lights up where many gather)"#),
+        .params(r#"{"layer"?, "mode": "normal"|"multiply"|"screen"|"add"|"overlay"|"softLight"|"hardLight"|"color"|"luminosity"|"darken"|"lighten"|"difference" | "features": one of the same modes} (either or both; one left out stays as it is. mode: how a raster or feature layer's colours combine with what is beneath it; "add" sums them, as Plus, Addition or Linear Dodge in other programs; "softLight" suits a relief over imagery; "color" keeps the brightness beneath, "luminosity" the hues beneath. features: how a feature layer's features combine with each other where they overlap, on the layer's own picture; "add" lights up where many gather)"#),
         C::new("layer.tone", "Layer Tone", "Style › Effects", set_tone)
             .inputs(tone_inputs)
             .roles(&[])
@@ -759,6 +759,7 @@ pub fn commands() -> Vec<C> {
                 }
                 Some(o) => return Err(format!("unknown aggregation shape '{o}'")),
             };
+            let binned = s.map().layer(id).is_some_and(rustgis_map::Layer::bins_points);
             let r = with(s, p, |l| l.aggregation = agg)?;
             if let Some((named, read)) = unchecked {
                 let layer = s.map().layer(id).map(|l| l.name.clone()).unwrap_or_default();
@@ -766,6 +767,10 @@ pub fn commands() -> Vec<C> {
             }
             super::diagram::hidden_notice(s, id);
             super::layer::size_hidden_notice(s, id);
+            // Once, as the points stop showing: not at each change to a heat map or its bins.
+            if !binned {
+                super::layout::bar_settings_notice(s, id);
+            }
             Ok(r)
         })
         .roles(&[])

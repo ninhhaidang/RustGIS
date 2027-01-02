@@ -223,11 +223,15 @@ jobs:
           if ((Get-ItemProperty 'HKLM:\Software\Classes\.rgispkg').'(default)' -ne 'RustGIS.Package') {
             throw '.rgispkg is not associated by the .msi'
           }
+          if ((Get-ItemProperty 'HKLM:\Software\Classes\.rgissetup').'(default)' -ne 'RustGIS.Setup') {
+            throw '.rgissetup is not associated by the .msi'
+          }
           $p = Start-Process msiexec -ArgumentList "/x `"$msi`" /qn" -Wait -PassThru
           if ($p.ExitCode) { throw "msiexec /x exited with $($p.ExitCode)" }
           Gone $dir 'Machine'
           if (Test-Path 'HKLM:\Software\Classes\RustGIS.Package') { throw 'the .msi left RustGIS.Package behind' }
           if (Test-Path 'HKLM:\Software\Classes\.rgispkg') { throw 'the .msi left .rgispkg behind' }
+          if (Test-Path 'HKLM:\Software\Classes\.rgissetup') { throw 'the .msi left .rgissetup behind' }
 
           $setup = (Get-Item dist\*-setup.exe).FullName
           Start-Process $setup -ArgumentList '/S' -Wait
@@ -239,10 +243,14 @@ jobs:
           if ((Get-ItemProperty 'HKCU:\Software\Classes\.rgispkg').'(default)' -ne 'RustGIS.Package') {
             throw '.rgispkg is not associated'
           }
+          if ((Get-ItemProperty 'HKCU:\Software\Classes\.rgissetup').'(default)' -ne 'RustGIS.Setup') {
+            throw '.rgissetup is not associated'
+          }
           # _?= keeps the uninstaller in place, so -Wait waits for it.
           Start-Process "$dir\uninstall.exe" -ArgumentList '/S', "_?=$dir" -Wait
           Gone $dir 'User'
           if (Test-Path 'HKCU:\Software\Classes\.rgispkg') { throw '.rgispkg is still associated after uninstalling' }
+          if (Test-Path 'HKCU:\Software\Classes\.rgissetup') { throw '.rgissetup is still associated after uninstalling' }
 
       - name: Check the .deb installs
         if: runner.os == 'Linux'
@@ -344,7 +352,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: false
-      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2
         with:
           tool: cargo-about@0.9.2
       - name: The notices are up to date

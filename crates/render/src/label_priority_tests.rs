@@ -28,6 +28,45 @@ fn points(m: &mut Map, rows: &[(&str, Value, f64)]) -> u32 {
     id
 }
 
+/// Adds centered square polygons with a name and rank. `half` is measured in view points.
+fn polygons(rows: &[(&str, f64, f64)]) -> (Map, u32) {
+    let mut m = Map::new("Map");
+    let mut d =
+        Dataset::new("areas", GeometryType::Polygon, vec![Field::new("name", FieldType::Text), Field::new("rank", FieldType::Double)]);
+    let v = view();
+    for (name, rank, half) in rows {
+        let corner = |x: f64, y: f64| {
+            rustgis_geom::merc_to_lonlat(Coord::new(
+                v.camera.center.x + x * *half * v.camera.res,
+                v.camera.center.y + y * *half * v.camera.res,
+            ))
+        };
+        let ring = vec![corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0), corner(-1.0, -1.0)];
+        d.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![Value::Text((*name).into()), Value::Float(*rank)]);
+    }
+    let id = m.add_dataset(d);
+    let labels = &mut m.layer_mut(id).unwrap().labels;
+    labels.enabled = true;
+    (labels.default.field, labels.default.placement, labels.default.other_positions, labels.default.size) =
+        ("name".into(), LabelPlacement::Center, true, 10.0);
+    labels.default.clearance = 4.0;
+    (m, id)
+}
+
+/// A tight square holds either name at its center, but none of the sampled alternatives. A roomy
+/// concentric square holds those alternatives too.
+fn competing_polygons(small_rank: f64, roomy_rank: f64, roomy_first: bool) -> (Map, u32) {
+    let half = ["Small", "Roomy"]
+        .into_iter()
+        .map(|name| text::measure(name, 10.0, false).max(text::block_height(name, 10.0)))
+        .fold(0.0_f32, f32::max);
+    let small_half = f64::from(half / 2.0 + 2.0);
+    let small = ("Small", small_rank, small_half);
+    let roomy = ("Roomy", roomy_rank, small_half * 7.0);
+    let rows = if roomy_first { [roomy, small] } else { [small, roomy] };
+    polygons(&rows)
+}
+
 fn class(m: &mut Map, id: u32) -> &mut rustgis_map::LabelClass {
     &mut m.layer_mut(id).unwrap().labels.default
 }
@@ -280,6 +319,68 @@ fn the_bigger_polygon_comes_before_the_smaller_box() {
         m.layer_mut(id).unwrap().labels.enabled = true;
         class(&mut m, id).field = "name".into();
         assert_eq!(shown(&mut m), ["Presidente Olegario"], "big first: {big_first}");
+    }
+}
+
+/// A polygon with one sampled inside center goes before a larger one with room to move, whatever
+/// the feature order, so the latter can take an alternate center and both names fit.
+#[test]
+fn the_polygon_with_less_room_is_placed_first() {
+    for roomy_first in [true, false] {
+        let (mut m, _) = competing_polygons(0.0, 0.0, roomy_first);
+        let mut names = shown(&mut m);
+        names.sort();
+        assert_eq!(names, ["Roomy", "Small"], "roomy first: {roomy_first}");
+    }
+}
+
+/// A class priority is still ahead of room to move, and equal room estimates keep feature order.
+#[test]
+fn polygon_room_follows_priority_and_keeps_ties_stable() {
+    for roomy_first in [true, false] {
+        let (mut m, id) = competing_polygons(2.0, 1.0, roomy_first);
+        class(&mut m, id).priority = Some(PRIORITY.into());
+        assert_eq!(shown(&mut m), ["Small", "Roomy"], "small has higher priority; roomy first: {roomy_first}");
+
+        let (mut m, id) = competing_polygons(1.0, 2.0, roomy_first);
+        class(&mut m, id).priority = Some(PRIORITY.into());
+        assert_eq!(shown(&mut m), ["Roomy"], "roomy has higher priority; roomy first: {roomy_first}");
+    }
+
+    for ranks in [(1.0, 2.0), (2.0, 1.0)] {
+        let half = f64::from(text::measure("Same", 10.0, false) / 2.0 + 2.0);
+        let rows = [("Same", ranks.0, half), ("Same", ranks.1, half)];
+        let (mut m, id) = polygons(&rows);
+        let first_id = m.layer(id).unwrap().dataset.features.row(0).unwrap().id();
+        let placed = render(&mut m, &view()).unwrap().labels;
+        assert_eq!(placed.len(), 1, "identical polygons compete");
+        assert_eq!(placed[0].collide.source.map(|(_, feature, _)| feature), Some(first_id), "feature-order tie: {ranks:?}");
+    }
+}
+
+/// A polygon with room for its name goes before a larger one whose name spills over.
+#[test]
+fn an_inside_fit_comes_before_a_larger_polygon_without_one() {
+    let big = ("Long municipality", 0.0, 26.0);
+    let small = ("Oak", 0.0, 16.0);
+    for rows in [[big, small], [small, big]] {
+        let (mut m, _) = polygons(&rows);
+        assert_eq!(shown(&mut m).first().map(String::as_str), Some("Oak"));
+    }
+}
+
+/// When neither polygon has a sampled inside fit, the larger one keeps the old first place.
+#[test]
+fn nonfitting_polygons_keep_biggest_first() {
+    for big_first in [true, false] {
+        let big = ("Long municipality", 0.0, 14.0);
+        let small = ("Long municipality", 0.0, 5.0);
+        let rows = if big_first { [big, small] } else { [small, big] };
+        let big_row = usize::from(!big_first);
+        let (mut m, id) = polygons(&rows);
+        let big_id = m.layer(id).unwrap().dataset.features.row(big_row).unwrap().id();
+        let placed = render(&mut m, &view()).unwrap().labels;
+        assert_eq!(placed.first().and_then(|l| l.collide.source).map(|(_, feature, _)| feature), Some(big_id), "big first: {big_first}");
     }
 }
 

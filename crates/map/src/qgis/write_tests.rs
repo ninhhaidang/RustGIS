@@ -110,10 +110,23 @@ fn unique_values_on_points_read_back_as_written() {
     assert!(near(back.min_scale, 250_000.0) && near(back.max_scale, 5_000.0), "{:?} {:?}", back.min_scale, back.max_scale);
 }
 
-/// Every blend is written as the number that reads back as it, with nothing to say (#2521).
+/// Every blend QGIS has is written as the number that reads back as it, with nothing to say (#2521);
+/// one it hasn't is written as Normal, saying so (#3998).
 #[test]
 fn every_blend_reads_back_as_written() {
-    for blend in crate::effects::Blend::ALL {
+    use crate::effects::Blend;
+    for (blend, label) in [(Blend::Color, "Color"), (Blend::Luminosity, "Luminosity")] {
+        let mut l = layer(GeometryType::Point);
+        (l.blend, l.feature_blend) = (blend, blend);
+        let said: Vec<_> = write_style(&l).unwrap().notes.iter().map(|n| (n.loss, n.text.clone())).collect();
+        let wants =
+            ["the layer's blend", "its features' blend"].map(|what| format!("{what}, {label}, which QGIS doesn't have, written as Normal"));
+        let coded = |loss: Option<LossCode>| loss == Some(LossCode::ApproximatedQgisExport);
+        assert!(said.len() == 2 && said.iter().zip(&wants).all(|((loss, said), want)| coded(*loss) && said.contains(want)), "{said:?}");
+        let back = round_trip(&l).0;
+        assert_eq!((back.blend, back.feature_blend), (Blend::Normal, Blend::Normal));
+    }
+    for blend in Blend::ALL.into_iter().filter(|b| !matches!(b, Blend::Color | Blend::Luminosity)) {
         let mut l = layer(GeometryType::Point);
         l.blend = blend;
         let (back, report) = round_trip(&l);
@@ -248,6 +261,7 @@ fn what_a_style_cant_hold_is_said_with_its_code() {
         max_size: 20.0,
         min: 0.0,
         max: 1.0,
+        legend_values: Vec::new(),
     };
     let written = write_style(&l).unwrap();
     let said = codes(&written);
@@ -1807,8 +1821,9 @@ fn label_settings_left_out_are_said() {
     c.closest = Some(100.0);
     c.other_positions = true;
     c.show_all = true;
+    c.slide = true;
     c.callout = Some(20.0);
-    c.moved = vec![MovedLabel { id: 1, at: [8.0, 47.0] }];
+    c.moved = vec![MovedLabel { id: 1, at: [8.0, 47.0], line: None }];
     c.by.text = Some("upper(\"name\") || ' ' || to_string(@map_scale)".into());
     c.offset = [0.0, -4.0];
     let written = write_style(&l).unwrap();
@@ -1825,6 +1840,8 @@ fn label_settings_left_out_are_said() {
     assert!(has(LossCode::DroppedQgisExport, "its label settings QGIS has no setting for (viewing distances, two lines"), "{said:?}");
     assert!(has(LossCode::DroppedQgisExport, "its label settings other places tried round a point, every label drawn"), "{said:?}");
     assert!(has(LossCode::DroppedQgisExport, "its labels moved by hand"), "{said:?}");
+    let none = said.iter().find(|(_, t)| t.starts_with("its label settings QGIS has no setting for")).unwrap();
+    assert!(none.1.contains("labels that slide along their lines when dragged"), "{said:?}");
     assert!(has(LossCode::ApproximatedQgisExport, "how much its labels keep off its features"), "{said:?}");
     assert!(has(LossCode::ApproximatedQgisExport, "its label text by the expression"), "{said:?}");
     assert!(has(LossCode::ApproximatedQgisExport, "label offsets of labels QGIS doesn't offset"), "{said:?}");
@@ -1879,6 +1896,14 @@ fn a_gradient_along_a_line_reads_back_as_written() {
     assert!(same_stroke(&back.line_strokes[0], &under) && same_stroke(&back.line_strokes[1], &line), "{:?}", back.line_strokes);
     assert_eq!((back.line_strokes[0].gradient, back.line_strokes[1].gradient), (None, gradient));
 
+    // A colour by expression (#2524) isn't written, and is said once.
+    l.symbol_by.gradient_to = Some("'red'".into());
+    let written = write_style(&l).unwrap();
+    let by = "the colours of its gradients from expressions, which a QGIS style written by RustGIS doesn't hold yet";
+    assert_eq!(codes(&written).iter().map(|(_, said)| *said).collect::<Vec<_>>(), [by]);
+    assert_eq!(round_trip(&l).0.line_strokes[1].gradient, gradient);
+    l.symbol_by.gradient_to = None;
+
     let halfway =
         "its colour gradients along dashed or offset lines, written in the colour halfway along (QGIS's interpolated line has neither)";
     let dash = Dash::new(&[4.0, 2.0]);
@@ -1913,6 +1938,10 @@ fn a_gradient_along_a_line_reads_back_as_written() {
     l.line_strokes = vec![LineStroke { color: Some(Rgba::rgb(1, 2, 3)), ..line }];
     let written = write_style(&l).unwrap();
     assert!(written.text.contains("name=\"single_color\" type=\"QString\" value=\"1,2,3,255"), "{}", written.text);
+    let (back, report) = round_trip(&l);
+    assert!(report.notes.is_empty(), "{:?}", report.notes);
+    assert!(same_stroke(&back.line_strokes[0], &l.line_strokes[0]), "{:?}", back.line_strokes);
+    assert_eq!((back.line_strokes[0].color, back.line_strokes[0].gradient), (Some(Rgba::rgb(1, 2, 3)), gradient));
     l.merged = true;
     let merged = "the gradients along its merged lines: RustGIS fades each merged line on its own, which QGIS may not do";
     assert_eq!(codes(&write_style(&l).unwrap()), [(Some(LossCode::ApproximatedQgisExport), merged)]);
@@ -2092,6 +2121,7 @@ fn data_defined_settings_read_back_as_written() {
         stroke: Some("'#123456'".into()),
         stroke_width: Some("\"w\" * 2".into()),
         angle: Some("\"dir\" + 90".into()),
+        ..SymbolBy::default()
     };
     for g in [GeometryType::Point, GeometryType::Polyline, GeometryType::Polygon] {
         let mut l = layer(g);
@@ -2293,7 +2323,8 @@ fn data_defined_settings_read_back_as_written() {
 #[test]
 fn sizes_by_a_fields_range_read_back_as_written() {
     use crate::symbol_by::{SizeBy, SizeScaling};
-    let by = |scaling| SizeBy { field: "po\"p".into(), min: -10.5, max: 1e6, min_size: 4.3, max_size: 27.1, scaling };
+    let by =
+        |scaling| SizeBy { field: "po\"p".into(), min: -10.5, max: 1e6, min_size: 4.3, max_size: 27.1, scaling, legend_values: Vec::new() };
     let a = Symbol { size: 7.7, stroke_width: 1.3, ..Symbol::default_for(GeometryType::Point, 0) };
     let b = Symbol { size: 11.1, stroke_width: 2.6, fill: Rgba::rgb(9, 90, 200), stroke: Rgba::rgb(200, 9, 9), ..a };
     let classes = |off: &[&str]| Renderer::Unique {
@@ -2313,7 +2344,15 @@ fn sizes_by_a_fields_range_read_back_as_written() {
         other_off: false,
         heading: None,
     };
-    let proportional = Renderer::Proportional { field: "v".into(), base: a, min_size: 4.0, max_size: 28.0, min: 0.0, max: 1234.5 };
+    let proportional = Renderer::Proportional {
+        field: "v".into(),
+        base: a,
+        min_size: 4.0,
+        max_size: 28.0,
+        min: 0.0,
+        max: 1234.5,
+        legend_values: Vec::new(),
+    };
     for (g, renderer, scaling) in [
         (GeometryType::Point, classes(&[]), Some(SizeScaling::Area)),
         (GeometryType::Point, classes(&[]), Some(SizeScaling::Radius)),
@@ -2344,8 +2383,15 @@ fn sizes_by_a_fields_range_read_back_as_written() {
     assert_eq!(back.size_by, l.size_by);
     // A class of no size hides its features of no value: read back as the expression that does.
     let mut l = layer(GeometryType::Point);
-    l.renderer =
-        Renderer::Proportional { field: "v".into(), base: Symbol { size: 0.0, ..a }, min_size: 4.0, max_size: 28.0, min: 0.0, max: 9.0 };
+    l.renderer = Renderer::Proportional {
+        field: "v".into(),
+        base: Symbol { size: 0.0, ..a },
+        min_size: 4.0,
+        max_size: 28.0,
+        min: 0.0,
+        max: 9.0,
+        legend_values: Vec::new(),
+    };
     let (back, _) = round_trip(&l);
     assert!(matches!(back.renderer, Renderer::Single(_)));
     assert!(
@@ -2362,7 +2408,15 @@ fn sizes_by_a_fields_range_read_back_as_written() {
 #[test]
 fn sizes_by_a_fields_range_say_what_they_lose() {
     use crate::symbol_by::{SizeBy, SizeScaling};
-    let by = SizeBy { field: "v".into(), min: 0.0, max: 9.0, min_size: 2.0, max_size: 9.0, scaling: SizeScaling::Radius };
+    let by = SizeBy {
+        field: "v".into(),
+        min: 0.0,
+        max: 9.0,
+        min_size: 2.0,
+        max_size: 9.0,
+        scaling: SizeScaling::Radius,
+        legend_values: Vec::new(),
+    };
     let line = |s: Symbol, by: &SizeBy| {
         let mut l = layer(GeometryType::Polyline);
         l.renderer = Renderer::Single(s);
@@ -2402,8 +2456,18 @@ fn sizes_by_a_fields_range_say_what_they_lose() {
         max_size: 9.0,
         min: 0.0,
         max: 1.0,
+        legend_values: Vec::new(),
     };
     said(&p, LossCode::ApproximatedQgisExport, "markers smaller than a point by a field's range");
+    if let Renderer::Proportional { legend_values, .. } = &mut p.renderer {
+        *legend_values = vec![0.5];
+    }
+    said(&p, LossCode::DroppedQgisExport, "the values chosen for its legend of sizes");
+    // Kept by a size by field that a single symbol leaves unused, they are in no legend to lose.
+    p.size_by = Some(SizeBy { legend_values: vec![0.5], ..by });
+    p.renderer = Renderer::Single(Symbol::default_for(GeometryType::Point, 0));
+    let notes: Vec<String> = write_style(&p).unwrap().notes.iter().map(|n| n.text.clone()).collect();
+    assert!(!notes.iter().any(|n| n.contains("legend of sizes")), "{notes:?}");
 }
 
 /// Points' hash marks are written as QGIS's line markers, cut square at their length, and read back.
@@ -2468,7 +2532,15 @@ fn sizes_of_stacked_marks_read_back_as_written() {
         ]
     };
     let s = |size: f32| Symbol { size, ..Symbol::default_for(GeometryType::Point, 0) };
-    let by = |scaling| SizeBy { field: "po\"p, (x)".into(), min: -10.5, max: 1e6, min_size: 4.3, max_size: 27.1, scaling };
+    let by = |scaling| SizeBy {
+        field: "po\"p, (x)".into(),
+        min: -10.5,
+        max: 1e6,
+        min_size: 4.3,
+        max_size: 27.1,
+        scaling,
+        legend_values: Vec::new(),
+    };
     // Classes of marks of different sizes, each its symbol's own.
     let classes = Renderer::Unique {
         field: "k".into(),
@@ -2487,7 +2559,15 @@ fn sizes_of_stacked_marks_read_back_as_written() {
         other_off: false,
         heading: None,
     };
-    let proportional = Renderer::Proportional { field: "v".into(), base: s(12.0), min_size: 4.0, max_size: 28.0, min: 0.0, max: 1234.5 };
+    let proportional = Renderer::Proportional {
+        field: "v".into(),
+        base: s(12.0),
+        min_size: 4.0,
+        max_size: 28.0,
+        min: 0.0,
+        max: 1234.5,
+        legend_values: Vec::new(),
+    };
     for (renderer, size, range) in [
         (Renderer::Single(s(12.0)), Some("\"v\" * (2 + 1)"), None),
         (classes.clone(), Some("\"v\""), None),
@@ -2528,7 +2608,15 @@ fn sizes_of_stacked_marks_read_back_as_written() {
     assert!(written.text.contains(&format!("(&quot;v&quot;) * {}", 2.0 * 25.4 / 96.0)), "{}", written.text);
     // The smallest square on top: the size read back is still the whole symbol's.
     let mut l = layer(GeometryType::Point);
-    l.renderer = Renderer::Proportional { field: "v".into(), base: s(12.0), min_size: 4.0, max_size: 28.0, min: 0.0, max: 9.0 };
+    l.renderer = Renderer::Proportional {
+        field: "v".into(),
+        base: s(12.0),
+        min_size: 4.0,
+        max_size: 28.0,
+        min: 0.0,
+        max: 9.0,
+        legend_values: Vec::new(),
+    };
     l.line_strokes = stack(12.0);
     l.line_strokes.truncate(2);
     assert!(matches!(round_trip(&l).0.renderer, Renderer::Proportional { max, .. } if max == 9.0));
@@ -2539,7 +2627,15 @@ fn sizes_of_stacked_marks_read_back_as_written() {
     assert!(codes(&write_style(&l).unwrap()).iter().any(|(_, t)| t.contains("than 100 points")));
     // Along-line offsets scaled past RustGIS's 10000-point limit: said.
     let mut far = layer(GeometryType::Point);
-    far.renderer = Renderer::Proportional { field: "v".into(), base: s(10.0), min_size: 5.0, max_size: 20.0, min: 0.0, max: 9.0 };
+    far.renderer = Renderer::Proportional {
+        field: "v".into(),
+        base: s(10.0),
+        min_size: 5.0,
+        max_size: 20.0,
+        min: 0.0,
+        max: 9.0,
+        legend_values: Vec::new(),
+    };
     far.line_strokes = vec![mark(LineMark::Marker(Marker::Circle), 10.0, 6000.0, 0.0)];
     assert!(
         codes(&write_style(&far).unwrap()).iter().any(|(c, t)| *c == Some(LossCode::ApproximatedQgisExport) && t.contains("10000 points"))

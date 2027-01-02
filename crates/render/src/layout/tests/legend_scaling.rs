@@ -30,8 +30,15 @@ fn sized() -> Map {
     let base = rustgis_map::Symbol { fill: RED, stroke_width: 0.0, ..rustgis_map::Symbol::default_for(GeometryType::Point, 0) };
     let mut map = Map::new("m");
     let id = map.add_dataset(ds);
-    map.layer_mut(id).unwrap().renderer =
-        rustgis_map::Renderer::Proportional { field: "n".into(), base, min_size: 10.0, max_size: 40.0, min: 1.0, max: 9.0 };
+    map.layer_mut(id).unwrap().renderer = rustgis_map::Renderer::Proportional {
+        field: "n".into(),
+        base,
+        min_size: 10.0,
+        max_size: 40.0,
+        min: 1.0,
+        max: 9.0,
+        legend_values: Vec::new(),
+    };
     map
 }
 

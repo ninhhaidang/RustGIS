@@ -118,8 +118,15 @@ pub fn write_style_within(layer: &Layer, most: usize) -> Result<Option<Written>,
     if !labels::labeling(&mut out, layer, g, &mut said, most) {
         return Ok(None);
     }
-    let _ = writeln!(out, "  <blendMode>{}</blendMode>", blend_mode(layer.blend));
-    let _ = writeln!(out, "  <featureBlendMode>{}</featureBlendMode>", blend_mode(layer.feature_blend));
+    for (tag, blend, what) in
+        [("blendMode", layer.blend, "the layer's blend"), ("featureBlendMode", layer.feature_blend, "its features' blend")]
+    {
+        let mode = blend_mode(blend).unwrap_or_else(|| {
+            said.approximated(format!("{what}, {}, which QGIS doesn't have, written as Normal", blend.label()));
+            0
+        });
+        let _ = writeln!(out, "  <{tag}>{mode}</{tag}>");
+    }
     // (A transparency that isn't a number, which no command sets, is written opaque, and said.)
     let opacity = layer.opacity();
     if opacity.is_nan() {
@@ -192,6 +199,9 @@ fn renderer(out: &mut String, layer: &Layer, g: GeometryType, said: &mut Said, m
         let attr = attr.map(|a| format!(" attr=\"{}\"", esc(a))).unwrap_or_default();
         renderer_open(out, &pad, layer, kind, &attr);
     };
+    if !layer.legend_values().is_empty() {
+        said.dropped("the values chosen for its legend of sizes, which QGIS picks itself");
+    }
     let mut symbols: Vec<String> = Vec::new();
     // The bytes of the symbols written so far.
     let mut held = 0usize;
@@ -547,6 +557,9 @@ fn data_defined(
             joined(&undrawn)
         ));
     }
+    if g == GeometryType::Polyline && by.sets_gradient() {
+        said.dropped("the colours of its gradients from expressions, which a QGIS style written by RustGIS doesn't hold yet");
+    }
     // A field's angle: QGIS's clockwise, minus for one counterclockwise.
     let turn = layer.marker_rotation.as_ref().filter(|_| points).map(|r| {
         let field = quoted_field(&r.field, said);
@@ -734,6 +747,7 @@ fn ranged(layer: &Layer, g: GeometryType) -> Option<SizeBy> {
             min_size: *min_size,
             max_size: *max_size,
             scaling: SizeScaling::Area,
+            legend_values: Vec::new(),
         }),
         _ => layer.size_by.clone().filter(|_| SizeBy::applies_to(layer)),
     }
@@ -1388,9 +1402,10 @@ fn ramp(first: Rgba, last: Rgba, stops: &Stops, discrete: bool) -> Vec<(&'static
     props
 }
 
-/// QGIS's number for a blending mode, as its style files hold it (and Import QGIS Style reads it).
-fn blend_mode(b: Blend) -> u8 {
-    match b {
+/// QGIS's number for a blending mode, as its style files hold it (and Import QGIS Style reads it);
+/// `None` for one QGIS doesn't have.
+fn blend_mode(b: Blend) -> Option<u8> {
+    Some(match b {
         Blend::Normal => 0,
         Blend::Lighten => 1,
         Blend::Screen => 2,
@@ -1398,8 +1413,11 @@ fn blend_mode(b: Blend) -> u8 {
         Blend::Darken => 5,
         Blend::Multiply => 6,
         Blend::Overlay => 8,
+        Blend::SoftLight => 9,
+        Blend::HardLight => 10,
         Blend::Difference => 11,
-    }
+        Blend::Color | Blend::Luminosity => return None,
+    })
 }
 
 /// QGIS's `layerGeometryType`: 0 points, 1 lines, 2 polygons.

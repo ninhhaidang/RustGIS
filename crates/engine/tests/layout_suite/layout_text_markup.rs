@@ -61,15 +61,16 @@ fn marks_are_read_by_add_and_update_kept_by_a_save_and_undone() {
 
 #[test]
 fn marks_in_braces_not_read_are_said() {
-    let one = "1 mark isn't read, so it is drawn as typed: {size=8} (a colour is {color=#RRGGBB}…{/color}; a size isn't read)";
+    let forms = "(a colour is {color=#RRGGBB}…{/color}; a size is {size=8}…{/size}, from 2 to 400 points)";
+    let one = format!("1 mark isn't read, so it is drawn as typed: {{size=8}} {forms}");
     let (mut s, id) = texted(json!({"text": "**a** {size=8}b", "markup": true}));
     assert_eq!(said(&s), [one]);
     s.notices.clear();
     // Said again only when the text or its marks are given.
     update(&mut s, id, json!({"size": 14})).unwrap();
     assert!(said(&s).is_empty());
-    update(&mut s, id, json!({"text": "{size=8}b{/size} {color=red}c{/color} {size=8}d"})).unwrap();
-    let many = "5 marks aren't read, so they are drawn as typed: {size=8}, {/size}, {color=red}, {/color} (a colour is {color=#RRGGBB}…{/color}; a size isn't read)";
+    update(&mut s, id, json!({"text": "{size=1}b{/size} {color=red}c{/color} {size=1}d"})).unwrap();
+    let many = format!("5 marks aren't read, so they are drawn as typed: {{size=1}}, {{/size}}, {{color=red}}, {{/color}} {forms}");
     assert_eq!(said(&s), [many]);
     s.notices.clear();
     let six: String = (1..=6).map(|n| format!("{{size={n}}}")).collect();
@@ -77,7 +78,7 @@ fn marks_in_braces_not_read_are_said() {
     assert!(said(&s)[0].contains("{size=5}, … (a colour"), "{:?}", said(&s));
     s.notices.clear();
     // Marks that are read, and any mark while they are off, say nothing.
-    update(&mut s, id, json!({"text": "{color=#ff0000}a{/color} * {scale}"})).unwrap();
+    update(&mut s, id, json!({"text": "{color=#ff0000}a{/color} * {scale} {size=8}b{/size}"})).unwrap();
     update(&mut s, id, json!({"text": "{size=8}", "markup": false})).unwrap();
     assert!(said(&s).is_empty());
 }
@@ -107,4 +108,58 @@ fn the_help_names_markup() {
     let help = s.registry.get("layout.addElement").unwrap().params;
     assert!(help.contains(r#""markup"?: bool"#) && help.contains("{color=#A8431F}...{/color}"), "{help}");
     assert!(s.registry.get("layout.update").unwrap().params.contains(r#""markup"?: bool"#));
+}
+
+/// What `document` says it needs of its reader.
+fn requires_size(document: &str) -> bool {
+    let document: Value = serde_json::from_str(document).unwrap();
+    document["requires"].as_array().is_some_and(|r| r.contains(&json!("layout-text-markup-size")))
+}
+
+/// Size marks with nothing between them are taken out of the drawn text, so a reader without them
+/// draws the page otherwise: the project needs one that has them, and opens the same in it.
+#[test]
+fn a_size_with_nothing_in_it_is_required_and_read_again() {
+    let text = "Before{size=8}{/size}After";
+    let (mut s, id) = texted(json!({"text": text, "markup": true}));
+    let saved = serde_json::to_string(&s.project).unwrap();
+    assert!(requires_size(&saved));
+    assert!(said(&s).is_empty());
+    let again = Session::new(Project::from_json(&saved).unwrap());
+    assert!(reads(&again, id));
+    assert!(requires_size(&serde_json::to_string(&again.project).unwrap()));
+    let kind = |s: &Session| s.project.layouts[0].elements.iter().find(|e| u64::from(e.id) == id).unwrap().kind.clone();
+    assert_eq!(kind(&again), kind(&s));
+    let parts = rustgis_map::layout::read_markup(text).parts;
+    assert_eq!(parts.iter().map(|p| p.text.as_str()).collect::<String>(), "BeforeAfter");
+    update(&mut s, id, json!({"markup": false})).unwrap();
+    assert!(!requires_size(&serde_json::to_string(&s.project).unwrap()));
+}
+
+/// A task that only turns `markup` on says it needs the size mark: the element it names is found
+/// when it runs, in whichever layout is open, and its text may hold the mark.
+#[test]
+fn a_task_that_turns_marks_on_requires_size_and_runs_on_the_text_there() {
+    let dir = std::env::temp_dir().join(format!("rustgis-5198-task-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let step = json!({"title": "Marks", "command": "layout.update", "params": {"element": "Subtitle", "markup": true}});
+    let mut s = world();
+    s.run("task.new", &json!({"name": "Marks on", "steps": [step]})).unwrap();
+    assert!(requires_size(&serde_json::to_string(&s.project).unwrap()));
+    let path = dir.join("marks.rgistask");
+    s.run("task.save", &json!({"task": "Marks on", "path": path})).unwrap();
+    let task = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(requires_size(&task), "{task}");
+
+    let (mut s, id) = texted(json!({"text": "Land cover {size=8}2026{/size}"}));
+    update(&mut s, id, json!({"name": "Subtitle"})).unwrap();
+    assert!(!reads(&s, id) && !requires_size(&serde_json::to_string(&s.project).unwrap()));
+    // A task from a file may not change a layout, whatever it needs: only one of the project's own runs.
+    let refused = s.run("task.import", &json!({"text": task})).unwrap_err();
+    assert!(refused.contains("which imported tasks can't do"), "{refused}");
+    s.run("task.new", &json!({"name": "Marks on", "steps": [step]})).unwrap();
+    s.run("task.run", &json!({"task": "Marks on"})).unwrap();
+    assert!(reads(&s, id));
+    assert!(said(&s).is_empty(), "{:?}", said(&s));
 }

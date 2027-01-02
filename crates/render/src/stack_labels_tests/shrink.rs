@@ -252,7 +252,7 @@ fn a_label_moved_by_hand_shown_over_others_or_square_to_a_line_is_not_shrunk() {
     let layer = m.layer_mut(id).unwrap();
     let feature = layer.dataset.features.first().unwrap().id;
     let to = at(&v, (here.x, here.y));
-    layer.labels.default.moved = vec![rustgis_map::symbology::MovedLabel { id: feature, at: [to.x, to.y] }];
+    layer.labels.default.moved = vec![rustgis_map::symbology::MovedLabel { id: feature, at: [to.x, to.y], line: None }];
     assert_eq!(placed(&mut m, &v, NAME).unwrap().size, here.size, "moved by hand");
     class(&mut m, id).moved.clear();
     class(&mut m, id).show_all = true;

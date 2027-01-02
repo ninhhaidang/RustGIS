@@ -325,6 +325,7 @@ mod desktop {
             "item" => (with_filter(dialog, crate::tl!("RustGIS items"), crate::ITEM_EXTS), false),
             "ramp" => (with_filter(dialog, crate::tl!("Colour ramps"), RAMP), false),
             "geolibre" => (with_filter(dialog, crate::tl!("GeoLibre project"), crate::GEOLIBRE_EXTS), false),
+            "arcgisProject" => (with_filter(dialog, crate::tl!("ArcGIS Pro layers"), &["lyrx", "mapx"]), false),
             "qgisProject" => (with_filter(dialog, crate::tl!("QGIS project"), QGIS_PROJECT), false),
             "layout" => (with_filter(dialog, crate::tl!("RustGIS layout"), LAYOUT), false),
             "plugin" => (with_filter(dialog, crate::tl!("RustGIS plugin"), PLUGIN), false),

@@ -175,8 +175,7 @@ impl Profile {
                 Some(&next) if next > start => (after, (x - start) / (next - start)),
                 _ => (j, 0.0),
             };
-            source.read([index(j), index(next)], fraction);
-            crate::heights::between_values(zm, [index(j), index(next)], fraction, said).ok_or_else(|| crate::heights::misplaced(TOOL))
+            source.between([index(j), index(next)], fraction, said).ok_or_else(|| crate::heights::misplaced(TOOL))
         };
         let start = end(a, said)?;
         let finish = end(b, said)?;
@@ -189,7 +188,7 @@ impl Profile {
                 crate::control::check()?;
             }
             let i = index(i);
-            source.read([i, i], 0.0);
+            source.copied(i);
             taken.take(Some(zm), i..i + 1, false, TOOL)?;
         }
         taken.take_values(finish, TOOL)?;

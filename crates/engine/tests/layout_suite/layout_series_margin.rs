@@ -155,7 +155,7 @@ fn dense_sheet(places: usize) -> Geometry {
 fn a_series_page_reprojects_a_feature_only_up_to_a_bound() {
     let limit = rustgis_map::layout::SERIES_DRAWN_MAX_VERTICES;
     // The notice and `approximated.series-fit` give the limit in words.
-    assert_eq!(limit, 20_000, "say the new limit in the notice in series.rs and in loss.rs");
+    assert_eq!(limit, 20_000, "say the new limit in series.rs and loss/codes.rs, then run cargo xtask loss-guide");
     for (places, drawn) in [(limit, true), (limit + 8, false)] {
         let sheet = dense_sheet(places);
         assert!(sheet.coord_count() <= places && sheet.coord_count() + 4 > places, "{}", sheet.coord_count());

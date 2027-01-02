@@ -170,6 +170,10 @@ fn elements(
                 let plan = crate::layout::polygon_flow::compose(drawn, e, *size, style);
                 let style = plan.style;
                 let centre = (x + w / 2., y + h / 2.);
+                // With a line in another size in any of its pieces, each piece's baseline is the page's.
+                // (Text in one piece, not wrapped in a polygon, says so by the lines it draws, below:
+                // a larger one past the box's foot moves none of them.)
+                let resized = plan.pieces.len() > 1 && plan.pieces.iter().any(|p| p.drawn.words().lines().any(|(l, _)| l.resized()));
                 // Apply opacity once to the combined halo. Hold the foreground
                 // until all the fragments behind it have been written.
                 let mut foreground = String::new();
@@ -181,10 +185,14 @@ fn elements(
                     // As the page draws it: the size in points, the block at the top, middle or bottom
                     // of the box (from the top when taller than it), lines 1.25 em times the line
                     // spacing apart, the first baseline 0.6 of the size below the block's top, lines
-                    // past the frame left out.
+                    // past the frame left out. A line's size is its largest part's, and its baseline is
+                    // as far from the others' as on the page, where it is further under a larger line's
+                    // middle. With a part in another size, each is where the page has it, so a line
+                    // much smaller than its text isn't drawn over its box.
                     let em = size.clamp(2.0, 400.0) * 1.33 / PT_PER_MM;
                     let ls = f64::from(style.line_spacing);
-                    let top = y + crate::layout::text_shift(style.valign, piece_height, em, words.s, ls);
+                    let under = em * f64::from(crate::text::styled_base(1.0, style.face));
+                    let top = y + crate::layout::text_shift(style.valign, piece_height, em, words, ls);
                     let (anchor, tx) = match style.align {
                         TextAlign::Left => ("start", x),
                         TextAlign::Center => ("middle", x + piece_width / 2.0),
@@ -192,13 +200,22 @@ fn elements(
                     };
                     // A spread line (#5198) a word at a time, each where the page draws it, so it stays
                     // text with its spaces: `None` for a line drawn whole.
-                    let lines: Vec<(f64, Line, Option<Vec<(Line, f64)>>)> = words
+                    let kept: Vec<_> = words
                         .lines()
                         .take(200)
-                        .enumerate()
-                        .map(|(i, l)| (top + em * (0.6 + 1.25 * ls * i as f64), l))
-                        .take_while(|(ly, _)| *ly <= y + piece_height + em)
+                        .scan(0.0, |above, l| {
+                            let tall = f64::from(l.0.scale());
+                            let ly = top + em * (0.6 * tall + 1.25 * ls * *above);
+                            *above += tall;
+                            (ly <= y + piece_height + em * tall).then_some((ly + under * tall, l))
+                        })
+                        .collect();
+                    // Told from the lines drawn alone: one past the frame moves none of them.
+                    let up = if resized || kept.iter().any(|(_, (l, _))| l.resized()) { 0.0 } else { under };
+                    let lines: Vec<(f64, Line, Option<Vec<(Line, f64)>>)> = kept
+                        .into_iter()
                         .map(|(ly, (l, spread))| {
+                            let ly = ly - up;
                             let pieces = spread.then(|| crate::layout::spread_pieces_mm(l, piece_width, *size, style)).flatten();
                             (ly, l, pieces)
                         })
@@ -221,6 +238,10 @@ fn elements(
                             }
                             if look.italic && !*italic {
                                 attrs.push_str(r#" font-style="italic""#);
+                            }
+                            let scale = line.scale_of(look);
+                            if scale != 1.0 {
+                                let _ = write!(attrs, r#" font-size="{}""#, num(em * f64::from(scale)));
                             }
                             attrs.push_str(&look.color.map(own).unwrap_or_default());
                             let _ = match attrs.as_str() {
@@ -697,7 +718,7 @@ fn paint(attr: &str, c: rustgis_map::Rgba) -> String {
 }
 
 /// A number with at most three decimals and no trailing zeros.
-fn num(v: f64) -> String {
+pub(crate) fn num(v: f64) -> String {
     if !v.is_finite() {
         return "0".into();
     }

@@ -1,5 +1,5 @@
 //! Exports of the selected features alone: `share.exportLayer`'s `selectedOnly` and the Export
-//! Features tool's (#5686).
+//! Features tool's (#5686), and `pg.exportLayer`'s (#4886).
 
 use super::common::new_session;
 use super::export_files_fixture::Files;
@@ -224,4 +224,19 @@ fn view_of(s: &mut Session, e: rustgis_geom::Extent) -> rustgis_render::View {
     s.view_size = (800.0, 600.0);
     s.zoom_to(&e);
     rustgis_render::View { width: 800.0, height: 600.0, pixels_per_point: 1.0, camera: s.map().camera, sky: false }
+}
+
+/// To a PostGIS table (#4886): `selectedOnly` with nothing selected, or that isn't a yes or no, is
+/// refused before the database is reached (nothing listens at this address).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn exporting_the_selection_to_postgis_needs_one() {
+    let (mut s, id) = five();
+    s.postgis = Some("host=127.0.0.1 port=1 dbname=gis".into());
+    let mut refused =
+        |only: Value| s.run("pg.exportLayer", &json!({"layer": id, "table": "points_copy", "selectedOnly": only})).unwrap_err();
+    let e = refused(json!(true));
+    assert!(e.contains("no features are selected"), "{e}");
+    let e = refused(json!("maybe"));
+    assert!(e.contains("selectedOnly must be true or false"), "{e}");
 }

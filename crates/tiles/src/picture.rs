@@ -1278,3 +1278,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+#[cfg(test)]
+mod auto_refresh_tests {
+    use super::*;
+
+    #[test]
+    fn auto_refresh_drops_drawn_pictures() {
+        let _turn = cache::turn();
+        let key = Key { style: 0, tile: TileId { z: 3, x: 1, y: 2 }, step: 0, ppp: 0, detail: 0 };
+        let picture = Arc::new(Payload::Json(serde_json::Value::Null));
+        let entry = Entry { style: Weak::new(), picture, bytes: 0, used: 0, waiting: None, failed: None, sheets: None };
+        lock().entries.insert(key, entry);
+        cache::forget_matching(&["https://v.example/{z}/{x}/{y}.pbf"]);
+        assert!(!lock().entries.contains_key(&key), "drawn from the tiles as they were");
+    }
+}

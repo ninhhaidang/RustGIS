@@ -5706,8 +5706,10 @@ impl Pages {
                 *smaller += 1;
                 return self.advance();
             }
-            // A PBF refusal can be format-specific; try GeoJSON with the same clause first.
+            // A PBF refusal can be format-specific; try GeoJSON with the same clause first. Once
+            // features were read with that clause it isn't the cause, and they are kept below.
             if arcgis
+                && read == 0
                 && page_error_status(error) == Some(400)
                 && !matches!(self.phase, Phase::Offsets { pbf: true, .. })
                 && query_value(&self.url, "where").is_some_and(|w| !w.eq_ignore_ascii_case("1%3D1") && w != "1=1")
@@ -7291,6 +7293,21 @@ mod tests {
         let note = &notes[0];
         assert_eq!(note.loss, Some(DroppedFeature), "{note:?}");
         assert!(note.contains("the page after feature 2 couldn't be read"), "{note:?}");
+
+        // A query rejected (400) at its first page fails; once features were read with its clause, a
+        // later page rejected keeps them.
+        let clause = query.replace("1%3D1", "OBJECTID%3E0");
+        let rejected = |at: &'static str| {
+            super::join_pages(&clause, 100, move |u| match query_value(u, "resultOffset") {
+                None => Ok(desc_paged.to_vec()),
+                Some(offset) if offset == at => Err("http status: 400".into()),
+                _ => Ok(page0.to_vec()),
+            })
+        };
+        assert!(rejected("0").unwrap_err().contains("the server rejected the query"));
+        let (bytes, notes) = rejected("2").unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["features"].as_array().unwrap().len(), 2);
+        assert!(matches!(&notes[..], [n] if n.loss == Some(DroppedFeature) && n.contains("after feature 2")), "{notes:?}");
 
         // Query fallback after offset 0 fails, returning a single unstripped answer: fallback
         // diagnostic is plain (its own `answer_cut` codes `DroppedOverLimit` if cut).

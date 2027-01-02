@@ -98,7 +98,7 @@ fn reason(error: &JsValue) -> String {
 
 /// The address as the page sees it: a relative one (`/data/a.tif`) made absolute, for the app's
 /// fetch layer takes only absolute ones. One that can't be made so is left for the command to refuse.
-fn resolve(url: &str) -> String {
+pub(crate) fn resolve(url: &str) -> String {
     let base = web_sys::window().and_then(|w| w.location().href().ok());
     match base {
         Some(base) => web_sys::Url::new_with_base(url, &base).map(|u| u.href()).unwrap_or_else(|_| url.to_string()),

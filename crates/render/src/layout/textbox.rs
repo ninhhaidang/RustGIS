@@ -165,7 +165,7 @@ pub(crate) fn spread_line<'a>(line: Line<'a>, width: f32, px: f32, face: text::F
 /// [`spread_line`] of a line in one look, its pieces as their words.
 #[cfg(test)]
 pub(crate) fn spread_pieces(line: &str, width: f32, px: f32, face: text::Face, spacing: f32) -> Option<Vec<(&str, f32)>> {
-    let pieces = spread_line(Line::new(line, None), width, px, face, spacing)?;
+    let pieces = spread_line(Line::new(line, None, 1.0), width, px, face, spacing)?;
     Some(pieces.into_iter().map(|(p, pen)| (p.text, pen)).collect())
 }
 
@@ -181,25 +181,36 @@ pub(crate) fn spread_pieces_mm(line: Line, width_mm: f64, size: f64, style: Text
 /// The most lines a text draws.
 pub(super) const MAX_TEXT_LINES: usize = 200;
 
-/// [`block_shift`] for the text `s` as it is drawn ([`drawn_lines`]), by its lines. A text of more
+/// How tall the block of `words`' lines is, in lines of the text's own size: each line as tall as
+/// its largest part ([`Line::scale`]), the pitch of all but the last times `line_spacing`. 0
+/// without a line.
+pub(super) fn block_lines(words: Words, line_spacing: f64) -> f64 {
+    let (mut above, mut last) = (0.0, None);
+    for (line, _) in words.lines().take(MAX_TEXT_LINES) {
+        above += last.replace(f64::from(line.scale())).unwrap_or(0.0);
+    }
+    last.map_or(0.0, |last| last + above * line_spacing)
+}
+
+/// [`block_shift`] for the text `words` as it is drawn ([`drawn_text`]), by its lines. A text of more
 /// lines than a text draws is cut at them, so it starts at the top like any block that doesn't fit
 /// its box, though the lines kept would: one rule for the page, its cut-off check, a turned text's
 /// picture and the SVG.
-pub(crate) fn text_shift(valign: TextVAlign, box_h: f64, px: f64, s: &str, line_spacing: f64) -> f64 {
-    let lines = s.lines().take(MAX_TEXT_LINES + 1).count();
-    if lines > MAX_TEXT_LINES { 0.0 } else { block_shift(valign, box_h, px, lines, line_spacing) }
+pub(crate) fn text_shift(valign: TextVAlign, box_h: f64, px: f64, words: Words, line_spacing: f64) -> f64 {
+    let cut = words.s.lines().nth(MAX_TEXT_LINES).is_some();
+    if cut { 0.0 } else { block_shift(valign, box_h, px, block_lines(words, line_spacing)) }
 }
 
-/// How far down its box of `box_h` pixels a text's block of `lines` lines at `px` pixels, spaced
-/// `line_spacing` times the usual, starts: 0 at the top; half the room it leaves in the middle;
+/// How far down its box of `box_h` pixels a text's block as tall as `lines` lines at `px` pixels
+/// ([`block_lines`]) starts: 0 at the top; half the room it leaves in the middle;
 /// all of it at the bottom, its last line's pitch ending on the box's bottom edge. A block taller
 /// than its box (or with no line) starts at its top whatever its alignment, so its first lines are
 /// the ones kept and none is drawn above the box.
-pub(crate) fn block_shift(valign: TextVAlign, box_h: f64, px: f64, lines: usize, line_spacing: f64) -> f64 {
-    if lines == 0 || valign.kept() == TextVAlign::Top {
+pub(crate) fn block_shift(valign: TextVAlign, box_h: f64, px: f64, lines: f64) -> f64 {
+    if lines == 0.0 || valign.kept() == TextVAlign::Top {
         return 0.0;
     }
-    let block = px * 1.25 * (1.0 + (lines - 1) as f64 * line_spacing);
+    let block = px * 1.25 * lines;
     let free = box_h - block;
     // A measure not a number, or past any page, is no room.
     if !free.is_finite() || free <= 0.0 {
@@ -236,7 +247,9 @@ pub(super) fn text_area(r: Rect, words: Words, size: f32, style: TextStyle, ppp:
     let px = size.clamp(2.0, 400.0) * 1.33 * ppp as f32;
     let spacing = style.spacing * 1.33 * ppp as f32;
     let w = r.width();
-    let (mut x0, mut x1, mut lines) = (f32::INFINITY, f32::NEG_INFINITY, 0u16);
+    // Its tallest line's size.
+    let mut tall = 0.0_f32;
+    let (mut x0, mut x1) = (f32::INFINITY, f32::NEG_INFINITY);
     for (line, spread) in words.lines().take(200) {
         let (lo, hi) = line.extent(px, style.face, spacing);
         // A spread line's ink ends on the box's right edge.
@@ -248,13 +261,14 @@ pub(super) fn text_area(r: Rect, words: Words, size: f32, style: TextStyle, ppp:
             TextAlign::Center => ((w - (hi - lo)) / 2.0, (w + (hi - lo)) / 2.0),
             TextAlign::Right => (w - (hi - lo), w),
         };
-        (x0, x1, lines) = (x0.min(a), x1.max(b), lines + 1);
+        (x0, x1, tall) = (x0.min(a), x1.max(b), tall.max(px * line.scale()));
     }
     // Down to its last line, where its block alignment and line spacing put it.
-    let shift = text_shift(style.valign, f64::from(r.height()), f64::from(px), words.s, f64::from(style.line_spacing)) as f32;
-    let block = (1.0 + (f32::from(lines) - 1.0) * style.line_spacing) * px * 1.25;
-    let down = (r.height() + px).min(shift + block);
-    (lines > 0).then(|| Rect::from_ltrb(x0 - px, shift - px, x1 + px, down + px)).flatten()
+    let spaced = f64::from(style.line_spacing);
+    let shift = text_shift(style.valign, f64::from(r.height()), f64::from(px), words, spaced) as f32;
+    let block = block_lines(words, spaced) as f32 * px * 1.25;
+    let down = (r.height() + tall).min(shift + block);
+    (tall > 0.0).then(|| Rect::from_ltrb(x0 - tall, shift - tall, x1 + tall, down + tall)).flatten()
 }
 
 /// Draws with `draw` (given the box to draw in and how many of the page's pixels one of its own
@@ -321,7 +335,8 @@ pub(super) fn draw_turned_box(pm: &mut Canvas, r: Rect, degrees: f32, area: Rect
 /// A justified text's line to spread ([`drawn_lines`]) is drawn a word at a time, its spaces
 /// widened so it ends on the box's right edge ([`spread_line`]); its outline goes with each
 /// word, and on a recording each word stays text. So does each part of a marked text's line
-/// (#5198), in its own look on the line's one baseline, its halo the text's.
+/// (#5198), in its own look on the line's one baseline, its halo the text's. A line is as tall as
+/// its largest part.
 #[expect(clippy::too_many_arguments, reason = "the box, the words and their look, and the page's scale")]
 pub(super) fn text_block<'w>(
     pm: &mut Canvas,
@@ -352,20 +367,24 @@ pub(super) fn text_blocks<'w>(
     let spacing = style.spacing * 1.33 * ppp as f32;
     let mut placed = Vec::new();
     let mut place = |line: Line<'w>, left: f32, y: f32| {
-        placed.extend(line.pieces(px, style.face, spacing).map(|p| (p.text, left + p.pen, y + p.down, p.face, p.color)));
+        placed.extend(line.pieces(px, style.face, spacing).map(|p| (p.text, left + p.pen, y + p.down, p.px, p.face, p.color)));
     };
     for (r, words) in blocks {
-        let shift = text_shift(style.valign, f64::from(r.height()), f64::from(px), words.s, f64::from(style.line_spacing)) as f32;
-        let mut y = r.y() + shift + px * 0.6;
+        let shift = text_shift(style.valign, f64::from(r.height()), f64::from(px), words, f64::from(style.line_spacing)) as f32;
+        // A line's middle is 0.6 of its size under its top, so it moves with the line's own.
+        let (mut y, mut tall) = (r.y() + shift + px * 0.6, px);
         for (line, spread) in words.lines().take(200) {
-            if y > r.y() + r.height() + px {
+            let own = px * line.scale();
+            y += (own - tall) * 0.6;
+            tall = own;
+            if y > r.y() + r.height() + tall {
                 break;
             }
             if spread && let Some(pieces) = spread_line(line, r.width(), px, style.face, spacing) {
                 for (piece, pen) in pieces {
                     place(piece, r.x() + pen, y);
                 }
-                y += px * 1.25 * style.line_spacing;
+                y += tall * 1.25 * style.line_spacing;
                 continue;
             }
             // Centred and right-aligned lines are placed by the ink they draw (italic overhang and a
@@ -380,18 +399,18 @@ pub(super) fn text_blocks<'w>(
                 }
             };
             place(line, left, y);
-            y += px * 1.25 * style.line_spacing;
+            y += tall * 1.25 * style.line_spacing;
         }
     }
-    if let Some(halo) = look.halo.drawn(halo_ink(color, placed.iter().map(|p| p.4))) {
+    if let Some(halo) = look.halo.drawn(halo_ink(color, placed.iter().map(|p| p.5))) {
         // One call, so one coat: a see-through halo doesn't double between words or lines (#5972).
         let parts: Vec<_> = placed
             .iter()
             // A part in a clear colour takes none, as a clear text doesn't.
             .filter(|(.., own)| own.unwrap_or(color).a() > 0)
-            .map(|&(piece, left, y, face, _)| (piece, left, y, face))
+            .map(|&(piece, left, y, px, face, _)| (piece, left, y, px, face))
             .collect();
-        text::line_halo_at(pm, &parts, px, spacing, halo, ppp as f32);
+        text::line_halo_at(pm, &parts, spacing, halo, ppp as f32);
     }
     // The outline's width is in points, as the size is.
     let outline = look.outline.map(|o| (o.color, look.outline_width() * 1.33 * ppp as f32));
@@ -410,7 +429,7 @@ pub(super) fn text_blocks<'w>(
             })
         }
     };
-    for (piece, left, y, face, own) in placed {
+    for (piece, left, y, px, face, own) in placed {
         text::styled_outlined_at(pm, piece, left, y, px, (own.unwrap_or(color), fill), face, spacing, outline);
     }
 }

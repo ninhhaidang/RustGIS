@@ -910,6 +910,17 @@ pub fn tables(conn: &Conn) -> Result<Vec<Table>> {
     Ok(out)
 }
 
+/// How many tables and views of the selected database have no spatial column: those the login can
+/// see, without the server's own and the one that keeps the database's diagrams. `None` when the
+/// server takes too long to say.
+pub fn non_spatial(conn: &Conn) -> Result<Option<usize>> {
+    let sql = "SELECT COUNT(*) FROM sys.objects o WHERE o.type IN ('U', 'V') AND o.is_ms_shipped = 0 AND o.name <> 'sysdiagrams' \
+               AND NOT EXISTS (SELECT 1 FROM sys.columns c JOIN sys.types t ON t.user_type_id = c.user_type_id \
+               WHERE c.object_id = o.object_id AND t.name IN ('geometry', 'geography'))";
+    let rows = conn.query_within(sql, &[], PROBE_TIMEOUT)?;
+    Ok(rows.as_deref().and_then(|r| r.first()).and_then(|r| int_of(at(r, 0))).and_then(|n| usize::try_from(n).ok()))
+}
+
 pub fn find_table(conn: &Conn, name: &str) -> Result<Table> {
     db_rows::find(&tables(conn)?, name, Table::parts)
 }
@@ -2294,6 +2305,34 @@ mod tests {
         assert!(!said.contains("Config::"), "{said}");
         // Other TLS failures keep their own words.
         assert!(tls("protocol version not supported").contains("protocol version"));
+    }
+
+    /// Tables and views without a spatial column are counted, and one with such a column isn't.
+    #[test]
+    #[ignore = "needs a live SQL Server database with table creation rights in RUSTGIS_TEST_MSSQL"]
+    fn sqlserver_live_tables_without_geometry_are_counted() {
+        let Ok(address) = std::env::var("RUSTGIS_TEST_MSSQL") else { return };
+        let super::super::duckdb::Database::Sqlserver(address) = super::super::duckdb::Database::parse(&address) else {
+            panic!("not a connection")
+        };
+        let conn = connect(&address, true).unwrap_or_else(|e| panic!("{e}"));
+        let run = |sql: &str| conn.query(sql, &[]).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        let name = format!("rustgis_others_{}", std::process::id());
+        struct Dropped<'a>(&'a Conn, &'a str);
+        impl Drop for Dropped<'_> {
+            fn drop(&mut self) {
+                let _ = self.0.query(&format!("DROP VIEW IF EXISTS dbo.{}_view", self.1), &[]);
+                let _ = self.0.query(&format!("DROP TABLE IF EXISTS dbo.{0}_sites, dbo.{0}_plain", self.1), &[]);
+            }
+        }
+        let _dropped = Dropped(&conn, &name);
+        let count = || non_spatial(&conn).unwrap_or_else(|e| panic!("{e}")).unwrap();
+        let before = count();
+        run(&format!("CREATE TABLE dbo.{name}_sites (id INT PRIMARY KEY, g geometry)"));
+        assert_eq!(count(), before);
+        run(&format!("CREATE TABLE dbo.{name}_plain (id INT PRIMARY KEY, result NVARCHAR(20))"));
+        run(&format!("CREATE VIEW dbo.{name}_view AS SELECT * FROM dbo.{name}_plain"));
+        assert_eq!(count(), before + 2);
     }
 
     #[test]

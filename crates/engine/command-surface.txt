@@ -216,14 +216,14 @@ labels.class.clear layer?
 labels.class.move layer? class to
 labels.class.remove layer? class
 labels.class.rename layer? class name
-labels.class.update layer? class? where? visible?
+labels.class.update layer? class? where? visible? slide?
 labels.convert layer? name?
 labels.distanceRange layer? class? closest? farthest? clear?
 labels.enable layer? on?
 labels.field layer? class? field
 labels.fonts search?
 labels.lock on?
-labels.move layer? class? feature? row? to
+labels.move layer? class? feature? row? to? side? along?
 labels.pause on?
 labels.placement layer? class? position? to? side? offset? repeat? lineOffset? overrun? otherPositions? stack? minSize? fit? abbreviations? showAll? weight? priorityField? priorityReversed? obstacleWeight? clearance? removeDuplicates? callout? repel? lineStyle? guide?
 labels.report layer? layout? frame? width? height? limit? placed?
@@ -231,18 +231,18 @@ labels.resetMoved layer? class? all?
 labels.scaleRange layer? class? min? max? clear?
 labels.style layer? class? size? color? halo? haloColor? haloWidth? spacing? stretch? bold? italic? font? background? wrapChar? wrapLength? lineAlign?
 labels.viewUnplaced on?
-layer.addData path name? layer? layers? pdfLayers? paperSpace? blocks? stream? as? crs? encoding? x? y? wkt? delimiter? fields? columns? qgisStyle? scaled? undef? ctl? credit?
+layer.addData path name? layer? layers? pdfLayers? paperSpace? blocks? stream? as? crs? encoding? x? y? wkt? delimiter? fields? columns? qgisStyle? scaled? undef? variable? index? ctl? credit?
 layer.addDataBytes fileName data zoom? layer? name? x? y? wkt? crs? encoding? delimiter? paperSpace? blocks? stream? as? pdfLayers? fields? columns? credit? qgisStyleText? qgisStyleFile? scaled?
 layer.addDataText fileName text name? x? y? wkt? crs? delimiter? layer? paperSpace? blocks? qgisStyleText? qgisStyleFile?
 layer.addDatabase database password? layer? crs? name? stream?
-layer.addDownload id url name? layer? zoom? x? y? wkt? crs? encoding? delimiter? paperSpace? blocks? stream? as? pdfLayers? fields? columns? service? bounds? coverage? coverageCrs? drawingInfo? geolibreProject? geolibreLayer? geolibreZarr? connection? anonymous? request? bbox? where? window? scaled? undef? ctl? cellSize? start? end? unit? interval? format?
+layer.addDownload id url name? layer? layers? zoom? x? y? wkt? crs? encoding? delimiter? paperSpace? blocks? stream? as? pdfLayers? fields? columns? service? bounds? coverage? coverageCrs? drawingInfo? geolibreProject? geolibreLayer? geolibreZarr? connection? anonymous? request? bbox? where? window? scaled? undef? variable? index? ctl? cellSize? start? end? unit? interval? format?
 layer.addEncodedPolyline polyline precision? name?
 layer.addJoin layer? field joinTable joinField?
 layer.addLayerFile path? text? data? group? to?
 layer.addPhotos paths? folder? name?
 layer.addSample name
 layer.addSql sql name? database? password? crs? stream? ran?
-layer.addUrl url bytes? format? name? layer? zoom? x? y? wkt? crs? encoding? delimiter? paperSpace? blocks? stream? as? pdfLayers? fields? columns? whole? cog? bbox? where? cellSize? cube? start? end? unit? interval? dates? connection? allPages? service? bounds? from? fromDocument? anonymous? coverage? coverageCrs? request? scaled? undef? ctl?
+layer.addUrl url bytes? format? name? layer? layers? zoom? x? y? wkt? crs? encoding? delimiter? paperSpace? blocks? stream? as? pdfLayers? fields? columns? whole? cog? bbox? where? cellSize? cube? start? end? unit? interval? dates? connection? allPages? service? bounds? from? fromDocument? anonymous? coverage? coverageCrs? request? scaled? undef? variable? index? ctl?
 layer.addZarr path url variable? index? cells? bbox? crs? name? time? start? end? ran? summary? anonymous?
 layer.aggregation layer? shape size? distance? placement? ring? ringWidth? gap? center? centerSize? centerOutline? symbolSize? fill? outline? count? radius? radiusUnit? weight? max? ramp?
 layer.blend layer? mode features
@@ -302,11 +302,12 @@ layer.scaleRange layer? min? max?
 layer.select layer? mode?
 layer.selectable layer? on?
 layer.shadow layer? dx? dy? blur? color? opacity? off?
-layer.sizeBy layer? field? min? max? minSize? maxSize? scaling?
+layer.sizeBy layer? field? min? max? minSize? maxSize? scaling? legendValues?
 layer.strokeLevels layer? on? outlineLevel?
+layer.styleRoads layer? field? palette?
 layer.swipe layer? position? off?
-layer.symbolBy layer? size? fill? stroke? strokeWidth? angle?
-layer.symbology layer? type field? expression? classes? maxClasses? heading? method? breaks? ramp? min? max? minSize? maxSize?
+layer.symbolBy layer? size? fill? stroke? strokeWidth? angle? gradientFrom? gradientTo?
+layer.symbology layer? type field? expression? classes? maxClasses? heading? method? breaks? ramp? min? max? minSize? maxSize? legendValues?
 layer.template template name?
 layer.tone layer? index? saturation? brightness? contrast? mask? reset?
 layer.transparency layer? value
@@ -315,9 +316,11 @@ layer.zoomTo layer?
 layout.activate name layout
 layout.addElement layout? kind frame? of? text? size? color? bold? italic? align? letterSpacing? rotation? anchor? wrap? halo? haloColor? haloWidth? valign? lineSpacing? case? markup? flowPolygon? literal? font? fallback? title? subtitle? allClasses? hideOther? showNoData? exclude? layerOrder? columnBreaks? oneRow? columns? textSize? xTitle? yTitle? xClasses? yClasses? shares? classLabels? hiddenClasses? classDetails? headings? patches? patchWidth? patchHeight? patchShape? linePatch? pointSymbols? pointScale? rowGap? wrapWidth? titleBold? titleColor? layerNameBold? layerNameColor? labelBold? labelColor? titleSizeFactor? layerNameSizeFactor? labelSizeFactor? sizes? showCounts? showLayerNames? orientation? ticks? tickSide? reverse? fill? width? radius? clip? dash? dir? head? points? angle? length? image? svg? path? layer? field? label? group? statistic? order? bars? other? stack? values? decimals? barColor? classes? labelAlign? mirror? max? hideLabels? barOutline? form? percent? field2? endColors? endNames? rows? fields? header? sort? descending? selectedOnly? inFrameOnly? step? stepY? type? crs? short? mgrs? labels? style? tickLength? format? hemisphere? edges? labelOrientation? labelSize? off? index? name? direction? from? to? highlight? where? scale? at? section? band? side? gap? thickness? unit? lineColor? lineWidth? min? guides? fills? exaggeration? outline? units? divisions? subdivisions? divisionsBeforeZero? labelPosition? unitLabel? unitLabelPosition? divisionValue? fit? x? y? w? h? background? shadow?
 layout.addFrame layout? shape? points? map? theme? mapGraticule? x? y? w? h?
+layout.align layout? elements to relativeTo?
 layout.arrange layout? element to
 layout.arrangement favourite? save? arrangement? remove?
 layout.close
+layout.distribute layout? elements axis by?
 layout.duplicate name? layout? newName?
 layout.duplicateElement layout? element dx? dy?
 layout.export layout? path dpi? allPages? georeference? pdf?
@@ -344,6 +347,7 @@ map.basemap name keepTiles? color?
 map.bodies
 map.body name? basemap?
 map.camera lon? lat? scale?
+map.checkColors layer? vision? limit?
 map.clipping mode distance?
 map.colorVision mode
 map.convertPosition lon x lat y crs? position? digits?
@@ -352,7 +356,7 @@ map.drawingMode mode
 map.duplicate map? name?
 map.effects sunTime? weather? vignette? edges? stars? tiltShift? grain? brightness? contrast? saturation? sepia? reset?
 map.expandTiles name? index? id? on?
-map.exportBlock path texture?
+map.exportBlock path texture? layers? cell?
 map.exportOrbit path frames? turn? width? height? dpi? speed?
 map.extent
 map.extractTiles index? name? id? bounds minZoom maxZoom path
@@ -379,6 +383,7 @@ map.removeTiles name? index? id?
 map.rename name map?
 map.repairTiles name? index? id? path
 map.resetNorth
+map.reverseGeocode lon lat provider? url?
 map.route from to via? mode? avoid? imperial? language? url? addLayer? zoom? answer? route?
 map.save path map?
 map.search query limit? go?
@@ -386,7 +391,9 @@ map.selectTiles name? index? id?
 map.setBearing bearing by
 map.setPitch pitch by
 map.setScale scale
+map.setScaleRanges ranges
 map.setTiles name? index? id? visible? opacity? blend? resampling? move? to? rename? bands? range? dequantize? scaled? legend? hiddenLayers? layers? styleLayers? singleImage? tileSize? minZoom? maxZoom? mask?
+map.suggestScaleRanges layers? replace?
 map.terrain layer? tiles? encoding? exaggeration? block? water? off?
 map.theme.add name map?
 map.theme.apply name map?
@@ -445,7 +452,7 @@ pg.addLayer table where? limit? name? crs?
 pg.connect connection? host? port? database? user? password? sslmode?
 pg.discardEdits layer?
 pg.disconnect
-pg.exportLayer layer? table schema? replace?
+pg.exportLayer layer? table schema? replace? selectedOnly?
 pg.pendingEdits layer?
 pg.saveEdits layer?
 pg.status
@@ -484,8 +491,10 @@ project.checkpoints
 project.clearLog
 project.connections
 project.coordinateSystem crs? fromFirstLayer?
+project.deleteCheckpoint name
 project.exportLog path format?
 project.fromTemplate path? text? data? name?
+project.importArcgisPro path? text? data? dir?
 project.importGeolibre path? url? text? data? dir?
 project.importQgis path? text? data? dir?
 project.log since? until? command? failed? limit?
@@ -544,7 +553,7 @@ raster.scaled layer? scaled?
 raster.setDefaultStyle fromLayer? layer? ramp? invert? stretch? low? high? n? resampling? reset?
 raster.spectral layer lon? lat? points? zone?
 raster.stretch layer? type low? high? n? min? max? like?
-raster.symbology layer? type band? ramp? invert? classes? method? breaks? azimuth? altitude? zFactor? shadow? sky? texture? fill? ambient? balanced? shadowSoftness? aerial? terrain? flats? generalize? rockHachures? rock? adapt? sunColor? shadowColor? zScaling? zPower? zPixelFactor? tones? grey?
+raster.symbology layer? type band? ramp? invert? stops? stepped? classes? method? breaks? azimuth? altitude? zFactor? shadow? sky? texture? fill? ambient? balanced? shadowSoftness? aerial? terrain? flats? generalize? rockHachures? rock? adapt? sunColor? shadowColor? zScaling? zPower? zPixelFactor? tones? grey?
 raster.zarrInfo path url bbox? variable? anonymous?
 report.activate report
 report.attachments report? field
@@ -593,7 +602,7 @@ service.refresh group? layer? text? documents? responses? connection? anonymous?
 share.analyzeGeoLens layer? connection item? asNew? target? map? includeHidden?
 share.dataStore name? path? remove?
 share.export3d layer? path format? heightField? height? zScale?
-share.exportLayer layer? path selectedOnly? crs? mode? tableName? geoparquet? covering? spatialOrder?
+share.exportLayer layer? path selectedOnly? crs? xy? mode? tableName? geoparquet? covering? spatialOrder?
 share.exportMap path width? height? dpi? fit? cog?
 share.exportRaster layer? path band? cog? dataType? noData? tiles? bbox? zoom?
 share.exportTable table path mode? tableName? sort? limit?
