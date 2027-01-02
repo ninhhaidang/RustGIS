@@ -80,8 +80,12 @@ impl PreparedRatios {
         // A layer an earlier step of the script made is made again when the script lands.
         #[cfg(not(target_arch = "wasm32"))]
         let same_layer = same_layer || crate::cmd::gp::replayed_layer_matches(s, self.map, self.id, self.instance, l.id, l.instance_id());
+        // A script's landing runs its steps again, so a table edited by an earlier one is joined
+        // into columns of its own: its rows are compared by value, as `data.similar` compares them.
+        #[cfg(not(target_arch = "wasm32"))]
+        let replayed = matches!(s.tools_ahead, Some(crate::cmd::gp::Ahead::Taking(..)));
         #[cfg(target_arch = "wasm32")]
-        let _ = (s, self.map, self.id);
+        let (replayed, _) = (false, (s, self.map, self.id));
         same_layer
             && &self.request == request
             && self.renderer == l.renderer
@@ -89,9 +93,9 @@ impl PreparedRatios {
             && self.dataset.held_in == l.dataset.held_in
             && self.dataset.crs == l.dataset.crs
             && self.dataset.fields == l.dataset.fields
-            && self.dataset.features.shares(&l.dataset.features)
             && self.query == l.definition_query
             && self.source == l.source.as_ref().map(|src| src.read_identity())
+            && (self.dataset.features.shares(&l.dataset.features) || (replayed && self.dataset.features == l.dataset.features))
     }
 }
 

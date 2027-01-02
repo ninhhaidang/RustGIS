@@ -232,8 +232,10 @@ fn manual_ratio_bounds_stay_in_ratio_units_until_the_divisor_is_cleared() {
     };
     set(&mut s, json!({"field":"affected", "normalization":"population.pop", "breaks":[0.01]})).unwrap();
     assert_numbers(graduated(&s).1, &[0.01, 2.469134]);
-    set(&mut s, json!({})).unwrap();
-    assert_numbers(graduated(&s).1, &[0.01, 2.469134]);
+    for kept in [json!({}), json!({"normalization":"POPULATION.POP"})] {
+        set(&mut s, kept).unwrap();
+        assert_numbers(graduated(&s).1, &[0.01, 2.469134]);
+    }
     for invalid in [json!("name"), json!("unknown"), json!(5)] {
         assert!(set(&mut s, json!({"normalization":invalid})).is_err());
         assert_numbers(graduated(&s).1, &[0.01, 2.469134]);
@@ -369,6 +371,31 @@ fn a_script_normalizes_a_layer_its_earlier_step_made() {
     let read = read_ahead(&mut s, "script.run", &p).unwrap().run(&Control::new()).unwrap();
     read_land(&mut s, read).unwrap();
     assert_eq!(s.map().layer_by_name("Near").unwrap().renderer.normalization(), Some("affected"));
+}
+
+/// The join is refreshed once on the script's copy and again when the script lands.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_script_normalizes_by_a_joined_field_its_earlier_step_changed() {
+    use rustgis_analysis::control::Control;
+    use rustgis_engine::cmd::reads::{read_ahead, read_land};
+    let mut s = session_with_regions(Some(POPULATIONS));
+    join_population(&mut s);
+    s.statistics_need_read_ahead(true);
+    let edit = json!({"table":"population","field":"pop","expression":"pop * 2"});
+    let style = json!({"layer":"regions","type":"graduated","field":"affected","normalization":"population.pop","method":"equalInterval","classes":2});
+    let p = json!({"script":format!("edit.calculateField {edit}\nlayer.symbology {style}")});
+    let read = read_ahead(&mut s, "script.run", &p).unwrap().run(&Control::new()).unwrap();
+    read_land(&mut s, read).unwrap();
+    let doubled = [12_345.0 / 2e6, 6_789.0 / 4e6, 1_234_567.0 / 1e6, 900.0 / 5e5, 3_000.0 / 8e6];
+    assert_numbers(graduated(&s).1, &equal_interval(&doubled, 2));
+
+    // A table changed while the script was prepared gives other classes: refused.
+    let read = read_ahead(&mut s, "script.run", &p).unwrap().run(&Control::new()).unwrap();
+    s.run("edit.calculateField", &json!({"table":"population","field":"pop","expression":"pop + 1"})).unwrap();
+    let before = graduated(&s).0.renderer.clone();
+    assert!(read_land(&mut s, read).is_err());
+    assert_eq!(graduated(&s).0.renderer, before);
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -16752,7 +16752,9 @@ fn kept_bounds(l: &rustgis_map::Layer, field: &str, by: Option<&str>, range: Opt
     // Manual with no bounds keeps the layer's current ones on the same field, so switching
     // to it changes nothing.
     match &l.renderer {
-        Renderer::Graduated { field: f, breaks, .. } if f == field && by == l.renderer.normalization() => {
+        Renderer::Graduated { field: f, breaks, .. }
+            if f == field && by.map(str::to_ascii_lowercase) == l.renderer.normalization().map(str::to_ascii_lowercase) =>
+        {
             let mut b = breaks.clone();
             // On a layer read in place, the last bound closed the classes at the largest
             // value read, or at the file's: the open class takes its place, so the classes

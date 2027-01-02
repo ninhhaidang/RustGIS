@@ -6257,7 +6257,7 @@ fn symbology(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                     ui.horizontal(|ui| {
                         let input_label = ui.label(tl!("Classes"));
                         // Dividing by a field reads every row: a drag asks once, for the count it stops at.
-                        let id = egui::Id::unique(("ratio_classes", l.id));
+                        let id = egui::Id::unique(("ratio_classes", l.instance_id()));
                         let held = ui.data(|d| d.get_temp::<usize>(id));
                         let mut k = held.unwrap_or(asked);
                         let resp = ui.add(egui::DragValue::new(&mut k).update_while_editing(false).range(1..=12)).labelled_by(input_label.id);
@@ -6276,8 +6276,8 @@ fn symbology(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                         }
                     });
                 }
+                ramp_picker_with(app, ui, ramp, t, !l.graphics);
             });
-            ramp_picker_with(app, ui, ramp, t, !l.graphics);
             ui.add_space(6.0);
             legend_list(app, ui, &l, t);
         }
@@ -16001,8 +16001,13 @@ pub(crate) mod tests {
         );
         h.run_steps(3);
 
-        let controls =
-            [(Role::ComboBox, "Field"), (Role::ComboBox, "Normalization"), (Role::ComboBox, "Method"), (Role::SpinButton, "Classes")];
+        let controls = [
+            (Role::ComboBox, "Field"),
+            (Role::ComboBox, "Normalization"),
+            (Role::ComboBox, "Method"),
+            (Role::SpinButton, "Classes"),
+            (Role::Button, "Invert Color Ramp"),
+        ];
         for (role, label) in controls {
             assert!(h.get_by_role_and_label(role, label).accesskit_node().is_disabled(), "{label} still sends the old style");
         }
