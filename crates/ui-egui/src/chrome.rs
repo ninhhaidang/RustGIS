@@ -1287,11 +1287,9 @@ pub fn shortcuts(app: &mut RustGisApp, ctx: &egui::Context) {
     };
     // The layer chooser handles plain Escape beside its Cancel button, after shortcuts.
     // Leave it there only when no field, dialog or drawing owns the key.
-    let chooser_escape = !app.ui.choosing.is_empty()
+    let chooser_escape = app.ui.choosing.first().is_some_and(|c| c.owns_escape(ctx))
         && app.dialogs.open.is_none()
         && !typing
-        && !text_field
-        && crate::widgets::escaped_this_pass(ctx).is_none()
         && !crate::inuse::clicking(app)
         && escape_free();
     // Escape cancels a dialog, from its own box or button, or with nothing focused (#5376). It isn't

@@ -750,6 +750,8 @@ pub const LOG_ERROR_CHARS: usize = 500;
 /// numbers identify a change even after Undo and a different edit at the same depth.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LogHistory {
+    /// A change that takes one step when replayed.
+    Edit,
     /// One more file joined the preceding Undo step.
     JoinedFile { before: u64, after: u64 },
     /// The state undone or redone.
@@ -978,6 +980,8 @@ impl SessionLog {
             e.at = last.at;
             e.seq = last.seq;
             e.restored |= last.restored;
+            // A repeat that changes nothing leaves the step the earlier ones made.
+            e.history = e.history.or(last.history);
             e.millis = last.millis.saturating_add(e.millis);
             *last = e;
             // The newest entry changed: a view of the log reads it again.

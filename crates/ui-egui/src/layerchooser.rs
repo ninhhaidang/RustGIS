@@ -49,6 +49,21 @@ pub struct Chooser {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
+impl Chooser {
+    fn window_id(&self) -> egui::Id {
+        egui::Id::unique(("choose_layers", &self.path))
+    }
+
+    /// egui releases focus before shortcuts run. A button in this window still
+    /// gives its Escape to Cancel. Text fields and other panes keep theirs.
+    pub(crate) fn owns_escape(&self, ctx: &egui::Context) -> bool {
+        !crate::widgets::text_box_has_escape(ctx)
+            && crate::widgets::escaped_this_pass(ctx)
+                .or_else(|| ctx.memory(|m| m.focused()))
+                .is_none_or(|id| ctx.read_response(id).is_some_and(|r| r.layer_id.id == self.window_id()))
+    }
+}
+
 #[cfg(test)]
 impl Chooser {
     /// The file it asks about.
@@ -651,8 +666,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
             }
         }
     }
-    // Enter and Escape are the chooser's only while nothing else has the keyboard: a key pressed
-    // in a text box elsewhere (or in the chooser's filter) is that box's.
+    // Enter activates a focused control before it can accept the whole chooser.
     let keys_free = ctx.memory(|m| m.focused().is_none());
     let t = Tokens::get(ctx);
     let mut open = true;
@@ -663,7 +677,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
         .map_or_else(|| c.path.clone(), |n| n.to_string_lossy().into_owned());
     let title = if c.layers.is_empty() { tl!("Add Data") } else { tl!("Choose Layers") };
     egui::Window::new(title)
-        .id(egui::Id::unique(("choose_layers", &c.path)))
+        .id(c.window_id())
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
@@ -749,8 +763,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                 cancel = crate::widgets::dialog_button(ui, tl!("Cancel"), None, egui::vec2(84.0, 28.0)).clicked();
             });
         });
-    if keys_free && !crate::widgets::text_box_has_escape(ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-    {
+    if c.owns_escape(ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         app.ui.choosing.remove(0);
         crate::inuse::drop_repeats(app, egui::Key::Escape);
         return;

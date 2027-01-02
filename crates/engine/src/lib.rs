@@ -3363,6 +3363,7 @@ impl Session {
                             "layer.addData" if joined && self.state != history_before.0 => {
                                 Some(project_log::LogHistory::JoinedFile { before: history_before.0, after: self.state })
                             }
+                            _ if self.state != history_before.0 => Some(project_log::LogHistory::Edit),
                             _ => None,
                         };
                         self.log_entry(e, joined && !add);

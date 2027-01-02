@@ -22,7 +22,7 @@ type Key = Piece;
 const STEP_BYTES: usize = size_of::<Step>();
 
 /// Bound retained metadata copies and history traversal, alongside the estimated memory budget.
-const MAX_HISTORY_STEPS: usize = 200;
+pub(crate) const MAX_HISTORY_STEPS: usize = 200;
 
 fn step_bytes(step: &Step) -> usize {
     STEP_BYTES.saturating_add(key_buffer_bytes(&step.8.rows)).saturating_add(step.8.owned_bytes)

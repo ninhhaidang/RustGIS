@@ -55,7 +55,7 @@ enum Format {
 /// One entry of the log as the script writes it.
 enum Step {
     /// A command to run, with its parameters, and notes to put above it.
-    Run { notes: Vec<String>, cmd: String, params: Value },
+    Run { notes: Vec<String>, cmd: String, params: Value, calls: usize },
     /// A comment saying why the command isn't run, with the command commented out when it can be
     /// written.
     Comment { why: String, cmd: Option<(String, Value)> },
@@ -70,6 +70,7 @@ enum Step {
 struct Walk {
     format: Format,
     gone: Files,
+    history: ReplayHistory,
     /// Files a step the script runs writes: a later read of one finds it there again.
     made: HashSet<String>,
     /// The script no longer makes the same undo steps the session did (a step it leaves out, or
@@ -106,8 +107,14 @@ fn script(s: &mut Session, p: &Value) -> CmdResult {
     let off_entries = turned_off_in_entries(s.log.entries());
     let off = turned_off > 0;
     let initial_diverged = s.log.dropped() > 0 || turned_off > off_entries;
-    let mut walk =
-        Walk { format, gone: Files::default(), made: HashSet::new(), diverged: initial_diverged, checkpoint_diverged: initial_diverged };
+    let mut walk = Walk {
+        format,
+        history: ReplayHistory::default(),
+        gone: Files::default(),
+        made: HashSet::new(),
+        diverged: initial_diverged,
+        checkpoint_diverged: initial_diverged,
+    };
     let mut cleared = false;
     let mut on = true;
     let mut steps = Vec::with_capacity(s.log.len());
@@ -177,28 +184,16 @@ fn script(s: &mut Session, p: &Value) -> CmdResult {
         }
         body.push('\n');
     }
-    // Python adds each file separately. Count the adds in each shared Undo step
-    // by the state it made, even if other log entries separate the reads.
-    let mut files_by_state = HashMap::<u64, usize>::new();
     for (n, (e, step)) in s.log.entries().zip(steps).enumerate() {
         let title = format!("# {}. {} ({} UTC)", n + 1, line(&e.command), e.time_utc());
         body.push('\n');
         match step {
-            Step::Run { notes, cmd, params } => {
+            Step::Run { notes, cmd, params, calls } => {
                 body.push_str(&title);
                 body.push('\n');
                 for note in notes {
                     body.push_str(&format!("# {note}\n"));
                 }
-                let calls = match e.history {
-                    Some(LogHistory::JoinedFile { before, after }) => {
-                        let files = files_by_state.remove(&before).unwrap_or(1) + 1;
-                        files_by_state.insert(after, files);
-                        1
-                    }
-                    Some(LogHistory::Move(state)) => files_by_state.get(&state).copied().unwrap_or(1),
-                    None => 1,
-                };
                 // Command scripts already leave history moves as comments. A Python loop
                 // keeps repeated Undo and Redo of a large drop linear in the log size.
                 if calls > 1 {
@@ -301,6 +296,43 @@ fn script(s: &mut Session, p: &Value) -> CmdResult {
     super::history::written(s, "project.sessionScript", p, &text, answer)
 }
 
+/// Python adds each dropped file separately. Track the retained steps even
+/// after later edits evict the first file of a group.
+#[derive(Default)]
+struct ReplayHistory {
+    depth: usize,
+    files_by_state: HashMap<u64, usize>,
+}
+
+impl ReplayHistory {
+    /// None if the whole move no longer fits. Never emit a partial Undo loop.
+    fn calls(&mut self, e: &LogEntry) -> Option<usize> {
+        use crate::undo_memory::MAX_HISTORY_STEPS;
+        let calls = match e.history {
+            Some(LogHistory::JoinedFile { before, after }) => {
+                let files = self.files_by_state.remove(&before).unwrap_or(1) + 1;
+                self.files_by_state.insert(after, files);
+                1
+            }
+            Some(LogHistory::Move(state)) => {
+                let count = self.files_by_state.get(&state).copied().unwrap_or(1);
+                if e.command == "edit.undo" {
+                    if count > self.depth && !self.files_by_state.is_empty() {
+                        return None;
+                    }
+                    self.depth = self.depth.saturating_sub(count);
+                    return Some(count);
+                }
+                count
+            }
+            Some(LogHistory::Edit) => 1,
+            None => return Some(1),
+        };
+        self.depth = (self.depth + calls).min(MAX_HISTORY_STEPS);
+        Some(calls)
+    }
+}
+
 impl Walk {
     /// What the script does with log entry `e`.
     fn step(&mut self, e: &LogEntry) -> Step {
@@ -400,7 +432,18 @@ impl Walk {
         if let Some(path) = params.get("path").and_then(Value::as_str) {
             self.made.insert(path.to_string());
         }
-        Step::Run { notes, cmd, params }
+        let calls = if self.format == Format::Python {
+            let Some(calls) = self.history.calls(e) else {
+                return with(format!(
+                    "Python adds dropped files separately. This Undo needs more than the {} history steps kept during replay",
+                    crate::undo_memory::MAX_HISTORY_STEPS
+                ));
+            };
+            calls
+        } else {
+            1
+        };
+        Step::Run { notes, cmd, params, calls }
     }
 }
 

@@ -17,6 +17,84 @@ use crate::range_server_fixture::serve_ranges;
 use rustgis_engine::{Project, Session};
 use serde_json::{Value, json};
 
+/// Desktop drops share one history step. Python adds the same files separately.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn session_script_checks_the_whole_drop_before_undoing_any_file() {
+    use rustgis_engine::data::loss::LossCode;
+
+    let files = Files::new();
+    let path = files.path().join("one.geojson");
+    std::fs::write(
+        &path,
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[1,2]}}]}"#,
+    )
+    .unwrap();
+    for (count, edits, fits) in [(200, 0, true), (201, 0, false), (2, 198, true), (2, 199, false)] {
+        let mut s = new_session(Project::default());
+        for i in 0..count {
+            s.merge_undo("file drop");
+            s.run("layer.addData", &json!({"path":path, "name":format!("Layer {i}")})).unwrap();
+        }
+        assert_eq!(s.map().layers.len(), count);
+        assert_eq!(s.undo_depth(), 1);
+        for i in 0..edits {
+            s.run("layer.rename", &json!({"name":format!("Edit {i}")})).unwrap();
+        }
+        for _ in 0..=edits {
+            s.run("edit.undo", &Value::Null).unwrap();
+        }
+        assert!(s.map().layers.is_empty());
+        s.run("edit.redo", &Value::Null).unwrap();
+        assert_eq!(s.map().layers.len(), count);
+        let mark = s.notice_mark();
+        let out = s.run("project.sessionScript", &json!({})).unwrap();
+        let text = out["text"].as_str().unwrap();
+        assert_eq!(text.matches("s.run(\n    \"layer.addData\"").count(), count);
+        assert_eq!(text.lines().filter(|line| *line == "s.run(\"edit.undo\")").count(), edits);
+        let losses = s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::DroppedSessionCommands)).count();
+        if fits {
+            assert!(text.contains(&format!("for _ in range({count}):\n    s.run(\"edit.undo\")")));
+            assert!(text.contains(&format!("for _ in range({count}):\n    s.run(\"edit.redo\")")));
+            assert_eq!(losses, 0);
+        } else {
+            assert!(!text.contains("for _ in range("), "{count} files and {edits} edits");
+            assert!(text.contains("200 history steps"));
+            assert!(text.contains("# s.run(\"edit.undo\")") && text.contains("# s.run(\"edit.redo\")"));
+            assert_eq!(out["comments"], 2);
+            assert_eq!(losses, 1);
+        }
+    }
+}
+
+/// A drag's last repeat can change nothing. Its step still counts, so the drop before it is undone.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_merged_edit_ending_without_a_change_still_counts_as_a_step() {
+    let files = Files::new();
+    let path = files.path().join("one.geojson");
+    std::fs::write(&path, r#"{"type":"FeatureCollection","features":[]}"#).unwrap();
+    let mut s = new_session(Project::default());
+    for name in ["One", "Two"] {
+        s.merge_undo("file drop");
+        s.run("layer.addData", &json!({"path":path, "name":name})).unwrap();
+    }
+    s.run("layout.new", &Value::Null).unwrap();
+    let id = s.run("layout.addElement", &json!({"kind":"text", "text":"Title"})).unwrap()["element"].clone();
+    for _ in 0..2 {
+        s.merge_undo("press");
+        s.run("layout.update", &json!({"element":id, "text":"Flood risk"})).unwrap();
+    }
+    while s.undo_depth() > 0 {
+        s.run("edit.undo", &Value::Null).unwrap();
+    }
+    assert!(s.map().layers.is_empty());
+    let out = s.run("project.sessionScript", &json!({})).unwrap();
+    let text = out["text"].as_str().unwrap();
+    assert!(text.contains("for _ in range(2):\n    s.run(\"edit.undo\")"), "{text}");
+    assert_eq!(out["comments"], 0, "{text}");
+}
+
 /// Whether a script's line edited is measured, not inferred from what it may reach (#2621): an
 /// export writes a file, the command log reaches app state, yet neither changes what undo
 /// restores. Saving as another file does, and the script's step brings the first file back.

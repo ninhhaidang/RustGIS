@@ -298,7 +298,7 @@ fn cancelling_a_drop_chooser_does_not_capture_a_later_add() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::Queryable;
 
-    for escape in [true, false] {
+    for (escape, focus) in [(true, None), (true, Some("Cancel")), (true, Some("Add 2")), (false, None)] {
         let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
         app.reads_off_frame = true;
         let mut harness = chooser_harness(app);
@@ -314,6 +314,11 @@ fn cancelling_a_drop_chooser_does_not_capture_a_later_add() {
         assert_eq!(harness.state().ui.choosing.len(), 1);
         harness.state_mut().run("tool.set", json!({"tool": "select"})).unwrap();
         let tool = harness.state().session.tool;
+        if let Some(button) = focus {
+            harness.get_by_role_and_label(Role::Button, button).focus();
+            harness.run_steps(2);
+            assert!(harness.get_by_role_and_label(Role::Button, button).is_focused(), "{button} needs focus");
+        }
         if escape {
             harness.key_press(egui::Key::Escape);
         } else {
@@ -321,7 +326,7 @@ fn cancelling_a_drop_chooser_does_not_capture_a_later_add() {
         }
         harness.run_steps(2);
         let app = harness.state_mut();
-        assert!(app.ui.choosing.is_empty(), "the chooser was cancelled (Escape: {escape})");
+        assert!(app.ui.choosing.is_empty(), "the chooser was cancelled (Escape: {escape}, focus: {focus:?})");
         assert_eq!(app.session.tool, tool, "cancelling the chooser keeps the map tool");
         assert!(app.session.map().layer_by_name("dropped").is_some());
         assert!(app.session.map().layer_by_name("a").is_none());
@@ -352,6 +357,7 @@ fn chooser_harness(app: RustGisApp) -> egui_kittest::Harness<'static, RustGisApp
 
 #[test]
 fn a_dropped_group_survives_the_layer_chooser() {
+    use egui::accesskit::Role;
     use egui_kittest::kittest::Queryable;
 
     let dir = tempfile::tempdir().unwrap();
@@ -366,12 +372,12 @@ fn a_dropped_group_survives_the_layer_chooser() {
     harness.run_steps(1);
 
     let end = Instant::now() + Duration::from_secs(60);
-    while harness.query_by_label("Add 2").is_none() {
+    while harness.query_by_role_and_label(Role::Button, "Add 2").is_none() {
         assert!(Instant::now() < end, "the GeoPackage layer chooser did not load");
         harness.run_steps(1);
         std::thread::sleep(Duration::from_millis(5)); // test-wait: wait for the layer listing
     }
-    harness.get_by_label("Add 2").click();
+    harness.get_by_role_and_label(Role::Button, "Add 2").click();
     harness.run_steps(1);
     while crate::readjob::busy(harness.state()) {
         assert!(Instant::now() < end, "the dropped files did not finish reading");
