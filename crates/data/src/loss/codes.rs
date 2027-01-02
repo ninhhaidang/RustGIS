@@ -214,8 +214,8 @@ loss_codes! {
         "changed.stale-sidecar",
         Changed,
         "A companion file was left behind and may no longer match the data written.",
-        "Remove the named companion file before using the data in another program.",
-        "overwriting a file that has companion files.",
+        "When overwriting a file, remove the named companion file before using the data in another program. After `stac.download`, check whether the named `.aux.xml` belongs to the downloaded asset: remove it if it belonged to an earlier file, or keep it if it carries metadata for this download.",
+        "overwriting a file that has companion files, or `stac.download` saving a raster beside an existing `.aux.xml` sidecar.",
     ),
     DroppedShapefileCompanion => (
         "dropped.shapefile-companion",

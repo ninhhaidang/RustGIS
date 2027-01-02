@@ -990,9 +990,9 @@ Changed means data is still there but was altered, such as cut short or rounded.
 
 A companion file was left behind and may no longer match the data written.
 
-**Where you see it:** overwriting a file that has companion files.
+**Where you see it:** overwriting a file that has companion files, or `stac.download` saving a raster beside an existing `.aux.xml` sidecar.
 
-**What to do:** Remove the named companion file before using the data in another program.
+**What to do:** When overwriting a file, remove the named companion file before using the data in another program. After `stac.download`, check whether the named `.aux.xml` belongs to the downloaded asset: remove it if it belonged to an earlier file, or keep it if it carries metadata for this download.
 
 ### `changed.repaired` { #changed.repaired }
 

@@ -259,6 +259,93 @@ fn stac_download_writes_a_list_of_what_it_saved() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// `stac.download` (#6623) keeps a pre-existing `.aux.xml` sidecar working, and warns with
+/// `changed.stale-sidecar` when a newly downloaded raster lands beside one (long or short form),
+/// while staying quiet when an already-downloaded file is reused.
+#[test]
+fn stac_download_warns_when_newly_downloaded_raster_lands_beside_old_aux_xml() {
+    let dir = std::env::temp_dir().join(format!("rustgis-stac-stale-sidecar-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (base, _) = serve_stac_items(&["tile"]);
+    let item = json!({"url": format!("{base}/tile.json")});
+    let mut s = new_session(Project::default());
+
+    // First download with no sidecar: no stale-sidecar notice.
+    let mark = s.notice_mark();
+    let first = s.run("stac.download", &json!({"items": [item.clone()], "folder": dir})).unwrap();
+    let saved = std::path::PathBuf::from(first["files"][0].as_str().unwrap());
+    assert!(
+        s.notices_since(mark).iter().all(|n| n.loss() != Some(rustgis_engine::data::loss::LossCode::ChangedStaleSidecar)),
+        "{:?}",
+        s.notices_since(mark)
+    );
+
+    // Delete the GeoTIFF while leaving a `<name>.tif.aux.xml` sidecar behind: re-download succeeds,
+    // keeps the sidecar, and warns with `changed.stale-sidecar`.
+    std::fs::remove_file(&saved).unwrap();
+    let long_sidecar = rustgis_engine::data::raster::pam::sidecar_paths(&saved)[0].clone();
+    let sidecar_xml = "<PAMDataset><GeoTransform>0, 1, 0, 0, 0, -1</GeoTransform></PAMDataset>";
+    std::fs::write(&long_sidecar, sidecar_xml).unwrap();
+
+    let mark = s.notice_mark();
+    let second = s.run("stac.download", &json!({"items": [item.clone()], "folder": dir})).unwrap();
+    assert_eq!(second["downloaded"].as_u64(), Some(1), "{second}");
+    assert_eq!(std::fs::read_to_string(&long_sidecar).unwrap(), sidecar_xml);
+    let long_name = long_sidecar.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(
+        s.notices_since(mark)
+            .iter()
+            .any(|n| n.loss() == Some(rustgis_engine::data::loss::LossCode::ChangedStaleSidecar) && n.text.contains(&long_name)),
+        "expected changed.stale-sidecar naming {long_name}, got: {:?}",
+        s.notices_since(mark)
+    );
+
+    // Repeat download while the GeoTIFF is already present (reused): no stale-sidecar notice.
+    let mark = s.notice_mark();
+    let reused = s.run("stac.download", &json!({"items": [item.clone()], "folder": dir})).unwrap();
+    assert_eq!(reused["reused"].as_u64(), Some(1), "{reused}");
+    assert!(
+        s.notices_since(mark).iter().all(|n| n.loss() != Some(rustgis_engine::data::loss::LossCode::ChangedStaleSidecar)),
+        "reused download should not warn: {:?}",
+        s.notices_since(mark)
+    );
+
+    // Short-form `<stem>.aux.xml` sidecar is also detected and named.
+    std::fs::remove_file(&saved).unwrap();
+    std::fs::remove_file(&long_sidecar).unwrap();
+    let short_sidecar = rustgis_engine::data::raster::pam::sidecar_paths(&saved)[1].clone();
+    std::fs::write(&short_sidecar, sidecar_xml).unwrap();
+
+    let mark = s.notice_mark();
+    let third = s.run("stac.download", &json!({"items": [item.clone()], "folder": dir})).unwrap();
+    assert_eq!(third["downloaded"].as_u64(), Some(1), "{third}");
+    assert_eq!(std::fs::read_to_string(&short_sidecar).unwrap(), sidecar_xml);
+    let short_name = short_sidecar.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(
+        s.notices_since(mark)
+            .iter()
+            .any(|n| n.loss() == Some(rustgis_engine::data::loss::LossCode::ChangedStaleSidecar) && n.text.contains(&short_name)),
+        "expected changed.stale-sidecar naming {short_name}, got: {:?}",
+        s.notices_since(mark)
+    );
+
+    // When both sidecars exist, both are named in one summary notice.
+    std::fs::remove_file(&saved).unwrap();
+    std::fs::write(&long_sidecar, sidecar_xml).unwrap();
+    let mark = s.notice_mark();
+    let fourth = s.run("stac.download", &json!({"items": [item], "folder": dir})).unwrap();
+    assert_eq!(fourth["downloaded"].as_u64(), Some(1), "{fourth}");
+    assert!(
+        s.notices_since(mark).iter().any(|n| n.loss() == Some(rustgis_engine::data::loss::LossCode::ChangedStaleSidecar)
+            && n.text.contains(&long_name)
+            && n.text.contains(&short_name)),
+        "expected changed.stale-sidecar naming both {long_name} and {short_name}, got: {:?}",
+        s.notices_since(mark)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `stac.download` with `list` (#4763): a range item (`datetime: null`) keeps its `start_datetime`
 /// and `end_datetime`, and never invents an end when the item has none.
 #[test]
