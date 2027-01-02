@@ -4206,10 +4206,24 @@ fn clip_raster_blocks_match_whole_and_reopen() {
         }
         whole.run("raster.process", &p).unwrap();
         crate::cmd::gp::PART_SAMPLES.with(|c| c.set(Some(230_000)));
-        let ran = tiled.run("raster.process", &p);
+        let ran = rustgis_data::threads::within_share(1, usize::MAX, || tiled.run("raster.process", &p));
         crate::cmd::gp::PART_SAMPLES.with(|c| c.set(None));
         let ran = ran.unwrap();
         let file = std::path::Path::new(ran["path"].as_str().unwrap());
+        if p["polygon"].is_string() {
+            let mut parallel = Session::new(Project::default());
+            parallel.path = Some(d.join("Parallel.rgis"));
+            block_zones(&mut parallel);
+            {
+                let _held = HeldWhole::at(1_000_000);
+                parallel.run("layer.addData", &json!({"path":path})).unwrap();
+            }
+            crate::cmd::gp::PART_SAMPLES.with(|c| c.set(Some(230_000)));
+            let many = rustgis_data::threads::within_share(4, usize::MAX, || parallel.run("raster.process", &p));
+            crate::cmd::gp::PART_SAMPLES.with(|c| c.set(None));
+            let many = many.unwrap();
+            assert_eq!(std::fs::read(file).unwrap(), std::fs::read(many["path"].as_str().unwrap()).unwrap());
+        }
         let got = rustgis_data::raster::read_path(file).unwrap();
         let expected = raster(&whole, name).preview_ok("clip reference").unwrap();
         assert_eq!(
@@ -4406,7 +4420,10 @@ fn zonal_raster_blocks_match_whole_in_every_band() {
             vec![c(10.0, 45.0), c(10.1, 45.0), c(10.0, 45.1)],
             vec![c(10.8, 45.8), c(10.85, 45.8), c(10.8, 45.85)],
         ]]);
-        s.map_mut().layer_mut(id).unwrap().dataset.push(Some(invalid), vec![]);
+        let zones = &mut s.map_mut().layer_mut(id).unwrap().dataset;
+        let overlap = zones.features.geometry(0).unwrap().into_owned();
+        zones.push(Some(overlap), vec![]);
+        zones.push(Some(invalid), vec![]);
         s.map_mut().layer_mut(id).unwrap().clear_selection();
         {
             let _held = held.then(|| HeldWhole::at(100_000));
@@ -4423,7 +4440,7 @@ fn zonal_raster_blocks_match_whole_in_every_band() {
         let losses: Vec<_> = s.notices_since(mark).iter().filter_map(|n| n.loss()).collect();
         assert!(losses.contains(&rustgis_data::loss::LossCode::DroppedGeometry), "{:?}", said(&s, mark));
         let ds = &s.map().layer_by_name("Stats").unwrap().dataset;
-        assert_eq!(ds.features.len(), 2);
+        assert_eq!(ds.features.len(), 3);
         assert!(ds.fields.iter().any(|f| f.name.ends_with("_stddev")));
         (
             ds.fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>(),

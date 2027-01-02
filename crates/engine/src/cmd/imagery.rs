@@ -5092,6 +5092,35 @@ fn clip_window(
     corner: Option<Coord>,
     name: String,
 ) -> Result<Raster, String> {
+    let (bands, color, nodata) = clip_pixels(r, cols.clone(), rows.clone(), mask)?;
+    let (w, h) = (cols.len() as u32, rows.len() as u32);
+    let o = corner.unwrap_or_else(|| r.transform.to_world(f64::from(cols.start), f64::from(rows.start)));
+    let gt = GeoTransform { origin_x: o.x, origin_y: o.y, ..r.transform };
+    let mut out = Raster::new(name, w, h, bands, gt, r.crs, nodata, color, r.data_type.clone()).map_err(|e| e.to_string())?;
+    for (i, band) in out.bands.iter_mut().enumerate() {
+        if let Some(source) = r.bands.get(i) {
+            band.copy_identity_from(source);
+        } else {
+            band.name = "Alpha".into();
+        }
+    }
+    out.white_is_zero = r.white_is_zero;
+    out.sample_bits = r.sample_bits;
+    // Some of the values rounded when the file was read may be in the window: how many isn't known.
+    out.keep_rounded_mark(r);
+    // What reading the input left out was said, with its code, when the input was read: a clip,
+    // like a resample or a pixel edit, doesn't say it again.
+    Ok(out)
+}
+
+/// The pixel bands and their colour and NoData interpretation, shared by a whole clip and
+/// by the transient blocks sent straight to the TIFF writer.
+fn clip_pixels(
+    r: &Raster,
+    cols: std::ops::Range<u32>,
+    rows: std::ops::Range<u32>,
+    mask: Option<&[bool]>,
+) -> Result<(Vec<Vec<f32>>, ColorHint, Option<f64>), String> {
     r.require_coordinates_coded()?;
     let (w, h) = (cols.end.saturating_sub(cols.start), rows.end.saturating_sub(rows.start));
     let n = r.bands.len();
@@ -5123,24 +5152,8 @@ fn clip_window(
         let opaque = rustgis_data::raster::alpha_max(&r.data_type);
         bands.push(rasterops::per_index(wu * h as usize, wu, n, || (), |_, i| if kept(i) && valued(i) { opaque } else { 0.0 })?);
     }
-    let o = corner.unwrap_or_else(|| r.transform.to_world(f64::from(cols.start), f64::from(rows.start)));
-    let gt = GeoTransform { origin_x: o.x, origin_y: o.y, ..r.transform };
     let color = if add_alpha { ColorHint::Rgb { alpha: true } } else { r.color.clone() };
-    let mut out = Raster::new(name, w, h, bands, gt, r.crs, nodata, color, r.data_type.clone()).map_err(|e| e.to_string())?;
-    for (i, band) in out.bands.iter_mut().enumerate() {
-        if let Some(source) = r.bands.get(i) {
-            band.copy_identity_from(source);
-        } else {
-            band.name = "Alpha".into();
-        }
-    }
-    out.white_is_zero = r.white_is_zero;
-    out.sample_bits = r.sample_bits;
-    // Some of the values rounded when the file was read may be in the window: how many isn't known.
-    out.keep_rounded_mark(r);
-    // What reading the input left out was said, with its code, when the input was read: a clip,
-    // like a resample or a pixel edit, doesn't say it again.
-    Ok(out)
+    Ok((bands, color, nodata))
 }
 
 /// A point given as [lon, lat]; anything else is an error (a dropped point would give a wrong

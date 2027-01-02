@@ -10,7 +10,7 @@ use rustgis_geom::{Coord, Extent};
 use serde_json::Value;
 
 use super::super::{gp, in_blocks, workflows};
-use super::clip_window;
+use super::{clip_pixels, clip_window};
 
 pub(super) struct Clip {
     reading: in_blocks::Reading,
@@ -249,7 +249,7 @@ impl Source {
             for cols in blocks.columns() {
                 progress::check()?;
                 let part = control::uncounted(|| -> Result<_, String> {
-                    let (part, _held, losses) = self.clip.reading.window([cols.start, rows.start, cols.end, rows.end])?;
+                    let (part, _held, losses) = self.clip.reading.unmeasured_window([cols.start, rows.start, cols.end, rows.end])?;
                     let (x, y) = part.at;
                     let local_cols = cols.start - x..cols.end - x;
                     let local_rows = rows.start - y..rows.end - y;
@@ -259,19 +259,18 @@ impl Source {
                         losses,
                         part.raster.width as usize != cols.len() || part.raster.height as usize != rows.len(),
                     );
-                    clip_window(&part.raster, local_cols, local_rows, mask.as_deref(), None, String::new())
+                    clip_pixels(&part.raster, local_cols, local_rows, mask.as_deref()).map(|(bands, _, _)| bands)
                 })
                 .map_err(DataError::of_conversion)?;
                 let offset = (cols.start - blocks.cols.start) as usize;
                 if cols.len() == w {
-                    strip = part.bands.into_iter().map(|band| band.data).collect();
+                    strip = part;
                 } else {
                     if strip.is_empty() {
-                        strip =
-                            (0..part.band_count()).map(|_| rustgis_data::raster::filled(w, rows.len(), 0.0)).collect::<Result<_, _>>()?;
+                        strip = (0..part.len()).map(|_| rustgis_data::raster::filled(w, rows.len(), 0.0)).collect::<Result<_, _>>()?;
                     }
-                    for (dst, band) in strip.iter_mut().zip(part.bands) {
-                        for (row, src) in dst.chunks_exact_mut(w).zip(band.data.chunks_exact(cols.len())) {
+                    for (dst, band) in strip.iter_mut().zip(part) {
+                        for (row, src) in dst.chunks_exact_mut(w).zip(band.chunks_exact(cols.len())) {
                             let dst = row
                                 .get_mut(offset..offset + cols.len())
                                 .ok_or_else(|| DataError::Format("clip block outside strip".into()))?;

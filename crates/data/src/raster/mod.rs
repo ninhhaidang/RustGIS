@@ -2847,6 +2847,7 @@ pub struct Part {
     /// For a part given in whole pixels of the full image ([`Part::pixels`]): its columns and
     /// rows (half-open), and the full image's size they are of.
     pixels: Option<((u32, u32), (u32, u32), (u32, u32))>,
+    measure: bool,
 }
 
 impl Part {
@@ -2860,6 +2861,7 @@ impl Part {
             right,
             bottom,
             pixels: None,
+            measure: true,
         })
     }
 
@@ -2875,6 +2877,12 @@ impl Part {
         let mut part = Part::new(f(cols.0, full.0), f(rows.0, full.1), f(cols.1, full.0), f(rows.1, full.1))?;
         part.pixels = Some((cols, rows, full));
         Some(part)
+    }
+
+    /// Reads a temporary window without calculating its band statistics.
+    pub fn without_statistics(mut self) -> Self {
+        self.measure = false;
+        self
     }
 
     /// The columns and rows of a grid `w` × `h` the part covers, out to whole pixels: one at

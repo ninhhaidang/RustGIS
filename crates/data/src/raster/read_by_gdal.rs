@@ -297,6 +297,27 @@ fn gdal_reads_a_stream_in_the_source_pixel_type() {
     }
 }
 
+/// Three Float32 tiles across, including a padded edge, written on several threads.
+#[test]
+fn gdal_reads_the_parallel_float_stream() {
+    if !super::gdal::test_runs().unwrap() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stream.tif");
+    let (w, h) = (1025, 3);
+    let data: Vec<f32> = (0..w * h).map(|i| if i % 19 == 0 { -9999.0 } else { i as f32 / 8.0 }).collect();
+    let utm = SYSTEMS[1];
+    let r = raster((w, h), vec![data], utm, Some(-9999.0), ColorHint::Gray, PixelType::Float32);
+    crate::threads::within_share(4, usize::MAX, || {
+        let mut file = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+        let mut stream = cogwrite::TileStream::new(&r, w, h, cogwrite::Samples::Source, &mut file).unwrap();
+        stream.put(&r.bands[0].data).unwrap();
+        stream.finish().unwrap();
+    });
+    assert_eq!(differences(&path, &r, utm.1, &[0], PixelType::Float32, Some(-9999.0)), Vec::<String>::new());
+}
+
 /// Compare every pixel with GDAL, then give the in-place decoder only the metadata and one chunk
 /// at a time, as a range reader does. The GDAL-dependent case runs on hosts with its CLI.
 #[test]

@@ -4237,6 +4237,17 @@ impl Placed {
         (self.cols.clone(), self.rows.clone())
     }
 
+    /// Heap storage of the projected rings, including the buffers that describe them.
+    pub(crate) fn storage_bytes(&self) -> usize {
+        self.parts.iter().fold(self.parts.capacity().saturating_mul(std::mem::size_of::<PlacedPart>()), |total, part| {
+            part.rings
+                .iter()
+                .fold(total.saturating_add(part.rings.capacity().saturating_mul(std::mem::size_of::<Vec<(f64, f64)>>())), |total, ring| {
+                    total.saturating_add(ring.capacity().saturating_mul(std::mem::size_of::<(f64, f64)>()))
+                })
+        })
+    }
+
     /// The cells inside the polygons and their window, as [`polygon_mask`] gives them. It sets
     /// aside a byte for each cell of [`Placed::window`].
     pub fn mask(&self) -> Result<Option<(Range<u32>, Range<u32>, Vec<bool>)>, String> {
@@ -4508,56 +4519,94 @@ pub(crate) fn zonal_statistics_from(
     Ok(accs.iter().map(Accumulator::stats).collect())
 }
 
+/// A window of columns and rows on the full-resolution raster grid.
+pub type ZoneWindow = (Range<u32>, Range<u32>);
+
 /// A consumer of a full-resolution block and its placement on the original grid.
 pub type ZoneBlock<'a> = dyn FnMut(&Raster, (u32, u32), Range<u32>, Range<u32>) -> Result<(), String> + 'a;
 
-/// Reads a zone in bounded blocks, left to right within each strip and top to bottom across strips.
+/// Reads zones in bounded blocks, left to right within each strip and top to bottom across strips.
 pub trait ZoneRaster {
     /// The transform and dimensions of the full-resolution grid.
     fn grid(&self) -> (GeoTransform, (u32, u32));
 
     /// Visits each block intersecting the window, with its position on the full grid.
-    fn visit(&self, window: (Range<u32>, Range<u32>), block: &mut ZoneBlock<'_>) -> Result<(), String>;
+    fn visit(&self, window: ZoneWindow, block: &mut ZoneBlock<'_>) -> Result<(), String>;
+
+    /// Visits disjoint blocks covering the windows. Tile readers can skip gaps in the union.
+    fn visit_union(&self, windows: &[ZoneWindow], block: &mut ZoneBlock<'_>) -> Result<(), String> {
+        let Some((cols, rows)) = windows.first() else { return Ok(()) };
+        let (mut cols, mut rows) = (cols.clone(), rows.clone());
+        for (x, y) in windows.iter().skip(1) {
+            crate::control::check()?;
+            cols = cols.start.min(x.start)..cols.end.max(x.end);
+            rows = rows.start.min(y.start)..rows.end.max(y.end);
+        }
+        self.visit((cols, rows), block)
+    }
 }
 
 pub(crate) fn zonal_statistics_blocks(
     source: &dyn ZoneRaster,
-    to: ToWorld<'_>,
     bands: &[usize],
-    polygons: &[Vec<Vec<Coord>>],
-    failed_parts: &mut Vec<usize>,
+    zones: &[Option<Placed>],
     threads: Option<usize>,
-) -> Result<Vec<ZoneStats>, String> {
-    let (transform, size) = source.grid();
-    let mut accs = (0..bands.len()).map(|_| Accumulator::new()).collect::<Vec<_>>();
-    if let Some(placed) = Placed::new(to, &transform, size, polygons, failed_parts)? {
-        source.visit(placed.window(), &mut |r, at, cols, rows| {
-            let mask = placed.block_mask(&cols, &rows)?;
-            let threads = threads.unwrap_or_else(|| rustgis_data::threads::max().min(bands.len()));
-            if threads <= 1 || bands.len() <= 1 || mask.len() < crate::parallel::MIN_ROW_WORK {
-                return accumulate_zone(r, at, bands, cols, rows, &mask, &mut accs);
+) -> Result<Vec<Vec<ZoneStats>>, String> {
+    let extent = |(x, y): &ZoneWindow| Extent::new(x.start.into(), y.start.into(), x.end.into(), y.end.into());
+    let windows: Vec<_> = zones.iter().map(|z| z.as_ref().map(Placed::window)).collect();
+    let index = crate::tools::ExtentIndex::with_checks(
+        windows.iter().map(|window| window.as_ref().map_or(Extent::EMPTY, extent)),
+        crate::control::check,
+    )?;
+    let covered: Vec<_> = windows.iter().flatten().cloned().collect();
+    let mut totals = vec![vec![Accumulator::new(); bands.len()]; zones.len()];
+    let mut hits = Vec::new();
+    let mut work = Vec::new();
+    source.visit_union(&covered, &mut |r, at, cols, rows| {
+        crate::control::check()?;
+        index.checked_candidates_into(&Extent::new(cols.start.into(), rows.start.into(), cols.end.into(), rows.end.into()), &mut hits)?;
+        work.clear();
+        for &i in &hits {
+            let Some(Some((x, y))) = windows.get(i) else { continue };
+            let cols = cols.start.max(x.start)..cols.end.min(x.end);
+            let rows = rows.start.max(y.start)..rows.end.min(y.end);
+            if !cols.is_empty() && !rows.is_empty() {
+                work.push((i, cols, rows));
             }
-            // Each band follows the same block and within-block cell order on any thread.
-            // With column splits, this order can round differently from a whole-raster scan.
-            accs = crate::parallel::try_map_by(
-                bands.len(),
-                threads,
-                1,
-                false,
-                || (),
-                |_, i| {
-                    let (Some(band), Some(acc)) = (bands.get(i), accs.get(i)) else {
-                        return Err::<Accumulator, String>("a zonal statistics band is missing".into());
-                    };
-                    let mut acc = acc.clone();
-                    accumulate_zone(r, at, std::slice::from_ref(band), cols.clone(), rows.clone(), &mask, std::slice::from_mut(&mut acc))?;
-                    Ok(acc)
-                },
-            )?;
-            Ok(())
-        })?;
-    }
-    Ok(accs.iter().map(Accumulator::stats).collect())
+        }
+        let area = |c: &Range<u32>, r: &Range<u32>| c.len().saturating_mul(r.len());
+        // A worker also holds the scanline's edge, active-edge and intersection buffers.
+        let scratch = work
+            .iter()
+            .map(|(i, c, r)| {
+                let geometry = zones.get(*i).and_then(Option::as_ref).map_or(0, Placed::storage_bytes);
+                area(c, r).saturating_add(geometry.saturating_mul(6))
+            })
+            .max()
+            .unwrap_or(1);
+        let cells = work.iter().map(|(_, c, r)| area(c, r)).fold(0_usize, usize::saturating_add);
+        let workers = crate::parallel::threads_for_rows(work.len(), cells, scratch).min(threads.unwrap_or(usize::MAX));
+        // Each zone sees the same blocks and cells in the same order on any number of threads.
+        let updated = crate::parallel::try_map_chunks_on(
+            &work,
+            workers,
+            || (),
+            |_, _, (i, cols, rows)| {
+                let placed = zones.get(*i).and_then(Option::as_ref).ok_or("zone is missing")?;
+                let mut accs = totals.get(*i).cloned().ok_or("zone statistics are missing")?;
+                let mask = placed.block_mask(cols, rows)?;
+                accumulate_zone(r, at, bands, cols.clone(), rows.clone(), &mask, &mut accs)?;
+                Ok::<_, String>(accs)
+            },
+        )?;
+        for ((i, _, _), stats) in work.iter().zip(updated) {
+            if let Some(slot) = totals.get_mut(*i) {
+                *slot = stats;
+            }
+        }
+        Ok(())
+    })?;
+    Ok(totals.iter().map(|accs| accs.iter().map(Accumulator::stats).collect()).collect())
 }
 
 fn accumulate_zone(
@@ -4570,23 +4619,20 @@ fn accumulate_zone(
     accs: &mut [Accumulator],
 ) -> Result<(), String> {
     let w = cols.len();
-
-    for (ri, row) in rows.enumerate() {
-        crate::control::check()?;
-        let line_offset = ri * w;
-        let line = match mask.get(line_offset..line_offset + w) {
-            Some(l) => l,
-            None => continue,
-        };
-        for (ci, &inside) in line.iter().enumerate() {
-            if !inside {
-                continue;
-            }
-            let col = cols.start + ci as u32;
-            for (acc_idx, &band) in bands.iter().enumerate() {
-                if let Some(v) = r.value(band, i64::from(col) - i64::from(at.0), i64::from(row) - i64::from(at.1))
-                    && let Some(acc) = accs.get_mut(acc_idx)
-                {
+    let left = cols.start.checked_sub(at.0).ok_or("zone columns start outside their raster block")? as usize;
+    let top = rows.start.checked_sub(at.1).ok_or("zone rows start outside their raster block")? as usize;
+    let stride = r.width as usize;
+    if left.saturating_add(w) > stride || top.saturating_add(rows.len()) > r.height as usize {
+        return Err("zone window extends outside its raster block".into());
+    }
+    for (&band, acc) in bands.iter().zip(accs) {
+        let data = r.bands.get(band).ok_or("a zonal statistics band is missing")?;
+        for (i, kept) in mask.chunks_exact(w.max(1)).enumerate() {
+            crate::control::check()?;
+            let start = (top + i) * stride + left;
+            let values = data.data.get(start..start + w).ok_or("zone row is missing from its raster block")?;
+            for (&inside, &v) in kept.iter().zip(values) {
+                if inside && r.is_valid(v) {
                     acc.add(f64::from(v));
                 }
             }

@@ -2464,13 +2464,37 @@ impl<'a, W: Write + Seek> TileStream<'a, W> {
         let make = |(raw, scratch, def): &mut (Vec<u8>, Vec<u8>, super::deflate::Scratch), tx: usize| -> Result<Vec<u8>> {
             raw.clear();
             raw.reserve(t * t * spp * size);
-            for y in 0..t {
-                for x in 0..t {
-                    let col = tx * t + x;
-                    for (b, band) in rows.iter().enumerate() {
-                        let full = i == 0 || classes.get(b).copied().unwrap_or(false);
-                        let v = if col < w { band.get(y * w + col).copied().unwrap_or(given) } else { given };
-                        sample.write_sample(holding.sample(b, v, full, bytes, sample), raw);
+            if sample == Sample::Float32
+                && holding.alpha.is_none()
+                && let [band] = rows
+            {
+                // The float stream's usual case needs neither interleaving nor a conversion
+                // through f64. Keep the same missing sample and right/bottom tile padding.
+                let left = tx * t;
+                let width = w.saturating_sub(left).min(t);
+                let none = (f64::from(holding.nodata) as f32).to_le_bytes();
+                raw.resize(t * t * 4, 0);
+                let mut output = raw.chunks_exact_mut(t * 4);
+                for (src, dst) in band.chunks_exact(w).take(t).zip(output.by_ref()) {
+                    let src = src.get(left..left + width).unwrap_or_default();
+                    let (pixels, padding) = dst.as_chunks_mut::<4>().0.split_at_mut(src.len());
+                    for (&value, slot) in src.iter().zip(pixels) {
+                        *slot = if value.is_nan() || value == given { none } else { value.to_le_bytes() };
+                    }
+                    padding.fill(none);
+                }
+                for row in output {
+                    row.as_chunks_mut::<4>().0.fill(none);
+                }
+            } else {
+                for y in 0..t {
+                    for x in 0..t {
+                        let col = tx * t + x;
+                        for (b, band) in rows.iter().enumerate() {
+                            let full = i == 0 || classes.get(b).copied().unwrap_or(false);
+                            let v = if col < w { band.get(y * w + col).copied().unwrap_or(given) } else { given };
+                            sample.write_sample(holding.sample(b, v, full, bytes, sample), raw);
+                        }
                     }
                 }
             }
@@ -2736,19 +2760,18 @@ fn pick_rows(rows: &[f32], w: usize, nodata: f32) -> Vec<f32> {
 /// for a pixel with none.
 fn average_rows(rows: &[f32], w: usize, nodata: f32) -> Vec<f32> {
     let h = rows.len() / w.max(1);
-    let (hw, hh) = (w.div_ceil(2), h.div_ceil(2));
-    let valid = |v: f32| v.is_finite() && v != nodata;
-    let mut out = Vec::with_capacity(hw * hh);
-    for y in 0..hh {
-        for x in 0..hw {
+    let hw = w.div_ceil(2);
+    let mut out = Vec::with_capacity(hw * h.div_ceil(2));
+    if w == 0 {
+        return out;
+    }
+    for pair in rows.chunks(w * 2) {
+        let (top, bottom) = pair.split_at(pair.len().min(w));
+        for (x, top) in top.chunks(2).enumerate() {
+            let bottom = bottom.get(x * 2..(x * 2 + 2).min(bottom.len())).unwrap_or_default();
             let (mut sum, mut n) = (0.0f64, 0u32);
-            for (dy, dx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
-                let (yy, xx) = (2 * y + dy, 2 * x + dx);
-                if yy < h
-                    && xx < w
-                    && let Some(&v) = rows.get(yy * w + xx)
-                    && valid(v)
-                {
+            for &v in top.iter().chain(bottom) {
+                if v.is_finite() && v != nodata {
                     sum += f64::from(v);
                     n += 1;
                 }
@@ -3217,19 +3240,25 @@ mod tests {
         let value = |x: u32, y: u32| if (x * 7 + y * 3).is_multiple_of(97) { f32::NAN } else { (x as f32) * 0.5 - (y as f32) * 0.25 };
         let data: Vec<f32> = (0..h).flat_map(|y| (0..w).map(move |x| value(x, y))).collect();
         let template = utm(1, 1, vec![vec![0.0]], ColorHint::Gray, "Float32", Some(-9999.0));
-        let mut out = Cursor::new(Vec::new());
-        let mut stream = TileStream::new(&template, w, h, Samples::Floats, &mut out).unwrap();
-        let mut at = 0usize;
-        for rows in [1usize, 300, 511, 7, 281] {
-            let n = rows * w as usize;
-            stream.put(&data[at..at + n]).unwrap();
-            at += n;
-        }
-        assert!(stream.put(&data[..w as usize]).is_err(), "a row past the image");
-        let (info, kept) = stream.finish().unwrap();
-        assert_eq!(info.levels, vec![(1300, 1100), (650, 550), (325, 275)]);
-        assert!(kept.is_none(), "nothing kept unless asked");
-        let bytes = out.into_inner();
+        let write = |threads| {
+            crate::threads::within_share(threads, usize::MAX, || {
+                let mut out = Cursor::new(Vec::new());
+                let mut stream = TileStream::new(&template, w, h, Samples::Floats, &mut out).unwrap();
+                let mut at = 0usize;
+                for rows in [1usize, 300, 511, 7, 281] {
+                    let n = rows * w as usize;
+                    stream.put(&data[at..at + n]).unwrap();
+                    at += n;
+                }
+                assert!(stream.put(&data[..w as usize]).is_err(), "a row past the image");
+                let (info, kept) = stream.finish().unwrap();
+                assert_eq!(info.levels, vec![(1300, 1100), (650, 550), (325, 275)]);
+                assert!(kept.is_none(), "nothing kept unless asked");
+                out.into_inner()
+            })
+        };
+        let bytes = write(4);
+        assert!(bytes == write(1), "tile and overview bytes depend on thread count");
         let back = geotiff::read(Cursor::new(&bytes), "back").unwrap();
         assert_eq!((back.width, back.height, back.nodata, back.transform), (w, h, Some(-9999.0), template.transform));
         for y in 0..h {

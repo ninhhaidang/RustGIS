@@ -458,10 +458,32 @@ impl Reading {
         Ok(source.block((0, 1), (0, 1))?.0.grid.0)
     }
 
+    /// The full-resolution grid from metadata alone, before a sweep reads its first tile.
+    pub(crate) fn window_grid(&self) -> Result<rustgis_data::raster::GeoTransform, String> {
+        self.input
+            .open_guard()
+            .with(|| {
+                let path = Path::new(&self.path);
+                let file = rustgis_data::provenance::open(path).map_err(|e| e.to_string())?;
+                let (grid, width, height) = self.held().read_original_window_grid(&file, path)?;
+                if (width, height) != self.full {
+                    return Err("The TIFF dimensions changed. Use Reload Data and retry.".into());
+                }
+                Ok(grid)
+            })
+            .map_err(|e: String| format!("{}: {e}", self.layer))
+    }
+
     /// One full-resolution window with its position and memory holding.
     pub(crate) fn window(&self, [x0, y0, x1, y1]: [u32; 4]) -> Result<super::gp::TiledPart, String> {
         let source = Source { input: &self.input, layer: &self.layer, path: &self.path, full: self.full, nodata: &self.nodata };
-        source.read_block((x0, x1), (y0, y1))
+        source.read_block((x0, x1), (y0, y1), true)
+    }
+
+    /// A temporary window whose consumers only use its pixels and metadata.
+    pub(crate) fn unmeasured_window(&self, [x0, y0, x1, y1]: [u32; 4]) -> Result<super::gp::TiledPart, String> {
+        let source = Source { input: &self.input, layer: &self.layer, path: &self.path, full: self.full, nodata: &self.nodata };
+        source.read_block((x0, x1), (y0, y1), false)
     }
 
     /// Reads the blocks of columns `cols` and rows `rows` (half-open, at the full size), each of
@@ -616,6 +638,11 @@ impl Blocks {
                 need >> 20
             ));
         }
+        // A taller strip shares the source tile rows at the halo boundary. Limit the extra
+        // output storage to 64 MiB and keep the ordinary strip when it would be too expensive.
+        let taller = need.saturating_add(row_bytes);
+        let use_taller = halo == 1 && input.held().band_count() == 1 && fh > tile && row_bytes <= 64 << 20 && affordable(taller);
+        let (strip_rows, need) = if use_taller { (tile * 2, taller) } else { (tile, need) };
         let _held = rustgis_data::memory::Holding::of(need);
         let blocks = Source { input: &input, layer: &layer, path: &path, full, nodata: &first };
         // The kept cells whose values pass a float's range (none for most functions): counted in
@@ -634,7 +661,7 @@ impl Blocks {
         let Some(folder) = folder else {
             // A result that fits: held whole, made a block at a time.
             let mut whole = rustgis_analysis::rasterops::new_band(fw as usize, fh as usize, nodata)?;
-            let (grid, crs, rounded) = blocks.each_row::<String>(&cells, halo, |r0, rows, _| {
+            let (grid, crs, rounded) = blocks.each_row::<String>(&cells, halo, strip_rows, |r0, rows, _| {
                 count(rows);
                 let at = r0 as usize * fw as usize;
                 if let Some(d) = whole.get_mut(at..at + rows.len()) {
@@ -657,7 +684,7 @@ impl Blocks {
         let (dest, staged, (info, overview, rounded)) = write_new(&folder, &out, |w| {
             let (mut sink, mut stream) = (Some(w), None);
             let (_, _, rounded) = blocks
-                .each_row::<BlockError>(&cells, halo, |_, rows, (grid, crs)| {
+                .each_row::<BlockError>(&cells, halo, strip_rows, |_, rows, (grid, crs)| {
                     count(rows);
                     // Placed on the file's full grid, as a read of all of it places it.
                     if stream.is_none() {
@@ -829,13 +856,16 @@ impl Source<'_> {
     /// `part` of the file, read at its full size, holding all of columns `cols` and rows `rows`,
     /// with where it lies on the full grid, and its count in [`rustgis_data::memory::held`].
     fn block(&self, cols: (u32, u32), rows: (u32, u32)) -> Result<super::gp::TiledPart, String> {
-        let (read, count, lost) = self.read_block(cols, rows)?;
+        let (read, count, lost) = self.read_block(cols, rows, true)?;
         super::workflows::scaled_in_run(self.layer, lost, read.raster.rounded_some.contains(&true));
         Ok((read, count, lost))
     }
 
-    fn read_block(&self, cols: (u32, u32), rows: (u32, u32)) -> Result<super::gp::TiledPart, String> {
-        let part = Part::pixels(cols, rows, self.full).ok_or_else(|| format!("{}: a block of no pixels", self.layer))?;
+    fn read_block(&self, cols: (u32, u32), rows: (u32, u32), measure: bool) -> Result<super::gp::TiledPart, String> {
+        let mut part = Part::pixels(cols, rows, self.full).ok_or_else(|| format!("{}: a block of no pixels", self.layer))?;
+        if !measure {
+            part = part.without_statistics();
+        }
         let (read, count, lost) = super::gp::read_tiled_part(self.layer, self.path, part, 1, self.input.held(), self.input.open_guard())?
             .ok_or_else(|| {
             format!("{}: its file can't be read in blocks: it isn't the file the layer was read from any more (Reload Data)", self.layer)
@@ -863,15 +893,16 @@ impl Source<'_> {
         &self,
         cells: &impl Fn(&Raster, &rustgis_geom::Extent, [usize; 4]) -> Result<Vec<f32>, String>,
         halo: u32,
+        strip_rows: u32,
         mut row: impl FnMut(u32, &[f32], (rustgis_data::raster::GeoTransform, rustgis_data::raster::Crs)) -> Result<(), E>,
     ) -> Result<(rustgis_data::raster::GeoTransform, rustgis_data::raster::Crs, u64), E> {
         let (fw, fh) = self.full;
-        let tile = cogwrite::TILE;
-        let (across, down) = (fw.div_ceil(BLOCK_COLUMNS), fh.div_ceil(tile));
+        let (across, down) = (fw.div_ceil(BLOCK_COLUMNS), fh.div_ceil(strip_rows));
         rustgis_data::progress::begin((across as usize).saturating_mul(down as usize));
         let (mut rounded, mut placed) = (0u64, None);
         for by in 0..down {
-            let (r0, r1) = (by * tile, ((by + 1) * tile).min(fh));
+            let r0 = by * strip_rows;
+            let r1 = r0.saturating_add(strip_rows).min(fh);
             let mut rows = rustgis_analysis::rasterops::new_band(fw as usize, (r1 - r0) as usize, NODATA)?;
             for bx in 0..across {
                 let (c0, c1) = (bx * BLOCK_COLUMNS, ((bx + 1) * BLOCK_COLUMNS).min(fw));
