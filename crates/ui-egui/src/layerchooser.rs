@@ -749,8 +749,11 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                 cancel = crate::widgets::dialog_button(ui, tl!("Cancel"), None, egui::vec2(84.0, 28.0)).clicked();
             });
         });
-    if keys_free && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-        cancel = true;
+    if keys_free && !crate::widgets::text_box_has_escape(ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        app.ui.choosing.remove(0);
+        crate::inuse::drop_repeats(app, egui::Key::Escape);
+        return;
     }
     if let Some(mut layers) = add {
         if layers.is_empty() {

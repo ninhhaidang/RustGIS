@@ -3233,8 +3233,8 @@ impl Session {
                 "edit.redo" => self.redo_label(),
                 _ => None,
             };
-            // A step that joins the last one (a held arrow key nudging an element: `merge_undo`) is
-            // one entry too, as it is one step to undo.
+            // A nudge replaces the last position in the log. Files dropped together
+            // share one Undo step too, but replay needs every path and its own inputs.
             let joins = self.merge.is_some() && self.merge == self.merged && !self.undo.is_empty();
             self.beyond_said = Some(false);
             let (at, start) = (project_log::now_ms(), web_time::Instant::now());
@@ -3312,7 +3312,17 @@ impl Session {
                         let project = (project_log::kept_name(&self.title()), self.opened);
                         let mut e = project_log::entry(project, id, params, partial, &res, at, start.elapsed());
                         e.restored = self.restores != restores;
-                        self.log_entry(e, joins && res.is_ok());
+                        let joined = joins && res.is_ok();
+                        let add = id == "layer.addData";
+                        e.history = match id {
+                            "edit.undo" => Some(project_log::LogHistory::Move(history_before.0)),
+                            "edit.redo" => Some(project_log::LogHistory::Move(self.state)),
+                            "layer.addData" if joined && self.state != history_before.0 => {
+                                Some(project_log::LogHistory::JoinedFile { before: history_before.0, after: self.state })
+                            }
+                            _ => None,
+                        };
+                        self.log_entry(e, joined && !add);
                     }
                 }));
                 if logged.is_err() {

@@ -1277,6 +1277,23 @@ pub fn shortcuts(app: &mut RustGisApp, ctx: &egui::Context) {
         crate::inuse::drop_repeats(app, Key::Escape);
         return;
     }
+    let escape_free = || {
+        app.map.sketch_len() == 0
+            && !app.session.map().view.first_person
+            && !crate::boxedit::drawing(app)
+            && !crate::circleedit::drawing(app)
+            // A frame being drawn on a layout in this window.
+            && !((app.layout.tool.is_some() || app.layout.drawing_text() || app.layout.navigate) && !crate::layoutview::detached(app))
+    };
+    // The layer chooser handles plain Escape beside its Cancel button, after shortcuts.
+    // Leave it there only when no field, dialog or drawing owns the key.
+    let chooser_escape = !app.ui.choosing.is_empty()
+        && app.dialogs.open.is_none()
+        && !typing
+        && !text_field
+        && crate::widgets::escaped_this_pass(ctx).is_none()
+        && !crate::inuse::clicking(app)
+        && escape_free();
     // Escape cancels a dialog, from its own box or button, or with nothing focused (#5376). It isn't
     // modal: once another pane takes the focus, Escape is that pane's. What is being drawn keeps the
     // one that ends it, a drag the one that cancels it, an open list or a composition its own.
@@ -1291,14 +1308,7 @@ pub fn shortcuts(app: &mut RustGisApp, ctx: &egui::Context) {
                 !crate::exprcomplete::owns_escape(ctx, id)
                     && ctx.read_response(id).is_some_and(|r| r.layer_id.id == crate::dialogs::window_layer(which).id)
             }
-            None => {
-                app.map.sketch_len() == 0
-                    && !app.session.map().view.first_person
-                    && !crate::boxedit::drawing(app)
-                    && !crate::circleedit::drawing(app)
-                    // A frame being drawn on a layout in this window.
-                    && !((app.layout.tool.is_some() || app.layout.drawing_text() || app.layout.navigate) && !crate::layoutview::detached(app))
-            }
+            None => escape_free(),
         }
         && ctx.input_mut(|i| {
             !i.events.iter().any(|e| matches!(e, egui::Event::Ime(_))) && pressed(i) && i.consume_key(Modifiers::NONE, Key::Escape)
@@ -1361,6 +1371,7 @@ pub fn shortcuts(app: &mut RustGisApp, ctx: &egui::Context) {
                 k.key == b.chord.key
                     && k.modifiers.matches_logically(b.chord.modifiers())
                     && !(popup_open && b.chord.key == Key::Escape && !b.chord.command)
+                    && !(chooser_escape && k.key == Key::Escape && k.modifiers.is_none())
                     // First-person movement pauses the unmodified shortcuts, except Escape, Home and
                     // Delete, for the keys that went down on the map: elsewhere (a layout in view
                     // included) they keep their meaning.

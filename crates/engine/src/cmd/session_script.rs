@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Value, json};
 
 use super::history::{file_stem, line, python, quoted};
-use crate::project_log::LogEntry;
+use crate::project_log::{LogEntry, LogHistory};
 use crate::{CmdResult, CommandSpec as C, Session};
 use rustgis_data::error::ErrorCode;
 use rustgis_data::loss::LossCode;
@@ -177,6 +177,9 @@ fn script(s: &mut Session, p: &Value) -> CmdResult {
         }
         body.push('\n');
     }
+    // Python adds each file separately. Count the adds in each shared Undo step
+    // by the state it made, even if other log entries separate the reads.
+    let mut files_by_state = HashMap::<u64, usize>::new();
     for (n, (e, step)) in s.log.entries().zip(steps).enumerate() {
         let title = format!("# {}. {} ({} UTC)", n + 1, line(&e.command), e.time_utc());
         body.push('\n');
@@ -187,9 +190,23 @@ fn script(s: &mut Session, p: &Value) -> CmdResult {
                 for note in notes {
                     body.push_str(&format!("# {note}\n"));
                 }
+                let calls = match e.history {
+                    Some(LogHistory::JoinedFile { before, after }) => {
+                        let files = files_by_state.remove(&before).unwrap_or(1) + 1;
+                        files_by_state.insert(after, files);
+                        1
+                    }
+                    Some(LogHistory::Move(state)) => files_by_state.get(&state).copied().unwrap_or(1),
+                    None => 1,
+                };
+                // Command scripts already leave history moves as comments. A Python loop
+                // keeps repeated Undo and Redo of a large drop linear in the log size.
+                if calls > 1 {
+                    body.push_str(&format!("for _ in range({calls}):\n    "));
+                }
                 body.push_str(&written(format, &cmd, &params));
                 body.push('\n');
-                commands += 1;
+                commands += calls;
             }
             Step::Comment { why, cmd } => {
                 body.push_str(&format!("{title}: {why}\n"));

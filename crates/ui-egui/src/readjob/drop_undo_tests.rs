@@ -77,6 +77,74 @@ fn dropped_files_keep_separate_reads_and_undo_together() {
 }
 
 #[test]
+fn a_two_file_drop_exports_each_path_and_replays_its_grouped_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = csv(dir.path(), "first");
+    let second = csv(dir.path(), "second");
+    let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+    app.reads_off_frame = true;
+
+    drop_files(&mut app, &[first.as_path(), second.as_path()]);
+    landed(&mut app, 60);
+    assert!(app.session.map().layer_by_name("first").is_some());
+    assert!(app.session.map().layer_by_name("second").is_some());
+
+    let logged: Vec<_> = app.session.log.entries().filter(|e| e.command == "layer.addData").map(|e| e.params["path"].clone()).collect();
+    assert_eq!(logged, [json!(first), json!(second)], "each file retains its own log entry");
+
+    app.run("edit.undo", Value::Null).unwrap();
+    assert!(app.session.map().layers.is_empty(), "one Undo removes both files from the original drop");
+
+    let command = app.run("project.sessionScript", json!({"format": "command"})).unwrap();
+    let command_text = command["text"].as_str().expect("command export text");
+    assert_eq!(command["commands"], 2, "{command_text}");
+    assert_eq!(command["comments"], 1, "{command_text}");
+    assert!(command_text.contains("# edit.undo"), "history is commented in command format: {command_text}");
+
+    let adds: Vec<Value> = command_text
+        .lines()
+        .filter_map(|line| line.strip_prefix("layer.addData "))
+        .map(|params| serde_json::from_str(params).expect("valid command parameters"))
+        .collect();
+    let paths: Vec<_> = adds.iter().map(|params| params["path"].clone()).collect();
+    assert_eq!(paths, logged, "{command_text}");
+
+    let python = app.run("project.sessionScript", json!({})).unwrap();
+    let python = python["text"].as_str().expect("Python export text");
+    for path in &paths {
+        assert!(python.contains(&path.to_string()), "{python}");
+    }
+    let undo_loop = "for _ in range(2):\n    s.run(\"edit.undo\")";
+    assert!(python.contains(undo_loop), "Python replays both independent Add Data commands: {python}");
+
+    // The command export leaves history commented. Replaying its executable lines makes two
+    // independent additions, so two ordinary Undo and Redo commands recreate the dropped group's
+    // visible before and after states.
+    let mut replay = rustgis_engine::Session::new(rustgis_engine::Project::default());
+    for params in &adds {
+        replay.run("layer.addData", params).unwrap();
+    }
+    assert_eq!(replay.map().layers.len(), 2);
+    for _ in 0..2 {
+        replay.run("edit.undo", &Value::Null).unwrap();
+    }
+    assert!(replay.map().layers.is_empty(), "the replayed history removes both files");
+    for _ in 0..2 {
+        replay.run("edit.redo", &Value::Null).unwrap();
+    }
+    assert!(replay.map().layer_by_name("first").is_some());
+    assert!(replay.map().layer_by_name("second").is_some());
+
+    app.run("edit.redo", Value::Null).unwrap();
+    assert!(app.session.map().layer_by_name("first").is_some());
+    assert!(app.session.map().layer_by_name("second").is_some());
+    let python = app.run("project.sessionScript", json!({})).unwrap();
+    let python = python["text"].as_str().expect("Python export text");
+    assert_eq!(python.matches(undo_loop).count(), 1, "{python}");
+    assert!(python.contains("for _ in range(2):\n    s.run(\"edit.redo\")"), "{python}");
+}
+
+#[test]
 fn two_desktop_drops_make_two_steps_and_redo_restores_a_whole_drop() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
@@ -227,30 +295,46 @@ fn cancelling_a_drop_chooser_does_not_capture_a_later_add() {
     write_two_table_gpkg(&table);
     let dropped = csv(dir.path(), "dropped");
     let later = csv(dir.path(), "later");
-    let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
-    app.reads_off_frame = true;
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
 
-    drop_files(&mut app, &[table.as_path(), dropped.as_path()]);
-    assert_eq!(app.ui.choosing.len(), 1);
-    let escape =
-        egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
-    let context = egui::Context::default();
-    let mut output = context.run_ui(egui::RawInput { events: vec![escape], ..Default::default() }, |ui| {
-        crate::layerchooser::show(&mut app, ui.ctx());
-    });
-    output.textures_delta.clear();
-    assert!(app.ui.choosing.is_empty(), "Escape cancels the chooser");
-    landed(&mut app, 60);
-    assert!(app.session.map().layer_by_name("dropped").is_some());
-    assert!(app.session.map().layer_by_name("a").is_none());
+    for escape in [true, false] {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        app.reads_off_frame = true;
+        let mut harness = chooser_harness(app);
+        harness.input_mut().dropped_files.push(Arc::new(Dropped(table.clone())));
+        harness.input_mut().dropped_files.push(Arc::new(Dropped(dropped.clone())));
+        harness.run_steps(1);
+        let end = Instant::now() + Duration::from_secs(60);
+        while harness.query_by_role_and_label(Role::Button, "Add 2").is_none() || busy(harness.state()) {
+            assert!(Instant::now() < end, "the chooser and the independent file did not finish loading");
+            harness.run_steps(1);
+            std::thread::sleep(Duration::from_millis(5)); // test-wait: wait for the listing and the CSV
+        }
+        assert_eq!(harness.state().ui.choosing.len(), 1);
+        harness.state_mut().run("tool.set", json!({"tool": "select"})).unwrap();
+        let tool = harness.state().session.tool;
+        if escape {
+            harness.key_press(egui::Key::Escape);
+        } else {
+            harness.get_by_role_and_label(Role::Button, "Cancel").click();
+        }
+        harness.run_steps(2);
+        let app = harness.state_mut();
+        assert!(app.ui.choosing.is_empty(), "the chooser was cancelled (Escape: {escape})");
+        assert_eq!(app.session.tool, tool, "cancelling the chooser keeps the map tool");
+        assert!(app.session.map().layer_by_name("dropped").is_some());
+        assert!(app.session.map().layer_by_name("a").is_none());
+        assert!(app.session.map().layer_by_name("b").is_none());
 
-    add_data(&mut app, &later);
-    landed(&mut app, 60);
-    app.run("edit.undo", Value::Null).unwrap();
-    assert!(app.session.map().layer_by_name("later").is_none());
-    assert!(app.session.map().layer_by_name("dropped").is_some(), "the cancelled chooser did not join the later Add Data call");
-    app.run("edit.undo", Value::Null).unwrap();
-    assert!(app.session.map().layers.is_empty());
+        add_data(app, &later);
+        landed(app, 60);
+        app.run("edit.undo", Value::Null).unwrap();
+        assert!(app.session.map().layer_by_name("later").is_none());
+        assert!(app.session.map().layer_by_name("dropped").is_some(), "the cancelled chooser did not join the later Add Data call");
+        app.run("edit.undo", Value::Null).unwrap();
+        assert!(app.session.map().layers.is_empty());
+    }
 }
 
 fn chooser_harness(app: RustGisApp) -> egui_kittest::Harness<'static, RustGisApp> {

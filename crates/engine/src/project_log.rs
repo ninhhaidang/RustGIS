@@ -689,6 +689,7 @@ pub(crate) fn entry(
         project: project.0,
         opened: project.1,
         seq: 0,
+        history: None,
         restored: false,
         partial,
         plugin: None,
@@ -745,6 +746,16 @@ pub const LOG_PARAMS_BYTES: usize = 4096;
 pub const LOG_LIST_ITEMS: usize = 100;
 pub const LOG_ERROR_CHARS: usize = 500;
 
+/// How a session script follows a multi-file drop across Undo and Redo. State
+/// numbers identify a change even after Undo and a different edit at the same depth.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LogHistory {
+    /// One more file joined the preceding Undo step.
+    JoinedFile { before: u64, after: u64 },
+    /// The state undone or redone.
+    Move(u64),
+}
+
 /// One command run in the session: when it started (UTC, milliseconds since 1970), its id, its
 /// parameters (secrets taken out, large values clipped), whether it succeeded, its error, how
 /// long it took, and the project it ran in.
@@ -770,6 +781,9 @@ pub struct LogEntry {
     /// first's), so one entry's notice is told from another's. The session's own: not saved.
     #[serde(skip)]
     pub seq: u64,
+    /// Only the live session can match its state numbers to its history.
+    #[serde(skip)]
+    pub history: Option<LogHistory>,
     /// It restored a checkpoint as it ran, itself or in a step of its own (a script's line, a
     /// task's step): what a task held then can't be told from the project later. The session's
     /// own: not saved.
