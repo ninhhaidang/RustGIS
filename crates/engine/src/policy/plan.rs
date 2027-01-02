@@ -491,7 +491,8 @@ struct PlannedLayers {
     removed: std::collections::BTreeSet<u32>,
     /// New names in ASCII lowercase, and whether each is an engineering drawing.
     added: std::collections::BTreeMap<String, bool>,
-    unknown: bool,
+    /// A new layer becomes active. An intervening step may select something else.
+    last_new: Option<(usize, String)>,
 }
 
 impl PlannedLayers {
@@ -530,6 +531,9 @@ struct Builder<'a> {
     /// Whether an empty layer inheriting the project system would be a local drawing.
     project_is_drawing: bool,
     layers_by_map: std::collections::BTreeMap<u64, PlannedLayers>,
+    /// An unmodelled edit can change the active map or put a layer on another map.
+    /// Only a subsequent layer.new needs this prediction.
+    layer_destination_unknown: bool,
 }
 impl Session {
     /// Expands a bounded ordered plan and binds project/defaults, namespaces and private identities.
@@ -553,6 +557,7 @@ impl Session {
             planned_postgis: self.postgis.clone(),
             project_is_drawing: self.project.coordinate_system == Some(rustgis_data::raster::Crs::Engineering),
             layers_by_map: Default::default(),
+            layer_destination_unknown: false,
         };
         b.charge(&self.connections)?;
         let accounts = self.policy_accounts();
@@ -613,6 +618,7 @@ impl Session {
             planned_postgis: self.postgis.clone(),
             project_is_drawing: self.project.coordinate_system == Some(rustgis_data::raster::Crs::Engineering),
             layers_by_map: Default::default(),
+            layer_destination_unknown: false,
         }
         .call(scope, call)
         .map_err(String::from)
@@ -638,6 +644,7 @@ impl Session {
             planned_postgis: self.postgis.clone(),
             project_is_drawing: self.project.coordinate_system == Some(rustgis_data::raster::Crs::Engineering),
             layers_by_map: Default::default(),
+            layer_destination_unknown: false,
         }
         .command(id, params, 0)
         .map_err(String::from)
@@ -674,6 +681,7 @@ impl Session {
             planned_postgis: self.postgis.clone(),
             project_is_drawing: self.project.coordinate_system == Some(rustgis_data::raster::Crs::Engineering),
             layers_by_map: Default::default(),
+            layer_destination_unknown: false,
         }
         .tool(name, params)
         .map_err(String::from)
@@ -805,6 +813,7 @@ impl<'a> Builder<'a> {
             let effects =
                 if c.mutates() { Effects::NONE.with(Effect::Plugin).with(Effect::Edits) } else { Effects::NONE.with(Effect::Plugin) };
             let mut n = self.adapter("plugin", effects, params.clone());
+            self.layer_destination_unknown |= c.mutates();
             n.op = Op::Plugin(c, pin);
             self.bind(&mut n, params, None)?;
             return Ok(n);
@@ -859,12 +868,7 @@ impl<'a> Builder<'a> {
         if id == "layer.rename"
             && let Some(name) = params.get("name").and_then(Value::as_str)
         {
-            let target = n
-                .targets
-                .iter()
-                .find(|t| matches!(t, Target::Layer { .. } | Target::MadeLayer { .. }))
-                .cloned()
-                .or_else(|| self.context().active_layer.map(|id| self.layer_target(id, false)));
+            let target = self.rename_target(&n)?;
             // A name past the limit is refused when it runs (#1817): the layer keeps its
             // spelling, so no later step finds it by the name given, or by part of it.
             if let Some(target) = target.filter(|_| name.trim().chars().count() <= crate::cmd::layer::MAX_LAYER_NAME) {
@@ -892,7 +896,7 @@ impl<'a> Builder<'a> {
             }
         }
         if self.strict {
-            self.plan_layers(id, params, &n.targets)?;
+            self.plan_layers(&n)?;
         }
         if self.strict
             && matches!(id, "layer.addData" | "layer.addDataText" | "layer.addDatabase" | "layer.addSql" | "layer.addEncodedPolyline")
@@ -920,6 +924,22 @@ impl<'a> Builder<'a> {
         }
         Ok(n)
     }
+    /// An implicit rename follows the active layer at execution, which may be a
+    /// layer the script just made. Keep the default target check at dispatch.
+    fn rename_target(&self, node: &Node) -> Result<Option<Target>, PlanError> {
+        if matches!(node.params.get("layer"), Some(Value::String(_) | Value::Number(_))) {
+            return Ok(node.targets.iter().find(|t| matches!(t, Target::Layer { .. } | Target::MadeLayer { .. })).cloned());
+        }
+        let map = self.context().map().instance_id();
+        if let Some((step, name)) = self.layers_by_map.get(&map).and_then(|layers| layers.last_new.as_ref()) {
+            if *step + 1 == self.nodes {
+                return Ok(Some(Target::MadeLayer { map, name: name.clone() }));
+            }
+            return Err("the active layer may have changed after layer.new; name the layer in layer.rename".into());
+        }
+        Ok(self.context().active_layer.map(|id| self.layer_target(id, false)))
+    }
+
     /// Release just this layer's spelling. A second layer with the same name still
     /// occupies it. A rename keeps the layer on its map, a removal may empty the map.
     fn release_layer(&mut self, target: &Target, rename: Option<&str>) {
@@ -952,7 +972,9 @@ impl<'a> Builder<'a> {
 
     /// Predict only additions whose destination and spelling are known without reading data.
     /// A file may yield several layers, a drawing on a different map or only a table.
-    fn plan_layers(&mut self, id: &str, params: &Value, targets: &[Target]) -> Result<(), PlanError> {
+    fn plan_layers(&mut self, node: &Node) -> Result<(), PlanError> {
+        let id = node.id();
+        let params = &node.params;
         let map = self.context().map();
         let at = map.instance_id();
         let (base, drawing) = match id {
@@ -964,9 +986,9 @@ impl<'a> Builder<'a> {
                 return Ok(());
             }
             "layer.remove" => {
-                for target in targets {
+                for target in &node.targets {
                     if matches!(target, Target::Default { .. }) {
-                        self.layers_by_map.entry(at).or_default().unknown = true;
+                        self.layer_destination_unknown = true;
                     } else {
                         self.release_layer(target, None);
                     }
@@ -987,25 +1009,25 @@ impl<'a> Builder<'a> {
                 let name = params.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).unwrap_or("Polyline");
                 (name.to_string(), false)
             }
-            // These commands can add layers whose names or map we cannot predict.
-            // Adding a join only changes the fields of an existing layer.
-            "layer.addData" | "layer.addDataBytes" | "layer.addDataText" | "layer.addDatabase" | "layer.addDownload"
-            | "layer.addLayerFile" | "layer.addPhotos" | "layer.addSql" | "layer.addUrl" | "layer.addZarr" | "layer.template"
-            | "layer.copy" | "map.addTiles" => {
-                self.layers_by_map.entry(at).or_default().unknown = true;
+            // Rename was recorded above. Styling and copying leave the names and map intact.
+            "layer.rename" | "layer.color" | "layer.visibility" | "layer.symbology" | "layer.copy" => return Ok(()),
+            _ => {
+                // A view leaves the layers alone. For other edits, including imports and
+                // replacements, don't guess the result from the command's spelling.
+                self.layer_destination_unknown |=
+                    node.effects.iter().any(|e| matches!(e, Effect::Edits | Effect::Replaces | Effect::History));
                 return Ok(());
             }
-            _ => return Ok(()),
         };
         let layers = self.layers_by_map.entry(at).or_default();
-        if layers.unknown && id == "layer.new" {
+        if self.layer_destination_unknown && id == "layer.new" {
             return Err("an earlier step may change the destination or name of layer.new; review it separately after that step".into());
         }
         if layers.occupied(map).is_some_and(|kind| kind != drawing) {
             if id == "layer.new" {
                 self.unresolved_transition = true;
             } else {
-                layers.unknown = true;
+                self.layer_destination_unknown = true;
             }
             return Ok(());
         }
@@ -1018,6 +1040,7 @@ impl<'a> Builder<'a> {
         });
         if id == "layer.new" {
             let name = name?;
+            layers.last_new = Some((self.nodes, name.clone()));
             let key = (at, name.to_ascii_lowercase());
             layers.added.insert(key.1.clone(), drawing);
             // A name, even a numeric one, takes precedence over an id. Execution still
@@ -1028,7 +1051,7 @@ impl<'a> Builder<'a> {
             layers.added.insert(name.to_ascii_lowercase(), drawing);
         } else {
             // Other commands need not impose layer.new's limit on their own output names.
-            layers.unknown = true;
+            self.layer_destination_unknown = true;
         }
         Ok(())
     }
@@ -1075,6 +1098,8 @@ impl<'a> Builder<'a> {
             self.table_outputs.insert(name.trim().to_ascii_lowercase());
             self.dataset_outputs.insert(name.trim().to_ascii_lowercase(), (n.number, self.context().map().instance_id()));
         }
+        // Tool outputs can add layers even without an explicit output name.
+        self.layer_destination_unknown = true;
         n.op = Op::Tool(pin);
         n.display.operation = n.id().to_string();
         Ok(n)

@@ -345,6 +345,104 @@ fn review_does_not_guess_the_map_or_names_after_a_file_read() -> Result<(), Stri
 }
 
 #[test]
+fn review_stops_before_an_unpredictable_layer_destination() -> Result<(), String> {
+    let mut s = new_session(Project::new("Unknown map contents"));
+    s.run("layer.new", &json!({"geometry":"point","name":"Original"}))?;
+    s.run("layer.copy", &json!({"layer":"Original"}))?;
+    s.run("layer.remove", &json!({"layer":"Original"}))?;
+    assert!(s.map().layers.is_empty());
+    let dir = Dir::new("layer-new-unknown");
+    let path = dir.0.join("before.rgis");
+    let steps = [
+        ("layer.paste", json!({})),
+        ("service.add", json!({"url":"https://example.invalid/wfs","layer":"places"})),
+        ("offline.open", json!({"name":"Downtown"})),
+        ("project.open", json!({"path":dir.0.join("another.rgis")})),
+    ];
+    for (index, (id, params)) in steps.into_iter().enumerate() {
+        let script = format!(
+            r##"{id} {params}
+layer.new {{"geometry":"line","name":"B","crs":"ENGINEERING"}}
+layer.color {{"layer":"B","color":"#A01020FF"}}"##
+        );
+        let scope = Scope::assistant(654620 + index as u64, Arc::new(Live));
+        for (vehicle, call) in reviewed_calls(&script, &path) {
+            let Outcome::Refused(reason) = s.review(&scope, &call) else {
+                return Err(format!("{vehicle} guessed the destination of layer.new after {id}"));
+            };
+            assert!(reason.contains("review it separately"), "{vehicle} after {id}: {reason}");
+            assert!(!path.exists());
+            assert!(s.map().layers.is_empty());
+        }
+    }
+    let script = r##"layer.paste {}
+layer.new {"geometry":"line","name":"Original"}
+layer.color {"layer":"Original","color":"#A01020FF"}"##;
+    let call = Call::command("script.run", json!({"script":script}));
+    let Outcome::Refused(reason) = s.review(&Scope::assistant(654629, Arc::new(Live)), &call) else {
+        return Err("the pasted layer could be colored in place of the new layer".into());
+    };
+    assert!(reason.contains("review it separately"), "{reason}");
+    Ok(())
+}
+
+#[test]
+fn reviewed_copy_leaves_the_next_layer_name_available() -> Result<(), String> {
+    let mut s = new_session(Project::new("Copy before creating a layer"));
+    s.run("layer.new", &json!({"geometry":"line","name":"Roads"}))?;
+    let script = r##"layer.copy {"layer":"Roads"}
+layer.new {"geometry":"line","name":"Fresh"}
+layer.color {"layer":"Fresh","color":"#A01020FF"}"##;
+    let scope = Scope::assistant(654630, Arc::new(Live));
+    run_reviewed(&mut s, scope, "script.run", &Call::command("script.run", json!({"script":script})))?;
+    assert_eq!(s.map().layers.len(), 2);
+    let fresh = s.map().layer_by_name("Fresh").ok_or("Fresh is missing")?;
+    assert_eq!(fresh.renderer.base_symbol().fill, Rgba::from_hex("#A01020FF").ok_or("invalid test color")?);
+    Ok(())
+}
+
+#[test]
+fn reviewed_implicit_rename_follows_the_just_created_layer() -> Result<(), String> {
+    let script = r##"layer.new {"geometry":"line","name":"Fresh"}
+layer.rename {"name":"Renamed"}
+layer.new {"geometry":"line","name":"Roads"}
+layer.color {"layer":"Roads (2)","color":"#A01020FF"}"##;
+    let dir = Dir::new("layer-new-active");
+    let path = dir.0.join("before.rgis");
+    for (vehicle, call) in reviewed_calls(script, &path) {
+        let mut s = new_session(Project::new("Rename the active layer"));
+        s.run("layer.new", &json!({"geometry":"line","name":"Roads"}))?;
+        let roads = s.map().layer_by_name("Roads").ok_or("missing original")?;
+        let (id, fill) = (roads.id, roads.renderer.base_symbol().fill);
+        run_reviewed(&mut s, Scope::assistant(654631, Arc::new(Live)), vehicle, &call)?;
+        let original = s.map().layer_by_name("Roads").ok_or("Roads was renamed")?;
+        assert_eq!((original.id, original.renderer.base_symbol().fill), (id, fill), "{vehicle}");
+        assert!(s.map().layer_by_name("Fresh").is_none());
+        assert!(s.map().layer_by_name("Renamed").is_some());
+        let new = s.map().layer_by_name("Roads (2)").ok_or("missing suffixed layer")?;
+        assert_eq!(new.renderer.base_symbol().fill, Rgba::from_hex("#A01020FF").ok_or("invalid test color")?);
+    }
+    Ok(())
+}
+
+#[test]
+fn review_requires_a_rename_target_after_the_active_layer_may_have_changed() -> Result<(), String> {
+    let mut s = new_session(Project::new("Change selection after adding a layer"));
+    s.run("layer.new", &json!({"geometry":"line","name":"Roads"}))?;
+    let script = r#"layer.new {"geometry":"line","name":"Fresh"}
+layer.select {"layer":"Roads"}
+layer.rename {"name":"Renamed"}
+layer.new {"geometry":"line","name":"Roads"}"#;
+    let call = Call::command("script.run", json!({"script":script}));
+    let Outcome::Refused(reason) = s.review(&Scope::assistant(654632, Arc::new(Live)), &call) else {
+        return Err("review guessed the active layer after a selection change".into());
+    };
+    assert!(reason.contains("name the layer in layer.rename"), "{reason}");
+    assert_eq!(s.map().layers.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn reviewed_script_can_reuse_a_layer_name_after_renaming_the_existing_layer() -> Result<(), String> {
     let script = r##"layer.rename {"layer":"Roads","name":"OldRoads"}
 layer.new {"geometry":"line","name":"Roads"}
