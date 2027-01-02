@@ -387,6 +387,69 @@ layer.color {"layer":"Original","color":"#A01020FF"}"##;
 }
 
 #[test]
+fn review_uses_the_expanded_task_steps_before_layer_new() -> Result<(), String> {
+    for notebook in [false, true] {
+        let mut s = new_session(Project::new("Style then add"));
+        s.run("layer.new", &json!({"geometry":"line","name":"Roads"}))?;
+        let color = json!({"layer":"Roads","color":"#A01020FF"});
+        let step = if notebook {
+            s.run("notebook.new", &json!({"name":"Style"}))?;
+            s.run("notebook.editCell", &json!({"notebook":"Style","cell":1,"source":format!("layer.color {color}")}))?;
+            json!({"title":"Style","command":"notebook.run","params":{"notebook":"Style","cell":1}})
+        } else {
+            json!({"title":"Style","command":"layer.color","params":color})
+        };
+        s.run("task.new", &json!({"name":"T","steps":[step]}))?;
+        let script = r#"task.run {"task":"T"}
+layer.new {"geometry":"line","name":"Fresh"}"#;
+        let call = Call::command("script.run", json!({"script":script}));
+        run_reviewed(&mut s, Scope::assistant(654640, Arc::new(Live)), "script.run", &call)?;
+        let roads = s.map().layer_by_name("Roads").ok_or("missing Roads")?;
+        assert_eq!(roads.renderer.base_symbol().fill, Rgba::from_hex("#A01020FF").ok_or("invalid test color")?);
+        assert!(s.map().layer_by_name("Fresh").is_some());
+    }
+    Ok(())
+}
+
+/// A cell whose last line fails still counts as run, so its layer may not be there to number the next.
+#[test]
+fn a_notebook_ending_in_layer_new_requires_separate_review_before_another() -> Result<(), String> {
+    let mut s = new_session(Project::new("Notebook then add"));
+    let new = json!({"geometry":"line","name":"Roads","fields":[{"name":"a","type":"nope"}]});
+    s.run("notebook.new", &json!({"name":"N"}))?;
+    s.run("notebook.editCell", &json!({"notebook":"N","cell":1,"source":format!("layer.new {new}")}))?;
+    // A script runs a notebook only through a task.
+    let step = json!({"title":"Add","command":"notebook.run","params":{"notebook":"N","cell":1}});
+    s.run("task.new", &json!({"name":"T","steps":[step]}))?;
+    let script = r##"task.run {"task":"T"}
+layer.new {"geometry":"line","name":"Roads"}
+layer.color {"layer":"Roads (2)","color":"#A01020FF"}"##;
+    let call = Call::command("script.run", json!({"script":script}));
+    let Outcome::Refused(reason) = s.review(&Scope::assistant(654642, Arc::new(Live)), &call) else {
+        return Err("review predicted a name the notebook may not take".into());
+    };
+    assert!(reason.contains("review it separately"), "{reason}");
+    Ok(())
+}
+
+#[test]
+fn a_paste_inside_a_task_still_requires_separate_review_before_layer_new() -> Result<(), String> {
+    let mut s = new_session(Project::new("Paste then add"));
+    s.run("layer.new", &json!({"geometry":"line","name":"Roads"}))?;
+    s.run("layer.copy", &json!({"layer":"Roads"}))?;
+    s.run("task.new", &json!({"name":"T","steps":[{"title":"Paste","command":"layer.paste","params":{}}]}))?;
+    let script = r#"task.run {"task":"T"}
+layer.new {"geometry":"line","name":"Fresh"}"#;
+    let call = Call::command("script.run", json!({"script":script}));
+    let Outcome::Refused(reason) = s.review(&Scope::assistant(654641, Arc::new(Live)), &call) else {
+        return Err("review lost the paste inside the task".into());
+    };
+    assert!(reason.contains("review it separately"), "{reason}");
+    assert_eq!(s.map().layers.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn reviewed_copy_leaves_the_next_layer_name_available() -> Result<(), String> {
     let mut s = new_session(Project::new("Copy before creating a layer"));
     s.run("layer.new", &json!({"geometry":"line","name":"Roads"}))?;

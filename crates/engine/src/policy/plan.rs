@@ -117,6 +117,11 @@ impl From<PlanError> for String {
     }
 }
 
+/// Whether the command leaves the layers' names and the map as they are: styling and copying do.
+fn keeps_names(id: &str) -> bool {
+    matches!(id, "layer.color" | "layer.visibility" | "layer.symbology" | "layer.copy")
+}
+
 /// Measures serialized shape without allocating a second unbounded copy of hostile content.
 fn bounded_size(value: &impl serde::Serialize, limit: usize) -> Result<usize, PlanError> {
     struct Size {
@@ -1009,8 +1014,15 @@ impl<'a> Builder<'a> {
                 let name = params.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).unwrap_or("Polyline");
                 (name.to_string(), false)
             }
-            // Rename was recorded above. Styling and copying leave the names and map intact.
-            "layer.rename" | "layer.color" | "layer.visibility" | "layer.symbology" | "layer.copy" => return Ok(()),
+            // Strict review planned each selected step in order. Keep any uncertainty
+            // from those steps. A code-language notebook has no expanded children.
+            "task.run" | "script.run" if !node.children.is_empty() => return Ok(()),
+            // A notebook run succeeds even if its last line fails, so that line's effect on the
+            // names is not certain. A failure before it leaves steps out, which the run refuses.
+            "notebook.run" if node.children.last().is_some_and(|last| keeps_names(last.id())) => return Ok(()),
+            // Rename was recorded above.
+            "layer.rename" => return Ok(()),
+            id if keeps_names(id) => return Ok(()),
             _ => {
                 // A view leaves the layers alone. For other edits, including imports and
                 // replacements, don't guess the result from the command's spelling.
