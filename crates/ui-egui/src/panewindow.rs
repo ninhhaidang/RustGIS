@@ -168,14 +168,14 @@ pub(crate) fn header_clicks(ui: &Ui) -> impl Fn(&egui::Response) -> bool + use<>
 }
 
 /// Only the free space beside Attach belongs to this gesture. The system title bar
-/// retains the platform's own double-click action.
+/// retains the platform's own double-click action. It isn't focusable: Attach is the Tab stop.
 fn window_header<P: Part>(app: &mut RustGisApp, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let twice = header_clicks(ui);
             let attach = ui.button(tl!("Attach")).on_hover_text(tl!("Put the pane back in the side pane"));
             let free = egui::Rect::from_x_y_ranges(ui.available_rect_before_wrap().x_range(), attach.rect.y_range());
-            if attach.clicked() || (free.is_positive() && twice(&ui.interact(free, ui.scope_id().with(P::KEY), egui::Sense::click()))) {
+            if attach.clicked() || (free.is_positive() && twice(&ui.interact(free, ui.scope_id().with(P::KEY), egui::Sense::CLICK))) {
                 detach::attach::<P>(app);
             }
         });

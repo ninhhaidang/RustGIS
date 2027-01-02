@@ -300,6 +300,28 @@ fn right_pane_free_header_detaches_and_buttons_keep_their_actions() {
     steps(&mut h);
     assert!(h.state().ui.pane_out(RightPane::Bookmarks));
     assert_eq!(h.state().ui.right, Some(RightPane::History));
+    h.get_by_label("Close all panes").click();
+    steps(&mut h);
+    assert!(h.state().ui.right_open.is_empty());
+}
+
+#[test]
+fn the_free_header_space_is_no_tab_stop() {
+    let mut h = click_frames();
+    h.get_by_label("Close all panes").focus();
+    h.step();
+    h.key_press(egui::Key::Tab);
+    steps(&mut h);
+    assert!(h.get_by_label("Detach").is_focused());
+
+    run(&mut h, "ui.pane.window", json!({"pane": "Bookmarks", "detached": true}));
+    h.get_by_label("Attach").focus();
+    h.step();
+    h.key_press(egui::Key::Tab);
+    steps(&mut h);
+    let focus = h.ctx.memory(|m| m.focused()).expect("Tab moves to the pane's first control");
+    let at = h.ctx.read_response(focus).expect("it was drawn").rect;
+    assert!(at.top() >= h.get_by_label("Attach").rect().bottom(), "{at:?}");
 }
 
 #[test]

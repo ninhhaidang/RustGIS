@@ -466,7 +466,8 @@ fn right_header(app: &mut RustGisApp, ui: &mut Ui, right: RightPane, t: &Tokens)
         // Only the unused stretch after the tabs and before the buttons and overflow menu.
         let free = if x < end {
             let strip = Rect::from_min_max(pos2(x, r.min.y), pos2(end, r.max.y));
-            let response = ui.interact(strip, ui.scope_id().with(("detach_strip", right as u8)), Sense::click());
+            // Not focusable: Tab goes from ✕ straight to Detach, which does the same.
+            let response = ui.interact(strip, ui.scope_id().with(("detach_strip", right as u8)), Sense::CLICK);
             twice(&response)
         } else {
             false
