@@ -97,24 +97,11 @@ pub(crate) fn chain_halo(steps: &[Value], primary: &str, legacy_raster_name: Opt
 
 /// Whether command `id` with `params` over `input` works in blocks over a large file, and makes
 /// one band: Indices, Classification Tools, and Raster Functions and the Function Editor whose
-/// functions do ([`function_halo`], [`chain_halo`]), excluding multi-raster `bandMath` and
-/// multi-input chains.
+/// functions do ([`function_halo`], [`chain_halo`]), excluding multi-input chains.
 fn in_blocks(id: &str, params: &Value, input: &Input) -> bool {
     match id {
         "raster.index" | "raster.classifySupervised" => true,
-        "raster.function" => {
-            if params.get("function").and_then(Value::as_str).and_then(function_halo).is_none() {
-                return false;
-            }
-            // Band math that reads another layer reads its own whole, never in blocks; a quote of
-            // its own layer is compared by the name the layer resolves to, as the run does.
-            !(params.get("function").and_then(Value::as_str) == Some("bandMath")
-                && params
-                    .get("expression")
-                    .and_then(Value::as_str)
-                    .and_then(|expr| rustgis_analysis::rasterops::band_math_refs(expr).ok())
-                    .is_some_and(|refs| refs.iter().any(|r| !r.layer.eq_ignore_ascii_case(input.layer_name()))))
-        }
+        "raster.function" => params.get("function").and_then(Value::as_str).and_then(function_halo).is_some(),
         "raster.functionChain" => params
             .get("steps")
             .and_then(Value::as_array)
@@ -245,6 +232,12 @@ pub(crate) fn writes_file(context: &impl super::InputSource, id: &str, params: &
         // The source can change between permission planning and execution.
         return project_candidate(&input).is_some();
     }
+    if id == "raster.function"
+        && params.get("function").and_then(Value::as_str) == Some("bandMath")
+        && super::workflows::band_math_blocks::may_write(context, &input, params)
+    {
+        return true;
+    }
     if !resample && !in_blocks(id, params, &input) {
         return false;
     }
@@ -349,13 +342,18 @@ pub(crate) fn project_read(reading: &Reading) -> Result<Option<(u32, u32)>, Stri
 /// ([`rustgis_data::memory::share`], with what RustGIS holds and the computer has free), or, where
 /// that isn't known, within the floor's worth of samples.
 pub(crate) fn affordable(need: u64) -> bool {
+    need <= available()
+}
+
+/// The capacity of a block job before it reserves its output and working buffers.
+pub(crate) fn available() -> u64 {
     use rustgis_data::memory;
     #[cfg(test)]
     if let Some(max) = AFFORDS.with(std::cell::Cell::get) {
-        return need <= max;
+        return max;
     }
-    let budget = memory::share(memory::physical(), memory::held(), memory::available());
-    need <= budget.unwrap_or((rustgis_data::raster::samples_floor() as u64).saturating_mul(4))
+    memory::share(memory::physical(), memory::held(), memory::available())
+        .unwrap_or((rustgis_data::raster::samples_floor() as u64).saturating_mul(4))
 }
 
 #[cfg(test)]
@@ -1081,7 +1079,7 @@ mod tests {
     }
 
     #[test]
-    fn in_blocks_excludes_multi_input_chains_and_multi_raster_band_math() {
+    fn in_blocks_includes_multi_raster_band_math_but_excludes_multi_input_chains() {
         use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
 
         let gt = GeoTransform { origin_x: 0.0, origin_y: 2.0, pixel_width: 1.0, pixel_height: -1.0 };
@@ -1102,7 +1100,7 @@ mod tests {
         assert!(in_blocks("raster.function", &single_fn, &input));
 
         let multi_fn = json!({"layer": "checks", "function": "bandMath", "expression": "b1 + 'other'"});
-        assert!(!in_blocks("raster.function", &multi_fn, &input));
+        assert!(in_blocks("raster.function", &multi_fn, &input));
     }
 
     #[test]

@@ -2672,8 +2672,11 @@ on the primary raster (`layer`), whose grid sets the output grid:
   `nearest`, `bilinear`, `cubic`, `average`, or `mode`), with one
   [`approximated.resampled`](loss-codes.md#approximated.resampled) notice naming each resampled
   layer (for example, `"cover resampled onto dem's grid, nearest"`). Cells outside a resampled
-  layer are NoData. Resampled bands and the output must fit within this computer's `rasterSamples`
-  memory budget, and a `layer` too large to read whole at its full size is refused: clip it first.
+  layer are NoData. When an input is a linked local tiled GeoTIFF held at an overview, Band Math
+  reads blocks at full resolution and resamples the windows it needs. Small results stay in
+  memory. Large results go to a linked tiled GeoTIFF with overviews in the project's results
+  folder. If an input held at an overview is striped or remote, or the needed windows exceed
+  the memory budget, clip the input to a smaller extent first.
 
 **Function Chains** (`raster.functionChain`) run 1 to 20 raster function steps in order. By default,
 step 1 reads `layer` and each later step reads the previous step's output. Each step also accepts

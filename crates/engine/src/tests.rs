@@ -18,7 +18,7 @@ mod picture_fixture;
 #[path = "../tests/common/raster_fixture.rs"]
 mod raster_fixture;
 #[path = "../tests/common/temp_dir.rs"]
-mod temp_dir;
+pub(crate) mod temp_dir;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[expect(dead_code, reason = "the integration harness uses the clean-baseline assertion")]

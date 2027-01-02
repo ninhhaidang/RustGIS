@@ -2400,20 +2400,30 @@ impl Raster {
 
     /// The pixel under a place in the raster's own system.
     pub fn pixel_at_world(&self, w: Coord) -> Option<(i64, i64)> {
-        let (c, r) = self.transform.to_pixel(w);
-        let (c, r) = (self.wrap_col(c).floor(), r.floor());
-        (c >= 0.0 && r >= 0.0 && c < self.width as f64 && r < self.height as f64).then_some((c as i64, r as i64))
+        self.pixel_at_world_on(w, self.transform, (self.width, self.height))
+    }
+
+    /// Pixel lookup on the original grid of a raster held at an overview.
+    pub fn pixel_at_world_on(&self, w: Coord, transform: GeoTransform, (width, height): (u32, u32)) -> Option<(i64, i64)> {
+        let (c, r) = transform.to_pixel(w);
+        let c = self.wrap_col_on(c, transform, width).floor();
+        let r = r.floor();
+        (c >= 0.0 && r >= 0.0 && c < f64::from(width) && r < f64::from(height)).then_some((c as i64, r as i64))
     }
 
     /// A column off a geographic grid moved round by whole turns of 360° onto it, when that
     /// lands on it: a grid stored from 0 to 360° has the place at -100° at its 260° column.
     /// Any other column is returned as it is.
     pub fn wrap_col(&self, c: f64) -> f64 {
-        let w = f64::from(self.width);
+        self.wrap_col_on(c, self.transform, self.width)
+    }
+
+    fn wrap_col_on(&self, c: f64, transform: GeoTransform, width: u32) -> f64 {
+        let w = f64::from(width);
         if (0.0..w).contains(&c) || !self.transformer.is_geographic() {
             return c;
         }
-        let turn = 360.0 / self.transform.pixel_width.abs();
+        let turn = 360.0 / transform.pixel_width.abs();
         let wrapped = c.rem_euclid(turn);
         if wrapped < w { wrapped } else { c }
     }

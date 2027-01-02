@@ -513,16 +513,20 @@ pub struct Grid {
 impl Grid {
     /// The grid `r` is on.
     pub fn of(r: &Raster) -> Grid {
-        let t = r.transform;
-        let (w, h) = (f64::from(r.width), f64::from(r.height));
+        Self::of_transform(r.crs, r.transform, (r.width, r.height))
+    }
+
+    /// The north-up, eastward grid of a full raster, including one read in windows.
+    pub fn of_transform(crs: Crs, t: GeoTransform, (width, height): (u32, u32)) -> Grid {
+        let (w, h) = (f64::from(width), f64::from(height));
         Grid {
-            crs: r.crs,
+            crs,
             min_x: t.origin_x.min(t.origin_x + w * t.pixel_width),
             max_y: t.origin_y.max(t.origin_y + h * t.pixel_height),
             cell_x: t.pixel_width.abs(),
             cell_y: t.pixel_height.abs(),
-            width: r.width as usize,
-            height: r.height as usize,
+            width: width as usize,
+            height: height as usize,
         }
     }
 
@@ -1549,13 +1553,29 @@ pub struct BlockProjection<'a> {
 
 impl<'a> BlockProjection<'a> {
     pub fn new(r: &Raster, transform: GeoTransform, size: (u32, u32), grid: &'a Grid, method: Method) -> Result<Self, String> {
+        Self::with_canvas(r, transform, size, grid, method, Canvas::of(r, false))
+    }
+
+    /// Windowed projection for band math, with per-band NaN and no alpha blending.
+    pub fn values(r: &Raster, transform: GeoTransform, size: (u32, u32), grid: &'a Grid, method: Method) -> Result<Self, String> {
+        Self::with_canvas(r, transform, size, grid, method, Canvas::values(r))
+    }
+
+    fn with_canvas(
+        r: &Raster,
+        transform: GeoTransform,
+        size: (u32, u32),
+        grid: &'a Grid,
+        method: Method,
+        canvas: Canvas,
+    ) -> Result<Self, String> {
         r.require_coordinates_coded()?;
         Ok(Self {
             grid,
             size,
             transform,
             re: Reproject::new(r.crs, grid.crs)?,
-            canvas: Canvas::of(r, false),
+            canvas,
             method: method.used_on(r),
             wrap: longitude_wrap(transform, r.crs, size.0 as usize),
         })

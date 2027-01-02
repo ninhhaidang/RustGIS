@@ -861,9 +861,23 @@ pub fn source_cell(src: &Raster, target: &Raster, col: i64, row: i64) -> Option<
 /// ([`source_cell`]). Not every one of them need be empty for that reason alone. Its rows aren't
 /// counted in the run's progress: they belong to the step that made `result`.
 pub fn count_outside(primary: &Raster, expr: &str, extras: &[ExtraBand<'_>], result: &[f32], others: &[&Raster]) -> Result<usize, String> {
+    if others.is_empty() {
+        return Ok(0);
+    }
+    count_outside_where(primary, expr, extras, result, |col, row| others.iter().any(|o| source_cell(o, primary, col, row).is_none()))
+}
+
+/// The outside count on a window, with coverage determined on the original grids.
+pub fn count_outside_where(
+    primary: &Raster,
+    expr: &str,
+    extras: &[ExtraBand<'_>],
+    result: &[f32],
+    outside: impl Fn(i64, i64) -> bool + Sync,
+) -> Result<usize, String> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (w, h) = (primary.width as usize, primary.height as usize);
-    if w == 0 || others.is_empty() {
+    if w == 0 {
         return Ok(0);
     }
     let bands = primary.band_count();
@@ -892,9 +906,7 @@ pub fn count_outside(primary: &Raster, expr: &str, extras: &[ExtraBand<'_>], res
                 for (col, _) in line.iter().enumerate().filter(|(_, v)| **v == NODATA) {
                     let i = row * w + col;
                     let valued = |(b, _): (&rustgis_data::raster::Band, _)| b.data.get(i).is_some_and(|&v| primary.is_valid(v));
-                    if primary.bands.iter().zip(&read).filter(|(_, read)| **read).all(valued)
-                        && others.iter().any(|o| source_cell(o, primary, col as i64, row as i64).is_none())
-                    {
+                    if primary.bands.iter().zip(&read).filter(|(_, read)| **read).all(valued) && outside(col as i64, row as i64) {
                         found += 1;
                     }
                 }

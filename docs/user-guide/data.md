@@ -2242,8 +2242,13 @@ NDVI, remap, threshold, slope, aspect and hillshade, those over a cell's neighbo
 block with the cells around it), the **Function Editor** with those steps, and **Classification
 Tools** (each class's mean summed from the rows of the file under the training polygons, as
 from the whole raster) work a block of tiles at a time at the file's full resolution, as does
-**Process**'s resample. A result of up to 120 million pixels is held, as any other (a
-resample's, 120 million values of all its bands); a larger one is written to a tiled GeoTIFF in
+**Process**'s resample. Standalone **Band Math** can read several rasters this way and resamples
+each additional layer onto the primary layer's full grid as needed. With cubic resampling, it
+first scans the full bands of each tiled input it resamples to find their value ranges. Any
+input held at an overview must be a linked local tiled TIFF for multi-raster Band Math. Band Math
+also writes a linked result when its in-memory result exceeds the memory budget and file writes
+are allowed. A result of up to 120 million pixels is normally held, as any other (a resample's,
+120 million values of all its bands). Larger results are written to a tiled GeoTIFF in
 the project's results folder beside it (`Survey.rgis.data` for `Survey.rgis`), or in RustGIS's
 own folder for a project not saved yet, and the new layer reads it in place; a notice says where
 it is. A resample's file holds its means as 32-bit floats, every band. A chain that remaps or

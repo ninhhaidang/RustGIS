@@ -914,30 +914,25 @@ impl Drop for BlocksPast {
     }
 }
 
-/// Band math that reads another layer reads its own layer whole: over a file too large for that
-/// at its full size, it is refused with what to do, rather than run on an overview's coarser grid.
-/// So is one whose other layers, read whole, don't fit together.
+/// Whole-file runs still budget their distinct reads together.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn band_math_reading_another_layer_refuses_a_file_too_large_to_read_whole() {
+fn band_math_whole_file_reads_share_one_budget() {
     let d = dir("bandmath-extras");
     let path = thousandths(&d);
-    let _held = HeldWhole::at(1_000_000);
     let mut s = Session::new(Project::default());
-    s.run("layer.addData", &json!({"path": path})).unwrap();
-    s.run("layer.addData", &json!({"path": path, "name": "other"})).unwrap();
-    let _blocks = BlocksPast::at(900_000);
-    let p = json!({"layer": "checks", "function": "bandMath", "expression": "b1 + 'other'", "name": "out"});
-    let e = s.run("raster.function", &p).unwrap_err();
-    assert!(e.contains("too large to read whole") && e.contains("clip"), "{e}");
-    assert!(s.map().layer_by_name("out").is_none());
-    drop(_blocks);
+    let add = |s: &mut Session, name: &str, path: &str| {
+        let r = rustgis_data::raster::read_path(std::path::Path::new(path)).unwrap();
+        s.map_mut().add_raster(name, rustgis_map::RasterLayer::tiled_file(r, path));
+    };
+    add(&mut s, "checks", &path);
+    add(&mut s, "other", &path);
     // The other layers, read whole and kept for the run, must fit together before the first is
     // read, counting layers that share one cached file buffer once: four aliases of the same TIFF
     // share one 3M-sample buffer and fit under 6M, while three distinct 3M files (9M) are refused.
     let _blocks = BlocksPast::at(6_000_000);
-    s.run("layer.addData", &json!({"path": path, "name": "third"})).unwrap();
-    s.run("layer.addData", &json!({"path": path, "name": "fourth"})).unwrap();
+    add(&mut s, "third", &path);
+    add(&mut s, "fourth", &path);
     s.run(
         "raster.function",
         &json!({"layer": "checks", "function": "bandMath", "expression": "'other' + 'third' + 'fourth'", "name": "shared"}),
@@ -951,15 +946,201 @@ fn band_math_reading_another_layer_refuses_a_file_too_large_to_read_whole() {
     std::fs::copy(&path, &other_path).unwrap();
     std::fs::copy(&path, &third_path).unwrap();
     std::fs::copy(&path, &fourth_path).unwrap();
-    s.run("layer.addData", &json!({"path": other_path, "name": "other_file"})).unwrap();
-    s.run("layer.addData", &json!({"path": third_path, "name": "third_file"})).unwrap();
-    s.run("layer.addData", &json!({"path": fourth_path, "name": "fourth_file"})).unwrap();
+    add(&mut s, "other_file", other_path.to_str().unwrap());
+    add(&mut s, "third_file", third_path.to_str().unwrap());
+    add(&mut s, "fourth_file", fourth_path.to_str().unwrap());
     let p = json!({"layer": "checks", "function": "bandMath", "expression": "'other_file' + 'third_file' + 'fourth_file'", "name": "out"});
     let e = s.run("raster.function", &p).unwrap_err();
     assert!(e.contains("the other layers this expression reads") && e.contains("clip"), "{e}");
     s.run("raster.function", &json!({"layer": "checks", "function": "bandMath", "expression": "b1 + 'other_file'", "name": "one"}))
         .unwrap();
     assert!(s.map().layer_by_name("one").is_some());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn band_math_blocks_same_grid_and_linked_result() {
+    let d = dir("bandmath-blocks");
+    let path = thousandths(&d);
+    let other_path = d.join("other.tif");
+    let source = rustgis_data::raster::read_path(std::path::Path::new(&path)).unwrap();
+    let mut bands: Vec<_> = source.bands.iter().map(|b| b.data.clone()).collect();
+    bands[1].iter_mut().for_each(|v| *v = 255.0 - *v);
+    let other = Raster::new("other", source.width, source.height, bands, source.transform, source.crs, None, source.color.clone(), "UInt8")
+        .unwrap();
+    rustgis_data::raster::cogwrite::write_file(&other, 0, &other_path).unwrap();
+    let project = d.join("Survey.rgis");
+    let params = json!({"layer": "checks", "function": "bandMath", "expression": "'checks'.b1 + 'other'.b2 / 4", "name": "result"});
+    let mut whole = Session::new(Project::default());
+    whole.run("layer.addData", &json!({"path": path})).unwrap();
+    whole.run("layer.addData", &json!({"path": other_path, "name": "other"})).unwrap();
+    whole.run("raster.function", &params).unwrap();
+    let want = raster(&whole, "result").preview_ok("whole band math").unwrap();
+
+    for extra_held_whole in [false, true] {
+        let mut blocks = Session::new(Project::default());
+        blocks.path = Some(project.clone());
+        {
+            let _held = HeldWhole::at(1_000_000);
+            blocks.run("layer.addData", &json!({"path": path})).unwrap();
+            if !extra_held_whole {
+                blocks.run("layer.addData", &json!({"path": other_path, "name": "other"})).unwrap();
+            }
+        }
+        if extra_held_whole {
+            blocks.run("layer.addData", &json!({"path": other_path, "name": "other"})).unwrap();
+        }
+        assert_eq!(raster(&blocks, "checks").preview_ok("primary").unwrap().overview, Some((1000, 1000)));
+        assert_eq!(raster(&blocks, "other").preview_ok("extra").unwrap().overview.is_none(), extra_held_whole);
+
+        let _blocks = BlocksPast::at(900_000);
+        assert!(crate::cmd::in_blocks::writes_file(&blocks, "raster.function", &params));
+        if !extra_held_whole {
+            let run = crate::cmd::workflows::raster_start(&mut blocks, "raster.function", &params).unwrap();
+            let control = rustgis_analysis::control::Control::cancelled_at_look(200);
+            let id = run.id;
+            let error = run.run(&control).map(|_| ()).unwrap_err();
+            crate::cmd::workflows::raster_abandon(&mut blocks, id);
+            assert!(error.contains("cancelled"), "{error}");
+            assert!(!d.join("Survey.rgis.data").exists());
+
+            let limit = crate::cmd::gp::PART_SAMPLES.with(|c| c.replace(Some(10)));
+            let refused = blocks.run("raster.function", &params);
+            crate::cmd::gp::PART_SAMPLES.with(|c| c.set(limit));
+            let error = refused.unwrap_err();
+            assert_eq!(rustgis_data::error::ErrorCode::from_message(&error), Some(rustgis_data::error::ErrorCode::MemoryBudgetExceeded));
+            assert!(!d.join("Survey.rgis.data").exists());
+        }
+        // A full strip exceeds this limit, but one tile at a time fits.
+        let limit = crate::cmd::gp::PART_SAMPLES.with(|c| c.replace(Some(800_000)));
+        let made = blocks.run("raster.function", &params);
+        crate::cmd::gp::PART_SAMPLES.with(|c| c.set(limit));
+        let made = made.unwrap();
+        let file = std::path::PathBuf::from(made["path"].as_str().unwrap());
+        let got = rustgis_data::raster::read_path(&file).unwrap();
+        assert_eq!((got.width, got.height, got.transform, got.nodata), (want.width, want.height, want.transform, want.nodata));
+        assert_eq!(got.bands[0].data, want.bands[0].data);
+        blocks.run("project.save", &json!({"path": project})).unwrap();
+        blocks.run("edit.undo", &Value::Null).unwrap();
+        assert!(blocks.map().layer_by_name("result").is_none());
+        assert!(file.exists());
+        let mut reopened = Session::new(Project::default());
+        reopened.run("project.open", &json!({"path": project})).unwrap();
+        assert_eq!(raster(&reopened, "result").path.as_deref().map(std::path::Path::new), Some(file.as_path()));
+    }
+    let mut mixed = Session::new(Project::default());
+    mixed.run("layer.addData", &json!({"path": path})).unwrap();
+    let _held = HeldWhole::at(1_000_000);
+    mixed.run("layer.addData", &json!({"path": other_path, "name": "other"})).unwrap();
+    assert!(crate::cmd::in_blocks::writes_file(&mixed, "raster.function", &params));
+    let made = mixed.run("raster.function", &params).unwrap();
+    assert!(made.get("path").is_none());
+    let got = raster(&mixed, "result").preview_ok("mixed band math").unwrap();
+    assert_eq!(got.bands[0].data, want.bands[0].data);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn band_math_blocks_resample_onto_a_whole_primary() {
+    use rustgis_data::loss::LossCode;
+    let d = dir("bandmath-resampled");
+    let primary_grid = GeoTransform { origin_x: 10.0, origin_y: 46.0, pixel_width: 0.002, pixel_height: -0.002 };
+    let primary =
+        Raster::new("primary", 520, 525, vec![vec![2.0; 520 * 525]], primary_grid, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+
+    // Nine padded TIFF tiles put the full image past the local overview reader's budget.
+    const SIDE: u32 = 1040;
+    for (file, crs, grid) in [
+        ("geographic.tif", Crs::LonLat, GeoTransform { origin_x: 10.2, origin_y: 46.0, pixel_width: 0.0015, pixel_height: -0.0015 }),
+        (
+            "mercator.tif",
+            Crs::WebMercator,
+            GeoTransform { origin_x: 1_135_000.0, origin_y: 5_790_000.0, pixel_width: 180.0, pixel_height: -180.0 },
+        ),
+    ] {
+        let path = d.join(file);
+        let values = (0..SIDE * SIDE).map(|i| if i % 41 == 0 { -9999.0 } else { ((i * 17 + i / SIDE * 59) % 101) as f32 / 3.0 }).collect();
+        let extra = Raster::new("extra", SIDE, SIDE, vec![values], grid, crs, Some(-9999.0), ColorHint::Gray, "Float32").unwrap();
+        rustgis_data::raster::cogwrite::write_file(&extra, 0, &path).unwrap();
+        for method in ["nearest", "bilinear", "cubic"] {
+            let params =
+                json!({"layer":"primary", "function":"bandMath", "expression":"b1 + 'extra'", "resampling":method, "name":"result"});
+            let run = |held: bool| {
+                let mut s = Session::new(Project::default());
+                s.map_mut().add_raster("primary", rustgis_map::RasterLayer::from_path(primary.clone(), "primary.tif"));
+                let _limit = held.then(|| HeldWhole::at(110_000));
+                s.run("layer.addData", &json!({"path":path, "name":"extra"})).unwrap();
+                assert_eq!(raster(&s, "extra").preview_ok("input").unwrap().overview.is_some(), held);
+                let mark = s.notice_mark();
+                let made = s.run("raster.function", &params).unwrap();
+                assert!(made.get("path").is_none());
+                let notices = s.notices_since(mark).iter().filter_map(|n| n.loss().map(|code| (code, n.text.clone()))).collect::<Vec<_>>();
+                (raster(&s, "result").preview_ok("result").unwrap().as_ref().clone(), notices)
+            };
+            let (want, expected) = run(false);
+            let (got, notices) = run(true);
+            assert_eq!((got.width, got.height, got.transform), (want.width, want.height, want.transform));
+            let mismatch = got.bands[0].data.iter().zip(&want.bands[0].data).position(|(got, want)| got.to_bits() != want.to_bits());
+            assert_eq!(mismatch, None, "{crs:?} {method}");
+            assert!(expected.iter().any(|(code, _)| *code == LossCode::ApproximatedResampled));
+            assert!(expected.iter().any(|(code, _)| *code == LossCode::DroppedOutsideInput));
+            assert_eq!(notices, expected, "{crs:?} {method}");
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn band_math_blocks_refuse_striped_overviews_in_either_role() {
+    let d = dir("bandmath-striped");
+    let path = d.join("striped.tif");
+    let grid = GeoTransform { origin_x: 10.0, origin_y: 46.0, pixel_width: 0.01, pixel_height: -0.01 };
+    let full = Raster::new("whole", 100, 100, vec![vec![7.0; 10_000]], grid, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+    std::fs::write(&path, rustgis_data::raster::geotiff::write(&full, 0).unwrap()).unwrap();
+    let grid = GeoTransform { pixel_width: 0.02, pixel_height: -0.02, ..grid };
+    let mut overview = Raster::new("striped", 50, 50, vec![vec![7.0; 2500]], grid, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+    overview.overview = Some((100, 100));
+    overview.set_embedded_source_revision(rustgis_data::raster::FileRevision::capture(&std::fs::metadata(&path).unwrap()).unwrap());
+    let mut s = Session::new(Project::default());
+    s.map_mut().add_raster("striped", rustgis_map::RasterLayer::tiled_file(overview, path.to_string_lossy()));
+    s.map_mut().add_raster("whole", rustgis_map::RasterLayer::from_path(full, "whole.tif"));
+    for (primary, extra) in [("striped", "whole"), ("whole", "striped")] {
+        let p = json!({"layer":primary, "function":"bandMath", "expression":format!("b1 + '{extra}'"), "name":"result"});
+        let err = s.run("raster.function", &p).unwrap_err();
+        assert!(err.contains("striped: too large to read whole"), "{err}");
+        assert!(s.map().layer_by_name("result").is_none());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn gdal_reads_band_math_blocks_output() {
+    if !rustgis_data::raster::gdal::test_runs().unwrap() {
+        return;
+    }
+    let d = dir("bandmath-gdal");
+    let path = thousandths(&d);
+    let mut s = Session::new(Project::default());
+    s.path = Some(d.join("Survey.rgis"));
+    let _held = HeldWhole::at(1_000_000);
+    let _blocks = BlocksPast::at(900_000);
+    s.run("layer.addData", &json!({"path":path})).unwrap();
+    s.run("layer.addData", &json!({"path":path, "name":"other"})).unwrap();
+    let p = json!({"layer":"checks", "function":"bandMath", "expression":"b1 + 'other'.b2 / 4", "name":"result"});
+    let out = s.run("raster.function", &p).unwrap();
+    let file = out["path"].as_str().unwrap();
+    let read = |program, args: &[&str]| {
+        let output = std::process::Command::new(rustgis_data::source::gdal::program(program).unwrap()).args(args).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let info: Value = serde_json::from_str(&read("gdalinfo", &["-json", file])).unwrap();
+    assert_eq!(info["size"], json!([1000, 1000]));
+    assert_eq!(info["bands"][0]["type"], "Float32");
+    assert_eq!(info["bands"][0]["overviews"][0]["size"], json!([500, 500]));
+    let sample = read("gdal_translate", &["-q", "-ovr", "NONE", "-srcwin", "600", "400", "1", "1", "-of", "XYZ", file, "/vsistdout/"]);
+    let value = sample.split_whitespace().last().unwrap().parse::<f32>().unwrap();
+    assert_eq!(value, ((600 * 7 + 400 * 13) % 256) as f32 + 150.0 / 4.0);
 }
 
 /// A multi-input function chain (one with a step `input` or a `bandMath` reference beyond the

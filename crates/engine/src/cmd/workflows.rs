@@ -3347,6 +3347,12 @@ pub(crate) fn resampled_note(layer: &str, primary: &str, method: &str) -> String
     format!("{layer} resampled onto {primary}'s grid, {method}")
 }
 
+fn band_math_method(method: Option<rustgis_analysis::warp::Method>, source: &Raster) -> rustgis_analysis::warp::Method {
+    use rustgis_analysis::warp::{Method, Resampling};
+    let default = if source.data_type.starts_with("Float") { Resampling::Bilinear } else { Resampling::Nearest };
+    method.unwrap_or(Method::Sample(default)).used_on(source)
+}
+
 /// Takes band `band` out of `projected` (made by `warp::project_values` onto `Grid::of(primary)`,
 /// so north-up), turned in place to `primary`'s row and column order when it isn't north-up: no
 /// second buffer is held.
@@ -3357,8 +3363,13 @@ fn take_projected_band(projected: &mut Raster, band: usize, flip_x: bool, flip_y
         .get_mut(band)
         .map(|b| std::mem::take(&mut b.data))
         .ok_or_else(|| format!("{} has no band {}", projected.name, band + 1))?;
+    orient_projected_band(&mut data, w, flip_x, flip_y);
+    Ok(data)
+}
+
+fn orient_projected_band(data: &mut [f32], w: usize, flip_x: bool, flip_y: bool) {
     if w == 0 {
-        return Ok(data);
+        return;
     }
     // Reversing every cell turns both ways; reversing each row back leaves only the rows turned.
     if flip_y {
@@ -3369,7 +3380,6 @@ fn take_projected_band(projected: &mut Raster, band: usize, flip_x: bool, flip_y
             row.reverse();
         }
     }
-    Ok(data)
 }
 
 /// Source raster for one extra `bandMath` input: either a map layer (`Read`) or an earlier step's
@@ -3551,15 +3561,9 @@ fn load_band_math_extras(
             }
             continue;
         }
-        let default_method = if !source.data_type.starts_with("Float") {
-            rustgis_analysis::warp::Method::Sample(rustgis_analysis::warp::Resampling::Nearest)
-        } else {
-            rustgis_analysis::warp::Method::Sample(rustgis_analysis::warp::Resampling::Bilinear)
-        };
-        let method = plan.resampling.unwrap_or(default_method);
-        let used = method.used_on(&source);
+        let used = band_math_method(plan.resampling, &source);
         // NaN wherever the layer has no value (outside it, or in that band alone), whatever its type.
-        let mut projected = rustgis_analysis::warp::project_values_on(workers, &source, &grid, method, layer_name.clone())?;
+        let mut projected = rustgis_analysis::warp::project_values_on(workers, &source, &grid, used, layer_name.clone())?;
         let mut kept = Vec::with_capacity(bands.len());
         for b in bands {
             let data = take_projected_band(&mut projected, b, flip_x, flip_y)?;
@@ -3630,6 +3634,9 @@ fn require_full_resolution(layer: &Input, needed_by: &str) -> Result<(), String>
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) mod band_math_blocks;
+
 /// What a raster function reads of the session, and the work that applies it.
 fn function_work(s: &Session, p: &Value) -> Result<Work, String> {
     let bound_targets = s.bound_chain_targets();
@@ -3641,11 +3648,16 @@ fn function_work(s: &Session, p: &Value) -> Result<Work, String> {
         terrain_method(p)?;
     }
     let bm_plan = band_math_plan(s, p, BandMathPrimary::Layer { src: &src, legacy_held: None }, &[], 0, false, bound_targets.as_ref())?;
-    // Band math that reads other layers (and resampling onto a target layer) reads every
-    // referenced layer whole at full size, never a block at a time or from an overview: refuse any
-    // layer too large to read whole or holding a non-local overview (such as a remote COG opened
-    // in place).
     let has_extras = bm_plan.as_ref().is_some_and(|plan| !plan.extras.is_empty());
+    #[cfg(not(target_arch = "wasm32"))]
+    if has_extras
+        && (src.held().overview.is_some()
+            || bm_plan.as_ref().is_some_and(|plan| plan.extras.iter().any(|l| l.input.held().overview.is_some())))
+        && let Some(plan) = bm_plan
+    {
+        let name = out_name(p, format!("{}_bandMath", src.layer_name))?;
+        return band_math_blocks::work(s, src, plan, p.clone(), name);
+    }
     if let Some(plan) = &bm_plan
         && !plan.extras.is_empty()
     {
@@ -3667,8 +3679,7 @@ fn function_work(s: &Session, p: &Value) -> Result<Work, String> {
         _ => {}
     }
     // A file too large to read whole at its full size: a block at a time, with the cells around
-    // each that a function over a cell's neighbours reads (#2865). Multi-raster bandMath reads
-    // whole layers instead so extra layers can align to the primary grid.
+    // each that a function over a cell's neighbours reads (#2865).
     #[cfg(not(target_arch = "wasm32"))]
     if bm_plan.as_ref().is_none_or(|plan| plan.extras.is_empty())
         && let Some(halo) = ps(&p, "function").and_then(super::in_blocks::function_halo)
