@@ -195,8 +195,8 @@ pub(crate) fn remember_project(recent: &mut Vec<String>, path: &str) -> bool {
 }
 
 /// The Recent Projects list from its preference: project files only, each once, at most
-/// [`RECENT_MAX`], so an edited or damaged preference of any size stays small. Nothing here is
-/// opened without the file being checked when it is clicked.
+/// [`RECENT_MAX`], so the list stays small whatever the preference holds ([`projects_unread`] has the
+/// rest). Nothing here is opened without the file being checked when it is clicked.
 pub(crate) fn projects_from_pref(value: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for line in value.lines().map(str::trim) {
@@ -209,6 +209,13 @@ pub(crate) fn projects_from_pref(value: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// The lines of the Recent Projects preference that aren't in `kept`, as they are: a newer RustGIS may
+/// list more projects, or files this version doesn't know. They are saved again after the list.
+pub(crate) fn projects_unread(value: &str, kept: &[String]) -> Vec<String> {
+    let lines = value.lines().filter(|line| !line.trim().is_empty());
+    lines.filter(|line| !kept.iter().any(|p| p == line.trim())).map(str::to_string).collect()
 }
 
 /// Project › Start › Recent Projects (desktop): the projects last opened or saved, newest first,
@@ -339,9 +346,13 @@ impl RustGisApp {
     }
 
     /// Keeps Recent Projects with the preferences, as Last Project is; an embedded app keeps
-    /// them only in memory.
-    pub(crate) fn save_recent_projects(&self) {
-        self.save_pref(RECENT_PREF, &self.ui.recent_projects.join("\n"));
+    /// them only in memory. The lines this version can't use follow as they were, but for a project
+    /// that is in the list now.
+    pub(crate) fn save_recent_projects(&mut self) {
+        let recent = &self.ui.recent_projects;
+        self.ui.recent_projects_unread.retain(|line| !recent.iter().any(|p| p == line.trim()));
+        let lines: Vec<&str> = recent.iter().chain(&self.ui.recent_projects_unread).map(String::as_str).collect();
+        self.save_start_list(RECENT_PREF, &lines.join("\n"));
     }
 }
 

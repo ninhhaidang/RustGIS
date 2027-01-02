@@ -170,6 +170,14 @@ A recording stopped while a tool started in it was still running, so the tool's 
 
 **What to do:** Add the tool to the task as a step by hand. With no task made, record again and stop the recording once the tool has ended.
 
+### `dropped.setting` { #dropped.setting }
+
+A setting changed in the app wasn't saved with the preferences.
+
+**Where you see it:** starting or closing the app while its preferences can't be read, as when another program holds the file open: an arrangement of publication layouts or a relief preset saved meanwhile whose name is taken, or past the limit, once they are read; and changes to lists that still can't be read as the app closes.
+
+**What to do:** Make the change again. For an arrangement or relief preset, pick another name, or remove a saved one first.
+
 ### `dropped.source-details` { #dropped.source-details }
 
 Details of a saved data source were left out: ones this version doesn't support, when this session replaced its configuration, or ones given that can't be kept.

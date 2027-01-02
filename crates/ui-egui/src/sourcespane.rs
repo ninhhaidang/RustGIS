@@ -56,7 +56,7 @@ pub struct State {
 /// When a save that didn't happen is tried again, so a frame doesn't retry it each time:
 /// shared by the data sources and the app's other preferences.
 #[derive(Default)]
-struct Retry {
+pub(crate) struct Retry {
     at: Option<web_time::Instant>,
     /// Failed tries in a row.
     failures: u32,
@@ -65,27 +65,32 @@ struct Retry {
 }
 
 impl Retry {
-    fn due(&self, now: web_time::Instant) -> bool {
+    pub(crate) fn due(&self, now: web_time::Instant) -> bool {
         self.at.is_none_or(|at| now >= at)
     }
     /// One more failure in a row: tried again after `first`, doubling each time up to `most`.
-    fn failed(&mut self, now: web_time::Instant, first: std::time::Duration, most: std::time::Duration) {
+    pub(crate) fn failed(&mut self, now: web_time::Instant, first: std::time::Duration, most: std::time::Duration) {
         self.failures = self.failures.saturating_add(1);
         self.last = first.saturating_mul(1 << self.failures.saturating_sub(1).min(16)).min(most);
         self.at = Some(now + self.last);
     }
-    fn done(&mut self) {
+    pub(crate) fn done(&mut self) {
         *self = Retry::default();
     }
+    /// Due now, however long it was to wait.
+    pub(crate) fn at_once(&mut self) {
+        self.at = None;
+    }
     /// How long until it is due, if it waits.
-    fn wait(&self, now: web_time::Instant) -> Option<std::time::Duration> {
+    pub(crate) fn wait(&self, now: web_time::Instant) -> Option<std::time::Duration> {
         self.at.map(|at| at.saturating_duration_since(now))
     }
 }
 
 /// How soon a save is tried again while another copy of the app saves its preferences: after a
 /// quarter second, doubling up to five seconds while it stays busy, as the other settings are.
-const BUSY_RETRY: (std::time::Duration, std::time::Duration) = (std::time::Duration::from_millis(250), std::time::Duration::from_secs(5));
+pub(crate) const BUSY_RETRY: (std::time::Duration, std::time::Duration) =
+    (std::time::Duration::from_millis(250), std::time::Duration::from_secs(5));
 /// How long another copy may keep them busy before that is said.
 const BUSY_SAY: std::time::Duration = std::time::Duration::from_secs(10);
 /// A failed data sources save is tried again after a second, doubling up to a minute.
@@ -281,6 +286,7 @@ fn attempt(app: &mut RustGisApp) -> Option<crate::PrefUpdate> {
 pub fn save_prefs_at_exit(app: &mut RustGisApp, wait: std::time::Duration) {
     let deadline = web_time::Instant::now() + wait;
     save_sources_at_exit(app, deadline);
+    crate::startlists::save_at_exit(app);
     // The windows of their own and checked shortcut saves: only busy keeps them, as anything else
     // isn't tried again.
     let windows_left = crate::detach::save_at_exit(app, deadline).then_some(crate::PrefsLeft::Busy);
@@ -395,16 +401,22 @@ pub fn retry_prefs(app: &mut RustGisApp) -> Option<std::time::Duration> {
     }
 }
 
+/// Setting `key`, telling preferences that can't be read now from a setting that isn't saved where
+/// the shell can ([`crate::Services::read_pref`]).
+pub(crate) fn read_pref(services: &crate::Services, key: &str) -> Result<Option<String>, String> {
+    match (&services.read_pref, &services.load_pref) {
+        (Some(read), _) => read(key),
+        (None, load) => Ok(load.as_ref().and_then(|load| load(key))),
+    }
+}
+
 /// Loads connections before commands can run, importing legacy saved endpoints only once. When
 /// the preferences can't be read, which isn't the same as none saved, or another copy of the app is
 /// saving its own, there are none yet and [`retry_connections`] loads them later.
 pub fn load_connections(app: &mut RustGisApp) {
     use rustgis_engine::{connections::Connections, sources::Sources};
     let services = &app.services;
-    let read = |key: &str| match (&services.read_pref, &services.load_pref) {
-        (Some(read), _) => read(key),
-        (None, load) => Ok(load.as_ref().and_then(|load| load(key))),
-    };
+    let read = |key: &str| read_pref(services, key);
     if services.read_pref.is_none() && services.load_pref.is_none() {
         return;
     }
