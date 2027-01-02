@@ -230,8 +230,12 @@ mod desktop {
         /// asset name. Only the publisher that wins the link can take the asset back.
         struct Pending {
             dir: PathBuf,
-            /// Hold the reservation until retirement, even if the asset is removed externally.
+            /// Unique to this publication, including when recovering a previous slot.
+            ticket: [u8; 24],
+            /// Held only until publication, then reacquired briefly to finish.
             lease: Option<fs::File>,
+            /// A list may name this path via a different marker.
+            protected: bool,
         }
 
         impl Pending {
@@ -250,21 +254,25 @@ mod desktop {
                 })
             }
 
-            /// Readers lock the owner separately so they can claim a published asset while
-            /// its maker is still running. Process exit releases the reservation for recovery.
+            /// The lease serializes publication, recovery and retirement. Once linked, the
+            /// ticket identifies the maker without an open handle per downloaded asset.
             fn reserve(asset: &Path) -> std::io::Result<Self> {
                 use std::io::Write;
+                let mut ticket = [0; 24];
+                ticket[..8].copy_from_slice(b"RGISv2: ");
+                getrandom::fill(&mut ticket[8..]).map_err(|e| std::io::Error::other(e.to_string()))?;
                 for path in Self::paths(asset) {
                     match fs::create_dir(&path) {
                         Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
                         result => result?,
                     }
                     let lease = path.join("publishing");
-                    let file = fs::File::create_new(&lease).inspect_err(|_| {
+                    let mut file = fs::File::create_new(&lease).inspect_err(|_| {
                         let _ = fs::remove_dir(&path);
                     })?;
                     let owner = path.join("owner");
                     let init = file.try_lock().map_err(std::io::Error::other).and_then(|()| {
+                        file.write_all(&ticket)?;
                         let mut f = fs::File::create_new(&owner)?;
                         f.write_all(Self::OWNER).inspect_err(|_| {
                             let _ = fs::remove_file(&owner);
@@ -276,17 +284,22 @@ mod desktop {
                         let _ = fs::remove_dir(path);
                         return Err(e);
                     }
-                    return Ok(Self { dir: path, lease: Some(file) });
+                    return Ok(Self { dir: path, ticket, lease: Some(file), protected: false });
                 }
-                // A crashed maker can leave claims behind. Recover its idle slot only
-                // while the asset is absent. Keep the claims in force for cancellation.
+                // A missing asset frees its slot for recovery. Changing the ticket
+                // prevents even a live former maker from taking back its replacement.
+                // Keep any reuse claims in force for cancellation.
                 for path in Self::paths(asset) {
-                    if Self::owner(&path).is_ok_and(|owner| owner.is_some())
-                        && let Some(file) = Self::publication_lock(&path)
+                    if path.symlink_metadata().is_ok_and(|m| m.is_dir())
+                        && let Some((mut file, _)) = Self::publication_lock(&path)
+                        && Self::owner(&path).is_ok_and(|owner| owner.is_some())
                         && matches!(asset.symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound)
                         && Self::recoverable(&path).unwrap_or(false)
                     {
-                        return Ok(Self { dir: path, lease: Some(file) });
+                        use std::io::Seek;
+                        file.rewind()?;
+                        file.write_all(&ticket)?;
+                        return Ok(Self { dir: path, ticket, lease: Some(file), protected: false });
                     }
                 }
                 if asset.symlink_metadata().is_ok() {
@@ -295,20 +308,35 @@ mod desktop {
                 Err(std::io::Error::other("no free download marker for this asset"))
             }
 
-            fn publication_lock(dir: &Path) -> Option<fs::File> {
+            /// Check the handle after taking the lock. The slot may have been retired and
+            /// recreated after open. Old, empty reservations have no ticket.
+            fn publication_lock(dir: &Path) -> Option<(fs::File, [u8; 24])> {
+                use std::io::Read;
                 let lease = dir.join("publishing");
-                let metadata = lease.symlink_metadata().ok()?;
-                if !metadata.is_file() || metadata.len() != 0 {
+                if !lease.symlink_metadata().ok()?.is_file() {
                     return None;
                 }
-                let file = fs::File::open(&lease).ok()?;
+                let mut file = pin(&lease, true).ok()?;
                 file.try_lock().ok()?;
-                // Cancellation may have retired this lease between open and lock.
-                lease.symlink_metadata().ok()?.is_file().then_some(file)
+                if !still_here(&file, &lease) {
+                    return None;
+                }
+                let mut ticket = [0; 24];
+                match file.metadata().ok()?.len() {
+                    0 => {}
+                    24 => {
+                        file.read_exact(&mut ticket).ok()?;
+                        if !ticket.starts_with(b"RGISv2: ") {
+                            return None;
+                        }
+                    }
+                    _ => return None,
+                }
+                Some((file, ticket))
             }
 
             /// With the publication lock held, accept only our two files and empty claims.
-            /// A live maker, unfamiliar contents or an unreadable entry rules out recovery.
+            /// Unfamiliar contents or an unreadable entry rule out recovery.
             fn recoverable(dir: &Path) -> std::io::Result<bool> {
                 for (i, entry) in fs::read_dir(dir)?.enumerate() {
                     if i >= Self::MAX_ENTRIES {
@@ -332,7 +360,7 @@ mod desktop {
             }
 
             fn publish(staged: &Path, asset: &Path) -> std::io::Result<Self> {
-                let pending = Self::reserve(asset)?;
+                let mut pending = Self::reserve(asset)?;
                 // A previous maker in another slot may still cancel after its asset was
                 // deleted. Protect the replacement before linking it. On a lost race these
                 // temporary claims go away and the winner is claimed as an ordinary reuse.
@@ -346,7 +374,9 @@ mod desktop {
                     }
                     fs::rename(staged, asset)?;
                 }
-                older.0.clear();
+                pending.protected = older.protected;
+                older.claims.clear();
+                drop(pending.lease.take());
                 Ok(pending)
             }
 
@@ -370,7 +400,7 @@ mod desktop {
                     if local.is_some_and(|p| p.dir == dir) {
                         continue;
                     }
-                    match reuses.take(&dir) {
+                    match reuses.take(&dir, local.is_some()) {
                         Err(e) if e.kind() == ErrorKind::NotFound => continue,
                         result => result?,
                     }
@@ -378,7 +408,21 @@ mod desktop {
                 Ok(reuses)
             }
 
-            fn cancel(self, asset: &Path) {
+            /// A previous maker must never remove a new maker's file or retire its marker.
+            fn lock_ours(&mut self) -> Option<fs::File> {
+                if let Some(file) = self.lease.take() {
+                    return Some(file);
+                }
+                let (file, ticket) = Self::publication_lock(&self.dir)?;
+                (ticket == self.ticket).then_some(file)
+            }
+
+            fn cancel(mut self, asset: &Path) {
+                if self.protected {
+                    return;
+                }
+                let Some(file) = self.lock_ours() else { return };
+                self.lease = Some(file);
                 let Ok(Some(owner)) = Self::owner(&self.dir) else { return };
                 if owner.try_lock().is_ok() && Self::unused(&self.dir) {
                     let _ = fs::remove_file(asset);
@@ -388,12 +432,16 @@ mod desktop {
 
         impl Drop for Pending {
             fn drop(&mut self) {
-                // Prevent recovery before closing the lease. Windows needs both files closed
-                // before the marker can be renamed. A failed retirement must leave it alone.
-                if !Self::owner(&self.dir).is_ok_and(|o| o.is_some()) || fs::remove_file(self.dir.join("publishing")).is_err() {
+                let Some(file) = self.lock_ours() else { return };
+                // Mark the slot retired under lock before closing the Windows handle.
+                // Neither a waiting recovery nor the previous maker can claim this length.
+                if !Self::owner(&self.dir).is_ok_and(|o| o.is_some()) || file.set_len(1).is_err() {
                     return;
                 }
-                drop(self.lease.take());
+                drop(file);
+                if fs::remove_file(self.dir.join("publishing")).is_err() {
+                    return;
+                }
                 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let done = self.dir.with_file_name(format!(".rustgis-download-{}-{id}.done", std::process::id()));
@@ -415,17 +463,27 @@ mod desktop {
         /// Each reuser withdraws just its own claims on failure. A successful run leaves
         /// them until the maker finishes, even when the reuser's process exits first.
         #[derive(Default)]
-        struct Reuses(Vec<PathBuf>);
+        struct Reuses {
+            claims: Vec<PathBuf>,
+            protected: bool,
+        }
 
         impl Reuses {
             fn is_claim(name: &str) -> bool {
                 name.strip_prefix("keep-").is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
             }
 
-            fn take(&mut self, dir: &Path) -> std::io::Result<()> {
+            fn take(&mut self, dir: &Path, replacing: bool) -> std::io::Result<()> {
                 let Some(owner) = Pending::owner(dir)? else { return Ok(()) };
-                // An abandoned reservation cannot cancel. Do not accumulate claims in it.
-                if Pending::publication_lock(dir).is_some() {
+                // Even an abandoned slot can have a claim from a completed list.
+                // Inspect it before making our own temporary claim.
+                if replacing && !Pending::unused(dir) {
+                    self.protected = true;
+                }
+                // Only old, empty leases without a live lock are known to be abandoned.
+                if dir.join("publishing").symlink_metadata().is_ok_and(|m| m.len() == 0)
+                    && Pending::publication_lock(dir).is_some_and(|(_, ticket)| ticket == [0; 24])
+                {
                     return Ok(());
                 }
                 owner.try_lock_shared().map_err(|e| match e {
@@ -436,14 +494,14 @@ mod desktop {
                 getrandom::fill(&mut id).map_err(|e| std::io::Error::other(e.to_string()))?;
                 let keep = dir.join(format!("keep-{:032x}", u128::from_le_bytes(id)));
                 fs::create_dir(&keep)?;
-                self.0.push(keep);
+                self.claims.push(keep);
                 Ok(())
             }
         }
 
         impl Drop for Reuses {
             fn drop(&mut self) {
-                for claim in &self.0 {
+                for claim in &self.claims {
                     if claim.parent().is_some_and(|dir| dir.symlink_metadata().is_ok_and(|m| m.is_dir())) {
                         let _ = fs::remove_dir(claim);
                     }
@@ -478,7 +536,8 @@ mod desktop {
         }
 
         impl Claim {
-            /// Claims `path` when it is a file there now; `None` when it isn't.
+            /// Claims the file at this path, if present. A busy cancellation or a
+            /// failure to secure a stable claim returns a retryable error.
             pub(super) fn take(path: &Path) -> Result<Option<Claim>, String> {
                 take_locked(&mut held(), path)
             }
@@ -487,7 +546,7 @@ mod desktop {
             /// now, even when it is not the one claimed: it was deleted and made again meanwhile, and
             /// the list names the path.
             pub(super) fn keep(mut self) {
-                self.other_processes.0.clear();
+                self.other_processes.claims.clear();
                 let Some((path, id)) = self.local.take() else { return };
                 let mut held = held();
                 let map = held.get_or_insert_with(HashMap::new);
@@ -511,6 +570,36 @@ mod desktop {
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         }
 
+        /// Keep the file open across the marker scan. Windows denies delete and rename
+        /// until the handle closes. On Unix the open file keeps its inode from being reused.
+        fn pin(path: &Path, write: bool) -> std::io::Result<fs::File> {
+            let mut options = fs::OpenOptions::new();
+            options.read(true).write(write);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                // FILE_SHARE_READ | FILE_SHARE_WRITE
+                options.share_mode(3);
+            }
+            options.open(path)
+        }
+
+        fn still_here(file: &fs::File, path: &Path) -> bool {
+            let (Ok(open), Ok(now)) = (file.metadata(), path.metadata()) else { return false };
+            if !open.is_file() || !now.is_file() {
+                return false;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                open.dev() == now.dev() && open.ino() == now.ino()
+            }
+            #[cfg(not(unix))]
+            {
+                cfg!(windows)
+            }
+        }
+
         /// [`Claim::take`] with the claims already locked.
         fn take_locked(held: &mut Option<HashMap<PathBuf, Hold>>, path: &Path) -> Result<Option<Claim>, String> {
             if !path.is_file() {
@@ -524,17 +613,27 @@ mod desktop {
                 }
                 return Ok(None);
             }
-            let key = key(path);
-            let map = held.get_or_insert_with(HashMap::new);
-            // A local maker's file could have been deleted and replaced by another process.
-            let local = map.get(&key).and_then(|h| h.pending.as_ref());
-            let reuses = Pending::protect(path, local).map_err(|e| format!("{}: cannot keep the download: {e}", path.display()))?;
-            if !path.is_file() {
-                return Ok(None);
+            // If another process replaced the file during the scan, release these
+            // claims and try once more against the replacement's own markers.
+            for _ in 0..2 {
+                let file = match pin(path, false) {
+                    Ok(file) => file,
+                    Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+                    Err(e) => return Err(format!("{}: cannot check the download: {e}", path.display())),
+                };
+                let key = key(path);
+                let map = held.get_or_insert_with(HashMap::new);
+                // A local maker's file could have been deleted and replaced by another process.
+                let local = map.get(&key).and_then(|h| h.pending.as_ref());
+                let reuses = Pending::protect(path, local).map_err(|e| format!("{}: cannot keep the download: {e}", path.display()))?;
+                if !still_here(&file, path) {
+                    continue;
+                }
+                let hold = map.entry(key.clone()).or_insert_with(|| Hold { id: next_id(), ..Hold::default() });
+                hold.live += 1;
+                return Ok(Some(Claim { local: Some((key, hold.id)), other_processes: reuses }));
             }
-            let hold = map.entry(key.clone()).or_insert_with(|| Hold { id: next_id(), ..Hold::default() });
-            hold.live += 1;
-            Ok(Some(Claim { local: Some((key, hold.id)), other_processes: reuses }))
+            Err(format!("{} changed during the download: try again", path.display()))
         }
 
         /// What putting a downloaded file in its place came to.
@@ -568,8 +667,10 @@ mod desktop {
             let _ = fs::remove_file(staged);
             match attempt {
                 Ok(pending) => {
-                    held.get_or_insert_with(HashMap::new)
-                        .insert(key(path), Hold { id: next_id(), pending: Some(pending), ..Hold::default() });
+                    // A reuser may already have kept this path while we were fetching.
+                    let hold =
+                        held.get_or_insert_with(HashMap::new).entry(key(path)).or_insert_with(|| Hold { id: next_id(), ..Hold::default() });
+                    hold.pending = Some(pending);
                     Ok(Published::Made)
                 }
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => take_locked(&mut held, path)?
@@ -2426,6 +2527,75 @@ mod desktop {
             claims::Claim::take(&theirs).unwrap().unwrap().keep();
             drop(Made { files: vec![theirs.clone()], folders: Vec::new() });
             assert!(theirs.exists());
+        }
+
+        /// Claims on an existing file keep naming the path after an external removal and replacement
+        /// published during another fetch, even when the missing path was never taken again.
+        #[test]
+        fn cancelling_a_replacement_preserves_local_kept_and_live_claims_after_external_removal() {
+            let dir = Folder::new("local-claims-replacement");
+            for keep in [false, true] {
+                let asset = dir.0.join(if keep { "kept.tif" } else { "live.tif" });
+                let staged = dir.0.join("tile.part");
+                std::fs::write(&asset, "existing").unwrap();
+                let claim = claims::Claim::take(&asset).unwrap().unwrap();
+                let _live = if keep {
+                    claim.keep();
+                    None
+                } else {
+                    Some(claim)
+                };
+
+                // A fetch started before the reuse. The maker never saw a missing file
+                // through Claim::take, which would have forgotten the old claim.
+                std::fs::write(&staged, "replacement").unwrap();
+                std::fs::remove_file(&asset).unwrap();
+                assert!(matches!(claims::publish(&staged, &asset), Ok(claims::Published::Made)));
+                claims::finish(&asset, true);
+                assert_eq!(std::fs::read(&asset).unwrap(), b"replacement");
+            }
+        }
+
+        /// An idle v1 marker can still carry a kept path claim while a replacement uses another slot.
+        #[test]
+        fn cancelling_a_replacement_preserves_an_idle_claim_in_another_slot() {
+            let dir = Folder::new("idle-claim-replacement");
+            let asset = dir.0.join("tile.tif");
+            let staged = dir.0.join("tile.part");
+            let idle = dir.0.join(".tile.tif.rustgis-download-0");
+
+            std::fs::create_dir(&idle).unwrap();
+            std::fs::write(idle.join("owner"), b"RustGIS stac.download v1\n").unwrap();
+            std::fs::File::create_new(idle.join("publishing")).unwrap();
+            std::fs::create_dir(idle.join("keep-0123456789abcdef0123456789abcdef")).unwrap();
+
+            // Slot zero is idle but claimed; publication has a free slot available for the replacement.
+            std::fs::write(&staged, "replacement").unwrap();
+            assert!(matches!(claims::publish(&staged, &asset), Ok(claims::Published::Made)));
+            claims::finish(&asset, true);
+
+            assert_eq!(std::fs::read(&asset).unwrap(), b"replacement");
+        }
+
+        /// Hundreds of completed publications stay available until cancellation retires each claim.
+        #[test]
+        fn five_hundred_retained_downloads_publish_and_cancel() {
+            let dir = Folder::new("many-retained-downloads");
+            let staged = dir.0.join("asset.part");
+            let mut assets = Vec::with_capacity(500);
+
+            for i in 0..500 {
+                let asset = dir.0.join(format!("asset-{i}.tif"));
+                std::fs::write(&staged, format!("download-{i}")).unwrap();
+                assert!(matches!(claims::publish(&staged, &asset), Ok(claims::Published::Made)), "asset {i}");
+                assets.push(asset);
+            }
+
+            for asset in &assets {
+                claims::finish(asset, true);
+                assert!(!asset.exists(), "cancelled asset remained: {}", asset.display());
+            }
+            assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0, "temporary claim entries remained");
         }
 
         #[test]
