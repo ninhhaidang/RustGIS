@@ -41,7 +41,7 @@ use std::io::{Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::Path;
 
-use super::geotiff::{GeoKeys, alpha_byte_hits_no_data, fits_bytes, geo_keys};
+use super::geotiff::{GeoKeys, alpha_byte_hits_no_data, every_band, fits_bytes, geo_keys, whole_cells};
 use super::{ColorHint, Raster};
 use crate::capped::Limit;
 use crate::{DataError, Result};
@@ -631,11 +631,13 @@ struct Plan {
 }
 
 /// Whether band `b` holds whole numbers of a 16-bit type, and its no-data value (if any) is one.
-fn fits_shorts(r: &Raster, b: usize) -> bool {
-    let Some(band) = r.bands.get(b) else { return false };
+/// Listens for Cancel.
+fn fits_shorts(r: &Raster, b: usize) -> Result<bool> {
+    let Some(band) = r.bands.get(b) else { return Ok(false) };
     let s = &band.stats;
     let nodata_ok = r.nodata.is_none_or(|d| (0.0..=65_535.0).contains(&d) && d.fract() == 0.0);
-    r.data_type == "UInt16" && nodata_ok && ((s.min >= 0.0 && s.max <= 65_535.0) || s.count == 0)
+    let stats_fit = r.data_type == "UInt16" && nodata_ok && ((s.min >= 0.0 && s.max <= 65_535.0) || s.count == 0);
+    Ok(stats_fit && whole_cells(r, b, 65_535.0)?)
 }
 
 /// Chooses the file's samples like [`super::geotiff::write`] does, except for a colour cell with
@@ -654,14 +656,14 @@ fn int_nodata(r: &Raster, max: f64) -> Option<f64> {
 
 /// The whole-number type of a set of bands: 16-bit when that is what they are, else bytes; none
 /// when they are written as floats.
-fn sample_of(r: &Raster, bands: &[usize]) -> Option<Sample> {
-    if r.data_type == "UInt16" && bands.iter().all(|b| fits_shorts(r, *b)) {
+fn sample_of(r: &Raster, bands: &[usize]) -> Result<Option<Sample>> {
+    Ok(if r.data_type == "UInt16" && every_band(bands, |b| fits_shorts(r, b))? {
         Some(Sample::UInt16)
-    } else if bands.iter().all(|b| fits_bytes(r, *b)) {
+    } else if every_band(bands, |b| fits_bytes(r, b))? {
         Some(Sample::UInt8)
     } else {
         None
-    }
+    })
 }
 
 /// `bands` of `r` as a colour image: red, green and blue first, the last one alpha with
@@ -684,7 +686,7 @@ fn colour_plan(r: &Raster, bands: Vec<usize>, has_alpha: bool) -> Result<Plan> {
     let float_alpha = has_alpha && super::alpha_max(&r.data_type) == 1.0;
     // An alpha band that can't share the colour bands' type keeps its place in a float file rather
     // than being dropped.
-    let mut whole = sample_of(r, color_bands).filter(|s| !has_alpha || sample_of(r, &bands) == Some(*s));
+    let mut whole = sample_of(r, &bands)?;
     if whole.is_some()
         && float_alpha
         && let Some(a) = bands.last()
@@ -718,7 +720,7 @@ fn plan_inner(r: &Raster, band: usize, probe_steps: bool) -> Result<Plan> {
     if matches!(r.color, ColorHint::GrayAlpha) && r.bands.len() >= 2 {
         // As [`colour_plan`]: a float alpha moves to the whole numbers' scale.
         let float_alpha = super::alpha_max(&r.data_type) == 1.0;
-        let mut whole = sample_of(&[0, 1]);
+        let mut whole = sample_of(&[0, 1])?;
         if whole.is_some() && float_alpha && alpha_byte_hits_no_data(r, 1)? {
             whole = None;
         }
@@ -742,7 +744,7 @@ fn plan_inner(r: &Raster, band: usize, probe_steps: bool) -> Result<Plan> {
     if let ColorHint::Palette(colors) = &r.color {
         // Whole numbers (the band's categories), not just a byte type: an index of 1.5 isn't a class.
         let whole = b.stats.categories.is_some() || b.stats.count == 0;
-        if band != 0 || !fits_bytes(r, 0) || !whole {
+        if band != 0 || !whole || !fits_bytes(r, 0)? {
             return Err(err("a palette raster's indexes must be whole numbers from 0 to 255 to keep its colour table"));
         }
         // Pixels with no value (a warp's collar) take an index the raster doesn't use, as its
@@ -767,7 +769,7 @@ fn plan_inner(r: &Raster, band: usize, probe_steps: bool) -> Result<Plan> {
         });
     }
     let all_valid = b.stats.count == r.width as usize * r.height as usize;
-    let sample = match sample_of(&[band]) {
+    let sample = match sample_of(&[band])? {
         Some(Sample::UInt8) if r.data_type == "UInt8" && (int_nodata(255.0).is_some() || all_valid) => Sample::UInt8,
         Some(Sample::UInt16) if int_nodata(65_535.0).is_some() || all_valid => Sample::UInt16,
         _ => Sample::Float32,
@@ -871,7 +873,7 @@ fn plan_with(r: &Raster, band: usize, options: ExportOptions) -> Result<(Plan, E
             Ok(true)
         };
         let whole = b.stats.categories.is_some() || (b.stats.count == 0 && measured_whole()?);
-        if band != 0 || !fits_bytes(r, 0) || !whole {
+        if band != 0 || !whole || !fits_bytes(r, 0)? {
             return Err(err("a palette raster's indexes must be whole numbers from 0 to 255 to keep its colour table"));
         }
         let target = options.data_type.unwrap_or(PixelType::UInt8);
@@ -923,7 +925,11 @@ fn plan_with(r: &Raster, band: usize, options: ExportOptions) -> Result<(Plan, E
 /// The bands [`write`] keeps of `r` with `band` asked for, 0-based: the colour bands, grey and
 /// alpha, or `band` alone; an error when it can't write `r`.
 pub fn bands_written(r: &Raster, band: usize) -> Result<Vec<usize>> {
-    plan_inner(r, band, false).map(|p| p.bands)
+    // Only a palette raster is refused for its values.
+    if matches!(r.color, ColorHint::Palette(_)) {
+        return plan_inner(r, band, false).map(|p| p.bands);
+    }
+    written_bands(r, band)
 }
 
 /// One image of the file: the full one (factor 1) or an overview.
@@ -1944,9 +1950,16 @@ fn in_order_parallel<S>(
     crate::progress::check()
 }
 
-/// The bands [`write`] and [`write_file`] write of `r` given `band`, from the same plan.
+/// The bands [`write`] and [`write_file`] write of `r` given `band`, when they can write it
+/// ([`bands_written`] says whether they can). The colours and the number of bands say which, so no
+/// cell is read and Cancel isn't looked at: an export asks this for its note once the file is there.
 pub fn written_bands(r: &Raster, band: usize) -> Result<Vec<usize>> {
-    Ok(plan(r, band)?.bands)
+    let bands =
+        if matches!(r.color, ColorHint::GrayAlpha) && r.bands.len() >= 2 { vec![0, 1] } else { super::geotiff::written_bands(r, band) };
+    if bands.iter().any(|b| *b >= r.bands.len()) {
+        return Err(err(format!("the raster has no band {}", band + 1)));
+    }
+    Ok(bands)
 }
 
 /// Whether [`write`] and [`write_file`] write `r`'s samples, given `band`, as floating point.
@@ -3846,8 +3859,14 @@ mod tests {
             (utm(4, 4, (0..2).map(grey).collect(), ColorHint::GrayAlpha, "Float32", None), 0),
             (utm(4, 4, (0..3).map(bytes).collect(), ColorHint::Rgb { alpha: false }, "UInt8", None), 0),
             (utm(4, 4, (0..4).map(grey).collect(), ColorHint::Rgb { alpha: true }, "Float32", None), 0),
+            (utm(4, 4, (0..4).map(bytes).collect(), ColorHint::Rgb { alpha: false }, "UInt8", None), 0),
+            (utm(4, 4, (0..5).map(bytes).collect(), ColorHint::Rgb { alpha: false }, "UInt8", None), 0),
+            (utm(4, 4, (0..5).map(bytes).collect(), ColorHint::Rgb { alpha: true }, "UInt8", None), 0),
+            (utm(4, 4, vec![bytes(1)], ColorHint::Palette(vec![[9, 9, 9, 255]; 256]), "UInt8", None), 0),
         ];
         for (i, (r, band)) in cases.iter().enumerate() {
+            assert_eq!(written_bands(r, *band).unwrap(), plan(r, *band).unwrap().bands, "case {i}");
+            assert_eq!(bands_written(r, *band).unwrap(), plan(r, *band).unwrap().bands, "case {i}");
             let back = |bytes: Vec<u8>| geotiff::read(Cursor::new(bytes), "back").unwrap().band_count();
             assert_eq!(geotiff::written_bands(r, *band).len(), back(geotiff::write(r, *band).unwrap()), "GeoTIFF, case {i}");
             assert_eq!(written_bands(r, *band).unwrap().len(), back(write(r, *band).unwrap()), "COG, case {i}");
@@ -3884,6 +3903,37 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
         write_file(&r, 0, &path).unwrap();
         assert!(geotiff::write(&r, 0).is_ok());
+    }
+
+    /// The look for fractions in an 8- or 16-bit raster stops at Cancel, on one thread and on
+    /// several, under an alpha too, and never answers for cells it didn't see. Which bands an
+    /// export wrote is still said after a Cancel: the file is there by then.
+    #[test]
+    fn a_cancel_stops_the_look_for_fractions() {
+        use crate::progress::{install, tests::Counted};
+        let cancelling = |n| install(Some(std::sync::Arc::new(Counted { after_checks: Some(n), ..Default::default() })));
+        // 2.25 million cells; the second raster's statistics list its values, so only the cells
+        // its alpha hides are looked at.
+        let n = 1500 * 1500;
+        let many: Vec<f32> = (0..n).map(|i| (i % 300) as f32).collect();
+        let grey = utm(1500, 1500, vec![many], ColorHint::Gray, "UInt16", None);
+        let listed =
+            utm(1500, 1500, vec![vec![7.0; n], (0..n).map(|i| (i % 2) as f32 * 65_535.0).collect()], ColorHint::GrayAlpha, "UInt16", None);
+        assert!(grey.bands[0].stats.categories.is_none() && listed.bands[0].stats.categories.is_some());
+        for r in [&grey, &listed] {
+            for threads in [1, 4] {
+                let look = || crate::threads::within_share(threads, usize::MAX, || whole_cells(r, 0, 65_535.0));
+                assert!(look().unwrap());
+                for checks in [0, 1] {
+                    let _g = cancelling(checks);
+                    assert!(matches!(look(), Err(DataError::Cancelled)), "{threads} threads, {checks} checks");
+                }
+            }
+            let _g = cancelling(0);
+            assert!(matches!(write(r, 0), Err(DataError::Cancelled)));
+            assert!(matches!(plan_with(r, 0, ExportOptions::default()), Err(DataError::Cancelled)));
+            assert_eq!(written_bands(r, 0).unwrap().len(), r.band_count());
+        }
     }
 
     /// Pieces made on several threads, the later ones sooner, are written in their order; the
