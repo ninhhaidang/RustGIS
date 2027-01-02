@@ -191,7 +191,7 @@ fn graduated_normalization_treats_zero_and_missing_join_values_as_no_data_once()
 
     let notices = session.notices_since(mark);
     assert_eq!(notices.len(), 1, "one counted notice for both invalid divisors: {notices:?}");
-    assert!(notices[0].text.contains('2'), "the notice must count both rows: {}", notices[0].text);
+    assert!(notices[0].text.contains("2 rows drawn as no data"), "the notice must count both rows: {}", notices[0].text);
     assert!(notices[0].text.to_ascii_lowercase().contains("no data"), "{}", notices[0].text);
 
     let layer = graduated(&session).0;
@@ -205,6 +205,15 @@ fn graduated_normalization_treats_zero_and_missing_join_values_as_no_data_once()
     // Both a missing or zero denominator and an overflow take the no-data symbol.
     let branch = &fill[5];
     assert_eq!(branch[0], "case");
+    // Neither finite extreme is a sentinel. A failed conversion differs under the two
+    // fallbacks for the numerator, or becomes the already-invalid divisor zero.
+    assert_eq!(fill[2], json!(["to-number", ["get", "affected"], 0]));
+    assert_eq!(fill[4], json!(["to-number", ["get", "population.pop"], 0]));
+    let defined = &branch[1][1];
+    assert_eq!(defined[1][3], json!(["<=", ["abs", ["var", "v"]], f64::MAX]));
+    assert_eq!(defined[2], json!(["==", ["var", "v"], ["to-number", ["get", "affected"], 1]]));
+    assert_eq!(defined[3][3], json!(["<=", ["abs", ["var", "d"]], f64::MAX]));
+    assert_eq!(defined[4], json!(["!=", ["var", "d"], 0]));
     assert_eq!(branch[2], no_data);
     assert_eq!(branch[3][3][2], no_data);
     assert_ne!(no_data, layer.renderer.legend()[0].symbol.fill.hex());
@@ -264,4 +273,138 @@ fn normalized_classes_land_from_the_read_queue_and_refuse_a_changed_query() {
     control.cancel();
     assert!(ahead.run(&control).is_err());
     assert_eq!(graduated(&s).0.renderer, before);
+}
+
+#[test]
+fn refresh_checks_the_graduated_divisor_even_when_the_numerator_is_joined() {
+    let url = "https://group-none757.example.org/collections";
+    let document = json!({"collections":[{"id":"old","title":"old",
+            "links":[{"rel":"items","type":"application/geo+json","href":format!("{url}/old/items")}]}]})
+    .to_string();
+    let answers = |s: &mut Session, params: &Value, text: &str| {
+        let plan = s.run("service.layers", params).unwrap();
+        json!([{"url":plan["layers"][0]["offer"]["url"],"text":text}])
+    };
+    let rows = |properties: Value, matched: usize| {
+        json!({"type":"FeatureCollection", "numberMatched":matched, "numberReturned":1,
+            "features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":properties}]})
+        .to_string()
+    };
+    let full = rows(json!({"code":1,"population":100}), 1);
+    for (answer, keep) in [
+        (full.clone(), true),
+        (rows(json!({"code":1}), 2), true),
+        (rows(json!({"code":1}), 1), false),
+        (rows(json!({"code":1,"population":"unknown"}), 1), false),
+    ] {
+        let mut s = new_session(Project::default());
+        let mut p = json!({"url":url, "type":"ogcapi", "text":document});
+        p["responses"] = answers(&mut s, &p, &full);
+        let imported = s.run("service.import", &p).unwrap();
+        let id = imported["layers"][0].as_u64().unwrap() as u32;
+        s.run("layer.addDataText", &json!({"fileName":"cases.csv","name":"cases","text":"code,n\n1,7\n2,4\n"})).unwrap();
+        s.run("layer.addJoin", &json!({"layer":id,"field":"code","joinTable":"cases"})).unwrap();
+        s.run("layer.symbology", &json!({"layer":id,"type":"graduated","field":"cases.n","normalization":"population"})).unwrap();
+        let mut q = json!({"url":url,"group":imported["group"],"text":document});
+        q["responses"] = answers(&mut s, &q, &answer);
+        let mark = s.notice_mark();
+        s.run("service.refresh", &q).unwrap();
+        let renderer = &s.map().layer(id).unwrap().renderer;
+        assert_eq!(renderer.normalization(), keep.then_some("population"), "{answer}");
+        assert_eq!(s.notices_since(mark).iter().any(|n| n.text.contains("drawn with a single symbol")), !keep, "{answer}");
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn scripts_and_tasks_prepare_normalized_classes_and_inherited_divisors() {
+    use rustgis_analysis::control::Control;
+    use rustgis_engine::cmd::reads::{read_ahead, read_land};
+    for command in ["script.run", "task.run"] {
+        let mut s = session_with_regions(Some(POPULATIONS));
+        join_population(&mut s);
+        s.statistics_need_read_ahead(true);
+        let first = json!({"layer":"regions","type":"graduated","field":"affected","normalization":"population.pop"});
+        let second = json!({"layer":"regions","type":"graduated","classes":3,"method":"quantile"});
+        let p = if command == "script.run" {
+            json!({"script":format!("layer.symbology {first}\nlayer.symbology {second}")})
+        } else {
+            s.run(
+                "task.new",
+                &json!({"name":"Rates","steps":[
+                    {"title":"Divide", "command":"layer.symbology","params":first},
+                    {"title":"Classify", "command":"layer.symbology","params":second}
+                ]}),
+            )
+            .unwrap();
+            json!({"task":"Rates"})
+        };
+        let before = s.map().layer_by_name("regions").unwrap().renderer.clone();
+        let depth = s.undo_depth();
+        let ahead = read_ahead(&mut s, command, &p).unwrap();
+        assert!(ahead.reads(), "{command}");
+        let read = ahead.run(&Control::new()).unwrap();
+        assert_eq!(s.map().layer_by_name("regions").unwrap().renderer, before);
+        read_land(&mut s, read).unwrap();
+        let (layer, breaks) = graduated(&s);
+        assert_eq!(layer.renderer.normalization(), Some("population.pop"));
+        assert_eq!(breaks.len(), 3);
+        assert_eq!(s.undo_depth(), depth + 1);
+        s.run("edit.undo", &Value::Null).unwrap();
+        assert_eq!(s.map().layer_by_name("regions").unwrap().renderer, before);
+    }
+}
+
+/// The layer is made once on the script's copy and again when the script lands.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_script_normalizes_a_layer_its_earlier_step_made() {
+    use rustgis_analysis::control::Control;
+    use rustgis_engine::cmd::reads::{read_ahead, read_land};
+    let mut s = session_with_regions(None);
+    s.statistics_need_read_ahead(true);
+    let buffer = json!({"tool":"buffer","params":{"input":"regions","distance":10,"output":"Near"}});
+    let style = json!({"layer":"Near","type":"graduated","field":"affected","normalization":"affected"});
+    let p = json!({"script":format!("gp.run {buffer}\nlayer.symbology {style}")});
+    let read = read_ahead(&mut s, "script.run", &p).unwrap().run(&Control::new()).unwrap();
+    read_land(&mut s, read).unwrap();
+    assert_eq!(s.map().layer_by_name("Near").unwrap().renderer.normalization(), Some("affected"));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn normalized_background_reads_reject_newer_styles_or_coordinate_metadata() {
+    use rustgis_analysis::control::Control;
+    use rustgis_engine::{
+        BackgroundCaller,
+        cmd::reads::{read_ahead, read_land},
+    };
+    for change in ["renderer", "held_in", "crs"] {
+        let mut s = session_with_regions(Some(POPULATIONS));
+        join_population(&mut s);
+        let id = s.map().layer_by_name("regions").unwrap().id;
+        let p = json!({"layer":id,"type":"graduated","field":"affected","normalization":"population.pop"});
+        s.run("layer.symbology", &p).unwrap();
+        s.statistics_need_read_ahead(true);
+        let inherited = json!({"layer":id,"type":"graduated","classes":3});
+        let clear = json!({"layer":id,"type":"graduated","normalization":null});
+        for caller in [BackgroundCaller::Assistant, BackgroundCaller::Mcp] {
+            assert!(s.starts_in_background("layer.symbology", &p, caller));
+            assert!(s.starts_in_background("layer.symbology", &inherited, caller));
+            assert!(!s.starts_in_background("layer.symbology", &clear, caller));
+        }
+        let read = read_ahead(&mut s, "layer.symbology", &p).unwrap().run(&Control::new()).unwrap();
+        match change {
+            "renderer" => {
+                s.run("layer.symbology", &clear).unwrap();
+            }
+            "held_in" => s.map_mut().layer_mut(id).unwrap().dataset.held_in = rustgis_data::raster::Crs::WebMercator,
+            _ => s.map_mut().layer_mut(id).unwrap().dataset.crs = Some(rustgis_data::raster::Crs::WebMercator),
+        }
+        let before = graduated(&s).0.renderer.clone();
+        let depth = s.undo_depth();
+        assert!(read_land(&mut s, read).unwrap_err().contains("layer changed"), "{change}");
+        assert_eq!(graduated(&s).0.renderer, before);
+        assert_eq!(s.undo_depth(), depth);
+    }
 }

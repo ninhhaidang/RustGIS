@@ -1070,39 +1070,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn refresh_checks_the_graduated_divisor_even_when_the_numerator_is_joined() {
-        let url = "https://group-none757.example.org/collections";
-        let rows = |properties: Value, matched: usize| {
-            json!({"type":"FeatureCollection", "numberMatched":matched, "numberReturned":1,
-            "features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":properties}]})
-            .to_string()
-        };
-        let full = rows(json!({"code":1,"population":100}), 1);
-        for (answer, keep) in [
-            (full.clone(), true),
-            (rows(json!({"code":1}), 2), true),
-            (rows(json!({"code":1}), 1), false),
-            (rows(json!({"code":1,"population":"unknown"}), 1), false),
-        ] {
-            let mut s = Session::new(crate::Project::default());
-            let mut p = json!({"url":url, "type":"ogcapi", "text":document(&["old"]).to_string()});
-            p["responses"] = answers(&mut s, &p, &full);
-            let imported = s.run("service.import", &p).unwrap();
-            let id = imported["layers"][0].as_u64().unwrap() as u32;
-            s.run("layer.addDataText", &json!({"fileName":"cases.csv","name":"cases","text":"code,n\n1,7\n2,4\n"})).unwrap();
-            s.run("layer.addJoin", &json!({"layer":id,"field":"code","joinTable":"cases"})).unwrap();
-            s.run("layer.symbology", &json!({"layer":id,"type":"graduated","field":"cases.n","normalization":"population"})).unwrap();
-            let mut q = json!({"url":url,"group":imported["group"],"text":document(&["old"]).to_string()});
-            q["responses"] = answers(&mut s, &q, &answer);
-            let mark = s.notice_mark();
-            s.run("service.refresh", &q).unwrap();
-            let renderer = &s.map().layer(id).unwrap().renderer;
-            assert_eq!(renderer.normalization(), keep.then_some("population"), "{answer}");
-            assert_eq!(s.notices_since(mark).iter().any(|n| n.text.contains("drawn with a single symbol")), !keep, "{answer}");
-        }
-    }
-
     /// One refresh that removes a query on a whole answer and keeps one on a cut answer says so in
     /// one notice.
     #[test]

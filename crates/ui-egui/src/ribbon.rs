@@ -6629,7 +6629,7 @@ fn drawing_group(app: &mut RustGisApp, ui: &mut Ui, layer: &rustgis_engine::map:
             Renderer::Proportional { .. } => RendererKind::Proportional,
         };
         let renderer_field = layer.renderer.field().map(str::to_owned);
-        let layer_name = layer.name.clone();
+        let (layer_id, layer_name) = (layer.id, layer.name.clone());
         let (graduated_kept, graduated_capped) = crate::panes::graduated_kept(&layer.renderer);
         big_menu(ui, app, renderer_icon(&layer.renderer), "Primary\nSymbology", "Choose how the layer is drawn.", move |ui, app| {
             if choice_row(ui, renderer_kind == RendererKind::Single, tl!("Single Symbol")).clicked() {
@@ -6646,6 +6646,10 @@ fn drawing_group(app: &mut RustGisApp, ui: &mut Ui, layer: &rustgis_engine::map:
                 }
             });
             filter_submenu(ui, tl!("Graduated Colors"), FilterOf::Fields, numeric.len(), |ui, list| {
+                // As the Symbology pane: the kept settings are the old ones until the classes land.
+                if crate::panes::classifying(app, layer_id) {
+                    ui.disable();
+                }
                 for f in numeric.iter().filter(|f| list.keeps(f)) {
                     let selected = renderer_kind == RendererKind::Graduated && renderer_field.as_deref() == Some(f);
                     if choice_row(ui, selected, f.as_str()).clicked() {

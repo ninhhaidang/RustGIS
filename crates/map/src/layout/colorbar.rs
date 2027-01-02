@@ -50,8 +50,9 @@ pub enum ColorScale {
     /// A vector layer's Graduated Colors classes (#5197): a box each, all as wide, low to high,
     /// and the numbers written at their edges, one edge more than there are colours. An open end
     /// has none; where a class switched off is left out, the edge between its neighbours has two,
-    /// the upper bound of the class below and the lower bound of the class above.
-    Classes { edges: Vec<Vec<f64>>, colors: Vec<Rgba> },
+    /// the upper bound of the class below and the lower bound of the class above. Bounds of a field
+    /// divided by another are `normalized`, written by [`crate::symbology::graduated_bound`].
+    Classes { edges: Vec<Vec<f64>>, colors: Vec<Rgba>, normalized: bool },
 }
 
 /// Most values a colorbar gives a block of their own (unique values, colour tables).
@@ -244,7 +245,7 @@ pub fn colorbar_scale(l: &Layer) -> Option<ColorScale> {
 /// `None` for another renderer, or when every class is off.
 pub fn graduated_scale(l: &Layer) -> Option<ColorScale> {
     use crate::symbology::{OPEN_ABOVE, OPEN_BELOW, Renderer, graduated_low};
-    let Renderer::Graduated { breaks, min, off, .. } = &l.renderer else { return None };
+    let Renderer::Graduated { breaks, min, off, normalization, .. } = &l.renderer else { return None };
     let written = |v: f64| (v.is_finite() && v > OPEN_BELOW && v < OPEN_ABOVE).then_some(v);
     let (mut edges, mut colors): (Vec<Vec<f64>>, Vec<Rgba>) = (Vec::new(), Vec::new());
     let mut lo = graduated_low(breaks, *min);
@@ -262,7 +263,7 @@ pub fn graduated_scale(l: &Layer) -> Option<ColorScale> {
         edges.push(written(*hi).into_iter().collect());
         colors.push(class_colour(l, i));
     }
-    (!colors.is_empty()).then_some(ColorScale::Classes { edges, colors })
+    (!colors.is_empty()).then_some(ColorScale::Classes { edges, colors, normalized: normalization.is_some() })
 }
 
 /// The symbol the map draws Graduated Colors class `i` of `l` with: its own, else the first
@@ -297,8 +298,8 @@ pub(super) fn plain_colour(l: &Layer, symbol: &crate::symbology::Symbol) -> Rgba
 /// that it draws an empty placeholder, every class being off (then [`graduated_scale`] is `None`).
 /// `None` when none is off.
 pub fn colorbar_classes_off(l: &Layer) -> Option<String> {
-    use crate::symbology::{Renderer, range_label};
-    let Renderer::Graduated { breaks, min, off, class_labels, .. } = &l.renderer else { return None };
+    use crate::symbology::{Renderer, graduated_label};
+    let Renderer::Graduated { breaks, min, off, class_labels, normalization, .. } = &l.renderer else { return None };
     let left_out: Vec<usize> = off.iter().copied().filter(|i| *i < breaks.len()).collect();
     if left_out.is_empty() || l.is_raster() {
         return None;
@@ -311,7 +312,7 @@ pub fn colorbar_classes_off(l: &Layer) -> Option<String> {
     let label = |i: usize| {
         let (lo, hi) = class_bounds(breaks, *min, i);
         let range = || match lo.is_finite() && hi.is_finite() {
-            true => range_label(lo, hi),
+            true => graduated_label(lo, hi, normalization.is_some(), *min, breaks),
             false => format!("class {}", i + 1),
         };
         class_labels.get(&i).cloned().unwrap_or_else(range)

@@ -2122,18 +2122,32 @@ pub fn web_style(l: &Layer) -> Value {
                         }
                     }
                     classes.push(symbols.last().map_or(first, pick));
+                    // A ratio can use either finite extreme, including NO_NUMBER. Two
+                    // conversions with distinct fallbacks agree only on numeric input.
+                    // For the divisor, zero already means no data.
+                    let valid = |name: &str, variable: &str| {
+                        let raw = prop(name);
+                        json!([
+                            "all",
+                            ["in", ["typeof", raw], ["literal", ["number", "boolean", "string"]]],
+                            ["!=", raw, ""],
+                            ["<=", ["abs", ["var", variable]], f64::MAX]
+                        ])
+                    };
+                    let defined = json!([
+                        "all",
+                        valid(field, "v"),
+                        ["==", ["var", "v"], ["to-number", prop(field), 1]],
+                        valid(by, "d"),
+                        ["!=", ["var", "d"], 0]
+                    ]);
                     return json!([
                         "let",
                         "v",
-                        number(field),
+                        ["to-number", prop(field), 0],
                         "d",
-                        number(by),
-                        [
-                            "case",
-                            ["any", ["==", ["var", "v"], NO_NUMBER], ["==", ["var", "d"], NO_NUMBER], ["==", ["var", "d"], 0]],
-                            missing,
-                            ["let", "rate", ["/", ["var", "v"], ["var", "d"]], classes]
-                        ]
+                        ["to-number", prop(by), 0],
+                        ["case", ["!", defined], missing, ["let", "rate", ["/", ["var", "v"], ["var", "d"]], classes]]
                     ]);
                 }
                 let mut e = vec![json!("step"), number(field), first.clone()];

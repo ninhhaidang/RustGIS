@@ -21,7 +21,7 @@ use crate::fills::{FillLayer, FillPattern, GradientPoint, GradientShape, Spread,
 use crate::symbol_by::{SizeBy, SizeScaling};
 use crate::symbology::{
     ArrowHalf, ArrowHeads, LineArrow, LineCap, LineGradient, LineJoin, LineMark, LineMarkers, LineStroke, MAX_LINE_MARKER_SIZE,
-    MAX_MARKER_INTERVAL, MAX_STROKE_OFFSET, MIN_MARKER_SIZE, Marker, OTHER_VALUES, Placements, range_label,
+    MAX_MARKER_INTERVAL, MAX_STROKE_OFFSET, MIN_MARKER_SIZE, Marker, OTHER_VALUES, Placements, graduated_label,
 };
 use crate::{Layer, Renderer, Rgba, Symbol};
 
@@ -323,6 +323,11 @@ fn renderer(out: &mut String, layer: &Layer, g: GeometryType, said: &mut Said, m
                         _ => format!("1 field is missing ({first})"),
                     };
                     said.approximated(format!("its graduated ratio cannot be evaluated on this layer because {fields}"));
+                } else {
+                    // Exporting a style stays one pass over the renderer, not the feature rows, so
+                    // it can't tell whether any ratio is undefined. RustGIS draws those with a
+                    // fallback symbol; QGIS has no graduated range for NULLIF's NULL result.
+                    said.plain("QGIS doesn't draw features whose normalization divisor is NULL or zero; the style doesn't check for them");
                 }
                 // A QGIS expression uses floating-point division. NULLIF keeps zero out of the ranges.
                 let by = quoted_field(divisor, said);
@@ -333,7 +338,10 @@ fn renderer(out: &mut String, layer: &Layer, g: GeometryType, said: &mut Said, m
             let mut lo = crate::symbology::graduated_low(breaks, *min);
             let last = breaks.len().saturating_sub(1);
             for (i, (b, s)) in breaks.iter().zip(syms).enumerate() {
-                let label = class_labels.get(&i).cloned().unwrap_or_else(|| range_label(lo, *b));
+                let label = class_labels
+                    .get(&i)
+                    .cloned()
+                    .unwrap_or_else(|| graduated_label(lo, *b, layer.renderer.normalization().is_some(), *min, breaks));
                 say_control(&label, said);
                 // RustGIS draws a value below the first class's low end in it, and one above the
                 // last bound in the last: the ranges are open at both ends, as QGIS draws nothing

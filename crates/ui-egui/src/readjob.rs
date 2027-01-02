@@ -40,6 +40,19 @@ pub struct Reads {
 }
 
 impl Reads {
+    /// Whether a graduated ratio classification of this layer is still under way or waiting. Its
+    /// renderer remains the previous one until the read lands, so changing the normalization
+    /// picker again would compare against stale UI state and can miss an immediate reversion.
+    pub(crate) fn symbology_pending(&self, session: &rustgis_engine::Session, layer: u32) -> bool {
+        let Some(instance) = session.map().layer(layer).map(|l| l.instance_id()) else { return false };
+        let map = session.map().instance_id();
+        let matches = |asked: &Asked| {
+            asked.command == "layer.symbology" && asked.opened == session.opened && asked.map == map && asked.layer == Some(instance)
+        };
+        self.job.as_ref().is_some_and(|job| job.gone.is_none() && !job.control.is_cancelled() && matches(&job.asked))
+            || self.waiting.iter().any(matches)
+    }
+
     pub(crate) fn adding_class_field(&self, session: &rustgis_engine::Session, layer: u32) -> bool {
         let Some(instance) = session.map().layer(layer).map(|l| l.instance_id()) else { return false };
         let matches = |a: &Asked| {

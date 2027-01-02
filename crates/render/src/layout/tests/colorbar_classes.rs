@@ -97,11 +97,26 @@ fn an_open_end_has_no_number() {
         (*b, *min) = (breaks, OPEN_BELOW);
     }
     let scale = colorbar_scale(&map.layers[0]).unwrap();
-    let ColorScale::Classes { edges, colors } = &scale else { panic!("{scale:?}") };
+    let ColorScale::Classes { edges, colors, .. } = &scale else { panic!("{scale:?}") };
     assert_eq!((edges.len(), colors.len()), (6, 5));
     assert!(edges[0].is_empty() && edges[5].is_empty(), "{edges:?}");
     // Its four inner breaks are written, at the edges between the boxes.
     assert_eq!(colorbar_written(&scale, 5, None, false), shown);
+}
+
+/// Small ratios read apart on the bar as they do in the legend, and plain values as before.
+#[test]
+fn a_normalized_layers_small_bounds_read_apart() {
+    let mut map = graduated(GeometryType::Polygon);
+    let shown = |map: &Map| colorbar_written(&colorbar_scale(&map.layers[0]).unwrap(), 5, None, false);
+    if let Renderer::Graduated { breaks, min, .. } = renderer(&mut map) {
+        (*breaks, *min) = (vec![0.001988, 0.003666, 0.005344, 0.007022, 0.0087], 0.00031);
+    }
+    assert_eq!(shown(&map), ["0.00", "0.00", "0.00", "0.01", "0.01", "0.01"]);
+    if let Renderer::Graduated { normalization, .. } = renderer(&mut map) {
+        *normalization = Some("total".into());
+    }
+    assert_eq!(shown(&map), ["0.0003", "0.002", "0.0037", "0.0053", "0.007", "0.0087"]);
 }
 
 /// A line layer's classes show their strokes, as the map draws a line's plain symbol.
@@ -141,7 +156,7 @@ fn classes_switched_off_are_left_out_and_said() {
         off.extend([0, 2]);
     }
     let scale = colorbar_scale(&map.layers[0]).unwrap();
-    let ColorScale::Classes { edges, colors } = &scale else { panic!() };
+    let ColorScale::Classes { edges, colors, .. } = &scale else { panic!() };
     assert_eq!(colors, &vec![FILLS[1], FILLS[3], FILLS[4]]);
     // The edge where class 2 is left out has both its neighbours' bounds.
     assert_eq!(edges, &vec![vec![breaks[0]], vec![breaks[1], breaks[2]], vec![breaks[3]], vec![breaks[4]]]);
@@ -205,7 +220,7 @@ fn hostile_bounds_draw_their_boxes_without_their_numbers() {
         symbols.truncate(4);
     }
     let scale = colorbar_scale(&map.layers[0]).unwrap();
-    let ColorScale::Classes { edges, colors } = &scale else { panic!() };
+    let ColorScale::Classes { edges, colors, .. } = &scale else { panic!() };
     // A class without a symbol of its own is drawn, as on the map, in the first class's.
     assert_eq!(colors, &vec![FILLS[0], FILLS[1], FILLS[2], FILLS[3], FILLS[0]]);
     assert_eq!(edges, &vec![vec![], vec![], vec![1e20], vec![], vec![0.5], vec![5.0]]);

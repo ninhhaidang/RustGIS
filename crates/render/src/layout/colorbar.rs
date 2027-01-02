@@ -144,14 +144,16 @@ pub(super) fn colorbar_plan(r: Rect, scale: &ColorScale, bar: &Bar, ppp: f32) ->
         }
         // A box per class, its bounds at its edges as Steps' are: two where a class is left out
         // between them, none at an open end (#5197).
-        ColorScale::Classes { edges, colors } => {
+        ColorScale::Classes { edges, colors, normalized } => {
+            use rustgis_map::symbology::{OPEN_BELOW, graduated_bound};
             let n = colors.len().max(1) as f32;
+            let bounds: Vec<f64> = edges.iter().flatten().copied().collect();
             let labels = edges
                 .iter()
                 .enumerate()
                 .filter(|(_, e)| !e.is_empty())
                 .map(|(i, e)| {
-                    let text: Vec<String> = e.iter().map(|v| written(*v, rustgis_map::symbology::fmt_num(*v))).collect();
+                    let text: Vec<String> = e.iter().map(|v| written(*v, graduated_bound(*v, *normalized, OPEN_BELOW, &bounds))).collect();
                     (i as f32 / n, text.join(" / "))
                 })
                 .collect();

@@ -1874,7 +1874,7 @@ impl Renderer {
         })
     }
 
-    /// Class the visible ratios and count the undefined ones in the same pass. Keep only
+    /// Class the visible ratios and count drawable rows with undefined ratios in the same pass. Keep only
     /// the divisor's name so that a joined field is read afresh whenever the map is drawn.
     /// With manual bounds on a streamed layer the file's column statistics cannot bound a ratio.
     pub fn graduated_normalized(
@@ -1916,7 +1916,9 @@ impl Renderer {
             }
             visible += 1;
             match ratio(value.as_f64(), ds.value(row, di).as_f64()) {
-                None => missing += 1,
+                // Geometryless rows still take part in classing, but cannot be drawn as no data.
+                None if ds.features.has_geometry(row) => missing += 1,
+                None => {}
                 Some(v) if collect => vals.push(v),
                 Some(_) => {}
             }
@@ -2233,11 +2235,11 @@ impl Renderer {
             (Renderer::Unique { other_label, .. }, Slot::Other) => {
                 Some((other_label.clone().unwrap_or_else(|| OTHER_VALUES.into()), false))
             }
-            (Renderer::Graduated { breaks, min, class_labels, .. }, Slot::Class(i)) => match class_labels.get(&i) {
+            (Renderer::Graduated { breaks, min, normalization, class_labels, .. }, Slot::Class(i)) => match class_labels.get(&i) {
                 Some(own) => Some((own.clone(), false)),
                 None => {
                     let lo = i.checked_sub(1).and_then(|j| breaks.get(j).copied()).unwrap_or_else(|| graduated_low(breaks, *min));
-                    breaks.get(i).map(|hi| (range_label(lo, *hi), true))
+                    breaks.get(i).map(|hi| (graduated_label(lo, *hi, normalization.is_some(), *min, breaks), true))
                 }
             },
             _ => None,
@@ -2821,7 +2823,7 @@ impl Renderer {
                 });
                 v
             }
-            Renderer::Graduated { breaks, symbols, min, class_labels, class_strokes, class_fills, .. } => {
+            Renderer::Graduated { breaks, symbols, min, normalization, class_labels, class_strokes, class_fills, .. } => {
                 let mut lo = graduated_low(breaks, *min);
                 breaks
                     .iter()
@@ -2829,7 +2831,7 @@ impl Renderer {
                     .enumerate()
                     .map(|(i, (b, s))| {
                         let own = class_labels.get(&i);
-                        let label = own.cloned().unwrap_or_else(|| range_label(lo, *b));
+                        let label = own.cloned().unwrap_or_else(|| graduated_label(lo, *b, normalization.is_some(), *min, breaks));
                         lo = *b;
                         let row = LegendEntry::class(label, *s, class_strokes.get(&i), class_fills.get(&i));
                         LegendEntry { numbers_from: own.is_none().then_some(0), ..row }
@@ -3019,10 +3021,10 @@ impl Renderer {
                 }
                 classes.len()
             }
-            (Renderer::Graduated { symbols, class_labels, breaks, min, .. }, ClassRef::Index(i)) => {
+            (Renderer::Graduated { symbols, class_labels, breaks, min, normalization, .. }, ClassRef::Index(i)) => {
                 // The range the class shows when it has no label of its own.
                 let lo = if *i == 0 { Some(graduated_low(breaks, *min)) } else { breaks.get(*i - 1).copied() };
-                let range = lo.zip(breaks.get(*i).copied()).map(|(lo, hi)| range_label(lo, hi));
+                let range = lo.zip(breaks.get(*i).copied()).map(|(lo, hi)| graduated_label(lo, hi, normalization.is_some(), *min, breaks));
                 let n = symbols.len();
                 let s = symbols.get_mut(*i).ok_or_else(|| format!("no class {i}: this renderer has {n} (0 to {})", n.saturating_sub(1)))?;
                 restyle(s);
@@ -3491,12 +3493,46 @@ fn unique_label(class_labels: &BTreeMap<String, String>, value: &str) -> String 
 /// at an open end. The words are English, as layouts and exports show them; the app's panes say
 /// them in the interface language.
 pub fn range_label(lo: f64, hi: f64) -> String {
+    range_label_with(lo, hi, fmt_num)
+}
+
+fn range_label_with(lo: f64, hi: f64, fmt: impl Fn(f64) -> String) -> String {
     match (lo <= OPEN_BELOW, hi >= OPEN_ABOVE) {
         (true, true) => "every value".into(),
-        (true, false) => format!("up to {}", fmt_num(hi)),
-        (false, true) => format!("more than {}", fmt_num(lo)),
-        (false, false) => format!("{} – {}", fmt_num(lo), fmt_num(hi)),
+        (true, false) => format!("up to {}", fmt(hi)),
+        (false, true) => format!("more than {}", fmt(lo)),
+        (false, false) => format!("{} – {}", fmt(lo), fmt(hi)),
     }
+}
+
+/// A bound as legends write it ([`fmt_num`]). A normalized one that this rounds by more than a
+/// twentieth of the gap to its nearest distinct neighbour gets the fewest decimals that don't, so
+/// the two read apart. The neighbours are looked up in the ordered breaks, as quantiles can repeat
+/// a bound.
+pub fn graduated_bound(value: f64, normalized: bool, min: f64, breaks: &[f64]) -> String {
+    let label = fmt_num(value);
+    if !normalized {
+        return label;
+    }
+    let lower = breaks.partition_point(|b| *b < value);
+    let previous = lower.checked_sub(1).and_then(|i| breaks.get(i)).copied().unwrap_or_else(|| graduated_low(breaks, min));
+    let next = breaks.get(breaks.partition_point(|b| *b <= value)).copied().unwrap_or(OPEN_ABOVE);
+    let near = || [previous, next].into_iter().filter(|n| *n != value && *n > OPEN_BELOW && *n < OPEN_ABOVE);
+    let gap = near().map(|n| (n - value).abs()).fold(f64::INFINITY, f64::min);
+    let close = |v: f64| (v - value).abs() <= gap / 20.0;
+    // A label ending in K, M or B isn't a number to compare: it only has to differ.
+    if label.parse().map_or_else(|_| !near().any(|n| fmt_num(n) == label), close) {
+        return label;
+    }
+    (0..=17)
+        .map(|decimals| format!("{value:.decimals$}"))
+        .find(|text| text.parse().is_ok_and(close))
+        .unwrap_or_else(|| format!("{value:?}"))
+}
+
+/// A class's legend label when it has none of its own, its bounds by [`graduated_bound`].
+pub fn graduated_label(lo: f64, hi: f64, normalized: bool, min: f64, breaks: &[f64]) -> String {
+    range_label_with(lo, hi, |value| graduated_bound(value, normalized, min, breaks))
 }
 
 fn ratio(value: Option<f64>, divisor: Option<f64>) -> Option<f64> {
@@ -5344,6 +5380,73 @@ pub fn labels_by_text(c: &LabelClass, ds: &Dataset) -> bool {
 mod tests {
     use super::*;
     use rustgis_data::{Field, Value};
+
+    #[test]
+    fn normalized_classes_keep_geometryless_rows_but_only_count_drawn_no_data() {
+        let mut ds = Dataset::new(
+            "rates",
+            GeometryType::Point,
+            vec![Field::new("value", FieldType::Double), Field::new("total", FieldType::Double)],
+        );
+        let point = || Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(0.0, 0.0)));
+        ds.push(point(), vec![Value::Float(1.0), Value::Null]);
+        ds.push(None, vec![Value::Float(999.0), Value::Float(0.0)]);
+        ds.push(None, vec![Value::Float(10.0), Value::Float(1.0)]);
+        ds.push(point(), vec![Value::Float(2.0), Value::Float(1.0)]);
+        ds.push(point(), vec![Value::Float(4.0), Value::Float(1.0)]);
+
+        let (renderer, missing, eligible) = Renderer::graduated_normalized(
+            &ds,
+            &[],
+            "value",
+            "total",
+            2,
+            ClassMethod::EqualInterval,
+            None,
+            false,
+            Ramp::Ember,
+            Symbol::default_for(GeometryType::Point, 0),
+        )
+        .unwrap();
+
+        assert_eq!(missing, 1, "only the drawable row with a missing divisor is in the notice");
+        assert_eq!(eligible, 5, "geometryless rows remain eligible for classification");
+        let Renderer::Graduated { breaks, .. } = renderer else { panic!("graduated renderer expected") };
+        assert_eq!(breaks, [6.0, 10.0], "the geometryless ratio of 10 still affects the bounds");
+    }
+
+    #[test]
+    fn a_normalized_legend_uses_more_digits_only_when_its_bounds_need_them() {
+        let renderer = |normalization, breaks| Renderer::Graduated {
+            normalization,
+            field: "value".into(),
+            breaks,
+            symbols: (0..3).map(|i| Symbol::default_for(GeometryType::Point, i)).collect(),
+            ramp: Ramp::Ember,
+            method: ClassMethod::EqualInterval,
+            min: OPEN_BELOW,
+            classes: 3,
+            class_labels: BTreeMap::new(),
+            class_strokes: BTreeMap::new(),
+            class_fills: BTreeMap::new(),
+            off: Default::default(),
+        };
+        let labels = |renderer: &Renderer| renderer.legend().into_iter().map(|row| row.label).collect::<Vec<_>>();
+
+        assert_eq!(labels(&renderer(Some("total".into()), vec![0.001, 0.002, 0.003])), ["up to 0.001", "0.001 – 0.002", "0.002 – 0.003"]);
+        assert_eq!(labels(&renderer(None, vec![0.001, 0.002, 0.003])), ["up to 0.00", "0.00 – 0.00", "0.00 – 0.00"]);
+
+        // No more digits than the bounds need, whatever the division left.
+        let uneven = renderer(Some("total".into()), vec![0.001988, 0.003666, 0.0070220000000000005]);
+        assert_eq!(labels(&uneven), ["up to 0.002", "0.002 – 0.0037", "0.0037 – 0.007"]);
+        // Whole numbers are written without decimals: 0 and 0.00, and 1.00 and 1, would read the same.
+        let bound = |value, breaks: &[f64]| graduated_bound(value, true, 0.0, breaks);
+        assert_eq!([bound(0.0, &[0.004, 0.008]), bound(0.004, &[0.004, 0.008])], ["0", "0.004"]);
+        assert_eq!([bound(0.997, &[0.5, 0.997, 1.0]), bound(1.0, &[0.5, 0.997, 1.0])], ["0.997", "1"]);
+
+        let distinct = renderer(Some("total".into()), vec![0.25, 0.5, 1.0]);
+        assert_eq!(labels(&distinct), ["up to 0.25", "0.25 – 0.50", "0.50 – 1"]);
+    }
 
     /// Proportional Symbols list one row when the map draws every feature at one size, and the
     /// middle of a very wide pair of ends is still between them (#5809).

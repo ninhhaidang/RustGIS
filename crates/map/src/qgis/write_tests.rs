@@ -50,7 +50,7 @@ fn codes(w: &Written) -> Vec<(Option<LossCode>, &str)> {
 }
 
 #[test]
-fn normalized_graduated_style_writes_a_quoted_ratio_with_a_zero_guard() {
+fn normalized_graduated_style_guards_and_reports_undefined_ratios() {
     use rustgis_data::{Dataset, Field, FieldType};
     let mut l = crate::Layer::new(
         1,
@@ -60,6 +60,11 @@ fn normalized_graduated_style_writes_a_quoted_ratio_with_a_zero_guard() {
             vec![Field::new("cases & visits", FieldType::Integer), Field::new("pop\"count", FieldType::Integer)],
         ),
     );
+    // Undefined ratios and a defined ratio share one style; the export can explain the rule
+    // without scanning rows on the command's UI thread.
+    l.dataset.push(None, vec![rustgis_data::Value::Int(8), rustgis_data::Value::Int(0)]);
+    l.dataset.push(None, vec![rustgis_data::Value::Int(8), rustgis_data::Value::Null]);
+    l.dataset.push(None, vec![rustgis_data::Value::Int(8), rustgis_data::Value::Int(2)]);
     l.renderer = Renderer::Graduated {
         field: "cases & visits".into(),
         normalization: Some("pop\"count".into()),
@@ -80,9 +85,12 @@ fn normalized_graduated_style_writes_a_quoted_ratio_with_a_zero_guard() {
         "{}",
         written.text
     );
-    assert!(written.notes.is_empty(), "{:?}", written.notes);
+    assert_eq!(
+        codes(&written),
+        [(None, "QGIS doesn't draw features whose normalization divisor is NULL or zero; the style doesn't check for them")]
+    );
 
-    // Losing the joined divisor leaves the style usable on a layer with both fields.
+    // Losing the joined divisor leaves the expression in the style and names the missing input.
     l.dataset.fields.truncate(1);
     let missing = write_style(&l).unwrap();
     assert_eq!(missing.text, written.text);
@@ -93,6 +101,15 @@ fn normalized_graduated_style_writes_a_quoted_ratio_with_a_zero_guard() {
             "its graduated ratio cannot be evaluated on this layer because 1 field is missing (pop\"count)"
         )]
     );
+
+    // Without normalization, export keeps the original field expression and has no ratio warning.
+    if let Renderer::Graduated { normalization, .. } = &mut l.renderer {
+        *normalization = None;
+    }
+    let unnormalized = write_style(&l).unwrap();
+    assert!(unnormalized.text.contains(r#"attr="&quot;cases &amp; visits&quot;"#), "{}", unnormalized.text);
+    assert!(!unnormalized.text.contains("nullif"), "{}", unnormalized.text);
+    assert!(unnormalized.notes.is_empty(), "{:?}", unnormalized.notes);
 }
 
 /// Points by class: each class's marker (a shape or a font's character), its label, a class

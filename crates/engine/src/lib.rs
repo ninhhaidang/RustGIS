@@ -156,6 +156,8 @@ pub(crate) enum ScopedRead {
     RasterUnits,
     /// Both callers select a required ambiguous-area scan on native targets.
     AmbiguousAreas,
+    /// A graduated renderer using a divisor must classify its rows off the desktop frame.
+    Ratios,
     /// Both callers select package listing on native targets.
     Package,
     /// Both callers have an export's file written off the window on native targets.

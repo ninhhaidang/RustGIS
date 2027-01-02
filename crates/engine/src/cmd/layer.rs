@@ -3,7 +3,7 @@
 mod ratios;
 mod references;
 pub use ratios::reads_ratios;
-use ratios::{PreparedRatios, RatioRequest, ratios_ahead};
+use ratios::{RatioRequest, ratios_ahead};
 use references::Reference;
 
 use std::path::Path;
@@ -194,7 +194,9 @@ pub fn commands() -> Vec<C> {
         .read_ahead("Zoom To Layer", true, |s, p, _| Ok(super::shown::ahead(s, "layer.zoomTo", p).into()))
         .when(need_layer),
         C::new("layer.symbology", "Symbology", "Style › Drawing", symbology).roles(&[]).effects(crate::policy::Effects::NONE)
+            .scoped_read(crate::ScopedRead::Ratios)
             .read_ahead("Graduated Colors", true, |s, p, _| Ok(ratios_ahead(s, p)?.into()))
+            .on_a_copy(OnACopy::UnlessItTouchesFiles)
             .when(need_feature_layer)
             .params(r#"{"layer"?, "type": "single"|"unique"|"graduated"|"proportional", "field"?, "normalization"?: string|null (graduated: divide by this numeric field before classing; a missing value or zero divisor draws as no data; omit to keep the current divisor, null to clear it; manual bounds on a layer read in place stay open at both ends), "expression"?: expression|null (unique: class by this expression's values instead of a field; blank or null: by a field; with neither key, Unique Values keep the layer's expression), "classes"?: 1..12 (graduated automatic methods, or manual with no bounds to keep: a whole number; outside, refused; default 5; manual bounds set their own count), "maxClasses"?: 1..1000 (unique: how many values become classes, the rest drawn as <all other values>; default 64, or when applied again by the layer's own expression as many as its classes, from 64 to 1000), "heading"?: string|null (unique: the text over the classes in the Layers pane, in place of the field's name or the expression, at most 200 characters; blank or null removes it; not given, it stays while the field or expression does; given with no other setting to a layer already of Unique Values, its classes stay as they are), "method"?: "naturalBreaks"|"equalInterval"|"quantile"|"geometricInterval"|"standardDeviation"|"arithmeticProgression"|"headTailBreaks"|"manual", "breaks"?: [numbers] (manual: the classes' upper bounds, closed by the field's largest value; on a layer read in place, closed by the whole file's smallest and largest values when it states them (GeoParquet column statistics; a definition query doesn't narrow them), else the first class takes every value up to its bound and one more class every value past the last; other methods and unique values on a layer read in place class the features of the view read so far, and say so), "ramp"?: string, "min"?: number (proportional: the value drawn smallest; default the layer's on the same field, else the field's smallest), "max"?: number (proportional: the value drawn largest, above min; default the layer's on the same field, else the field's largest), "minSize"?: points (1/96 inch; proportional: the smallest marker; default the layer's on the same field, else 4), "maxSize"?: points (1/96 inch; proportional: the largest marker, above minSize; default the layer's on the same field, else 28; at most 400), "legendValues"?: [1 to 6 numbers]|null (proportional: the values the legend draws a marker for, such as round ones, each at the size the map gives it; null: the smallest, middle and largest; default the layer's on the same field, else null)} (proportional: a marker's area grows with its value; values past min or max take the end's size; layer.sizeBy changes them later)"#),
         C::new("layer.ramp", "Color Scheme", "Style › Drawing", |s, p| {
@@ -16776,10 +16778,10 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
     let given_field = field_param(p, "field")?;
     let kind = ps(p, "type").unwrap_or("single").to_ascii_lowercase();
     let divisor = field_param(p, "normalization")?;
-    let prepared = super::reads::take::<PreparedRatios>(s, &format!("layer.symbology:{id}"));
     if p.get("normalization").is_some() && !matches!(kind.as_str(), "graduated" | "graduatedcolors") {
         return Err("normalization goes with Graduated Colors (type graduated)".into());
     }
+    let prepared = ratios::prepared(s, id, p)?;
     let ramp = symbology_ramp(s, id, p, &kind)?;
     let (method, typed) = class_method(p, matches!(kind.as_str(), "graduated" | "graduatedcolors"))?;
     // The sizes and the values they stand for, which only Proportional Symbols read.
@@ -16909,13 +16911,13 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
                     }
                     let request = RatioRequest::new(p, &field, divisor, method, bounds, ramp, base)?;
                     let (r, n, view) = match prepared {
-                        Some(a) if a.matches(l, &request) => a.result?,
+                        Some(a) if a.matches(s, l, &request) => a.result?,
                         Some(_) => return Err("the layer changed or the requested classes no longer match: try again".into()),
                         None => {
                             #[cfg(not(target_arch = "wasm32"))]
                             if s.statistics_window_thread == Some(std::thread::current().id()) {
                                 return Err(
-                                    "normalized classes need the desktop background read queue: run layer.symbology in the background"
+                                    "normalized classes need the desktop background read queue: run layer.symbology directly or before steps that open files"
                                         .into(),
                                 );
                             }
