@@ -5080,9 +5080,10 @@ fn clip_notes(
 /// (row-major over the window), the cells it leaves out have no value, as Project Raster leaves
 /// the cells outside its source (`rustgis_analysis::warp`): in a raster with alpha they are
 /// see-through, 0 in every band, and a three-band colour raster with neither alpha nor no-data gains an alpha
-/// band for them, so an 8-bit image stays 8-bit (#1731). Otherwise they are its no-data, or
-/// -3.4e38 when it has none. Its corner is `corner` when given (found on the whole grid a part of
-/// a file was read from, as a clip of all of it places it), else the window's on `r`.
+/// band for them (opaque at `alpha_max` of its pixel type, as the renderer reads it), so an 8-bit image
+/// stays 8-bit (#1731). Otherwise they are its no-data, or -3.4e38 when it has none. Its corner is
+/// `corner` when given (found on the whole grid a part of a file was read from, as a clip of all of
+/// it places it), else the window's on `r`.
 fn clip_window(
     r: &Raster,
     cols: std::ops::Range<u32>,
@@ -5119,7 +5120,8 @@ fn clip_window(
     if add_alpha {
         // Opaque where the cell is kept and has a value in some band, as Project Raster's alpha.
         let valued = |i: usize| r.bands.iter().any(|b| b.data.get(at(i)).is_some_and(|v| !v.is_nan()));
-        bands.push(rasterops::per_index(wu * h as usize, wu, n, || (), |_, i| if kept(i) && valued(i) { 255.0 } else { 0.0 })?);
+        let opaque = rustgis_data::raster::alpha_max(&r.data_type);
+        bands.push(rasterops::per_index(wu * h as usize, wu, n, || (), |_, i| if kept(i) && valued(i) { opaque } else { 0.0 })?);
     }
     let o = corner.unwrap_or_else(|| r.transform.to_world(f64::from(cols.start), f64::from(rows.start)));
     let gt = GeoTransform { origin_x: o.x, origin_y: o.y, ..r.transform };

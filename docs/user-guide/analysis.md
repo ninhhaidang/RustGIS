@@ -3177,9 +3177,10 @@ commands described here aren't on the tab or part of the extension, and run whet
   Each output cell is taken back through the fit, after reprojection, to the image and sampled there
   with `nearest`, `bilinear` (the default) or `cubic`; cells that fall outside the image are no
   data, or see-through for a colour image, which gains an alpha band for it (a grey byte image
-  becomes grey with alpha, and the added band uses 0–255). An image warped into a geographic
-  `crs` gets square cells in degrees, and one that would span more than 180° of longitude is
-  refused: give a projected `crs`. The cell is about the source pixel's size on the ground unless
+  becomes grey with alpha). The added band is opaque at the largest value of a whole-number pixel
+  type, 255 for bytes, and at 1 in a floating-point one. An image warped into a geographic `crs`
+  gets square cells in degrees, and one that would span more than 180° of longitude is refused:
+  give a projected `crs`. The cell is about the source pixel's size on the ground unless
   `cellSize` (output units) says otherwise. Without `cellSize`, a warped picture past this computer's
   limit for one raster is made with wider cells, and says so (`approximated.warp-grid`); with one, it
   is refused. The limit follows the free memory, counting a warp still under way, so a second warp may

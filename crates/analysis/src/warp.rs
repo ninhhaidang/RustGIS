@@ -329,9 +329,10 @@ impl Sampler<'_> {
 /// Warps `r` onto a north-up grid in `o.crs` through `fit`, whose pixel positions are those of
 /// `r` (in the full image's pixels, when `r` is an overview of it) and whose map coordinates are
 /// in `o.points_crs`. The grid covers the warped image's footprint. A colour or grey byte raster
-/// with neither alpha nor no-data gets an alpha band (0–255), so the cells outside the image are
-/// see-through. Geographic output cells are square in degrees. Without `o.cell`, a grid past the
-/// limit for one raster is made with wider cells, and the output's `lost` says so.
+/// with neither alpha nor no-data gets an alpha band (opaque at the largest value of a whole-number
+/// pixel type, at 1 in a floating-point one), so the cells outside the image are see-through.
+/// Geographic output cells are square in degrees. Without `o.cell`, a grid past the limit for one
+/// raster is made with wider cells, and the output's `lost` says so.
 pub fn warp(r: &Raster, fit: &Fit, o: &Options) -> Result<Raster, String> {
     warp_holding(r, fit, o).map(|(out, _)| out)
 }
@@ -1072,6 +1073,9 @@ struct Canvas {
     /// Whether an alpha band is added: a colour image (or, for a picture, a grey byte one) with
     /// neither alpha nor no-data, so the cells outside the image are see-through.
     add_alpha: bool,
+    /// The added band's opaque value, as the renderer reads alpha of the source's pixel type
+    /// ([`rustgis_data::raster::alpha_max`]).
+    opaque: f32,
     out_bands: usize,
     /// Whether a cell with no value is see-through (zero) rather than no-data.
     clear: bool,
@@ -1120,6 +1124,7 @@ impl Canvas {
             nb,
             alpha_src,
             add_alpha,
+            opaque: rustgis_data::raster::alpha_max(&r.data_type),
             out_bands: nb + usize::from(add_alpha),
             clear,
             outside,
@@ -1137,6 +1142,7 @@ impl Canvas {
             nb,
             alpha_src: None,
             add_alpha: false,
+            opaque: rustgis_data::raster::alpha_max(&r.data_type),
             out_bands: nb,
             clear: false,
             outside: f32::NAN,
@@ -1153,13 +1159,12 @@ impl Canvas {
                 *o = if v.is_nan() { if self.clear { 0.0 } else { self.outside } } else { *v };
             }
         }
-        // Alpha is read as 0–255 whatever the pixel type. A cell with no value in any band (a
-        // NaN pixel under its centre in a float image without no-data) is see-through like one
-        // outside, not opaque black.
+        // A cell with no value in any band (a NaN pixel under its centre in a float image without
+        // no-data) is see-through like one outside, not opaque black.
         if self.add_alpha
             && let Some(o) = bands.get_mut(self.nb).and_then(|b| b.get_mut(at))
         {
-            *o = if values.iter().take(self.nb).all(|v| v.is_nan()) { 0.0 } else { 255.0 };
+            *o = if values.iter().take(self.nb).all(|v| v.is_nan()) { 0.0 } else { self.opaque };
         }
     }
 
@@ -2194,7 +2199,7 @@ mod tests {
     }
 
     #[test]
-    fn a_grey_byte_image_becomes_grey_with_alpha_and_every_type_is_opaque_at_255() {
+    fn a_grey_byte_image_becomes_grey_with_alpha_and_every_type_is_opaque_at_its_largest_value() {
         let (sin, cos) = 30f64.to_radians().sin_cos();
         let map = |c: f64, rw: f64| (500_000.0 + (c * cos + rw * sin) * 10.0, 4_000_000.0 + (c * sin - rw * cos) * 10.0);
         let fit = georef::fit(Kind::Similarity, &gcps(20.0, 20.0, map)).unwrap();
@@ -2203,11 +2208,14 @@ mod tests {
         assert_eq!((out.band_count(), out.color.clone()), (2, ColorHint::GrayAlpha));
         let (c, rw) = (i64::from(out.width) / 2, i64::from(out.height) / 2);
         assert_eq!((out.value(0, c, rw), out.value(1, c, rw), out.value(1, 0, 0)), (Some(90.0), Some(255.0), Some(0.0)));
-        // A 16-bit colour image: alpha is 255 too, as the renderer reads it.
+        // Other colour images: alpha is opaque where the renderer reads it so (255 of 65535 is
+        // all but see-through).
         let n = 400;
-        let r = scan(20, 20, vec![vec![60_000.0; n], vec![100.0; n], vec![7.0; n]], ColorHint::Rgb { alpha: false }, "UInt16");
-        let out = warp(&r, &fit, &opts(None, Resampling::Bilinear)).unwrap();
-        assert_eq!(out.value(3, c, rw), Some(255.0));
+        for (kind, opaque) in [("UInt8", 255.0), ("UInt16", 65535.0), ("Int16", 32767.0), ("Float32", 1.0)] {
+            let r = scan(20, 20, vec![vec![200.0; n], vec![100.0; n], vec![7.0; n]], ColorHint::Rgb { alpha: false }, kind);
+            let out = warp(&r, &fit, &opts(None, Resampling::Bilinear)).unwrap();
+            assert_eq!((out.value(3, c, rw), out.value(3, 0, 0)), (Some(opaque), Some(0.0)), "{kind}");
+        }
     }
 
     /// A `w` × `h` raster in UTM 13N with 1 m pixels, its top left corner at (0, `h`), no-data -1.
@@ -2317,7 +2325,7 @@ mod tests {
             assert_eq!(out.bands.len(), 4, "{method:?}: an alpha band is added");
             let alpha = |c: usize, row: usize| out.bands[3].data[row * 5 + c];
             assert_eq!(alpha(2, 1), 0.0, "{method:?}: over the NaN pixel");
-            assert_eq!(alpha(1, 1), 255.0, "{method:?}: next to it");
+            assert_eq!(alpha(1, 1), 1.0, "{method:?}: next to it, opaque as a float image's alpha is");
         }
     }
 

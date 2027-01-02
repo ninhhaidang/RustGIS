@@ -4088,6 +4088,64 @@ fn streamed_rgb_nir_clip_preserves_byte_display_range() {
     assert_eq!((streamed_type.as_str(), streamed_stretch), ("Float32", Stretch::Custom { min: 0.0, max: 255.0, bands: None }));
 }
 
+/// A 16-bit colour image without no-data gains alpha when it is clipped by polygons or projected,
+/// held or in blocks: opaque at 65535, as the map and other programs read it. At 255 the cells
+/// kept were all but see-through.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_16_bit_colour_image_clipped_or_projected_is_still_seen() {
+    use rustgis_data::raster::cogwrite::{Samples, TileStream};
+    let d = dir("clip-rgb16");
+    let path = d.join("rgb.tif");
+    let side = 1024;
+    let cell = 1.0 / f64::from(side);
+    let grid = GeoTransform { origin_x: 10.0, origin_y: 46.0, pixel_width: cell, pixel_height: -cell };
+    let bands = [60_000.0, 2_000.0, 500.0].map(|value| vec![value; (side * side) as usize]).to_vec();
+    let input = Raster::new("rgb", side, side, bands, grid, Crs::LonLat, None, ColorHint::Rgb { alpha: false }, "UInt16").unwrap();
+    let mut file = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+    let mut writer = TileStream::new(&input, side, side, Samples::Source, &mut file).unwrap();
+    writer.put_bands(&input.bands.iter().map(|band| band.data.as_slice()).collect::<Vec<_>>()).unwrap();
+    writer.finish().unwrap();
+    drop(file);
+    let clip = json!({"layer":"rgb","operation":"clip","polygon":"Zones","name":"made"});
+    let project = json!({"layer":"rgb","crs":"EPSG:3857","name":"made"});
+    for (command, params) in [("raster.process", &clip), ("raster.project", &project)] {
+        for streamed in [false, true] {
+            let mut s = Session::new(Project::default());
+            s.path = Some(d.join("Survey.rgis"));
+            block_zones(&mut s);
+            {
+                let _held = streamed.then(|| HeldWhole::at(100_000));
+                s.run("layer.addData", &json!({"path":path})).unwrap();
+            }
+            let cap = crate::cmd::gp::PART_SAMPLES.with(|c| c.replace(streamed.then_some(900_000)));
+            let result = s.run(command, params);
+            crate::cmd::gp::PART_SAMPLES.with(|c| c.set(cap));
+            let result = result.unwrap();
+            let what = format!("{command}, streamed: {streamed}");
+            assert_eq!(result["path"].is_string(), streamed, "{what}");
+            let made = match result["path"].as_str() {
+                Some(path) => rustgis_data::raster::read_path(std::path::Path::new(path)).unwrap(),
+                None => (**raster(&s, "made").preview_ok("made").unwrap()).clone(),
+            };
+            assert_eq!((made.data_type.as_str(), made.color.clone()), ("UInt16", ColorHint::Rgb { alpha: true }), "{what}");
+            let alpha = &made.bands[3].data;
+            assert!(alpha.contains(&65535.0) && alpha.iter().all(|a| [0.0, 65535.0].contains(a)), "{what}");
+            // Drawn alone over white, its middle is red: the whole range of 16 bits stretched, as a
+            // band of one value has no range of its own.
+            let id = s.map().layer_by_name("made").unwrap().id;
+            let layer = s.map_mut().layer_mut(id).and_then(|l| l.raster.as_mut()).unwrap();
+            layer.style.stretch = rustgis_map::Stretch::Custom { min: 0.0, max: 65535.0, bands: None };
+            for name in ["rgb", "Zones"] {
+                s.run("layer.remove", &json!({"layer":name})).unwrap();
+            }
+            let drawn = zoomed_in(&mut s);
+            let middle = drawn.pixel(160, 160).unwrap().demultiply();
+            assert!(middle.red() > 200 && middle.green() < 60 && middle.blue() < 60, "{what}: {middle:?}");
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn window_thread_script_refuses_oversized_clip_before_scanning() {
