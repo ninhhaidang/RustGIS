@@ -1699,7 +1699,10 @@ mod tests {
         reversed[4..6].copy_from_slice(&1u16.to_le_bytes());
         refuses(&biff_book(&[], &[vec![(0x00bd, reversed)]]), "reversed MulRk columns");
         refuses(&biff_book(&[], &[vec![(0x00e5, vec![0xff, 0xff])]]), "merge count past its record");
-        for token in [0x3a, 0x3b, 0x3c, 0x3d, 0x18, 0x19, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x2a, 0x2b, 0x39] {
+        for token in [
+            0x3a, 0x3b, 0x3c, 0x3d, 0x18, 0x19, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x29, 0x2a, 0x2b, 0x2c,
+            0x2d, 0x39,
+        ] {
             let mut formula = vec![0; 22];
             formula[20..22].copy_from_slice(&1u16.to_le_bytes());
             formula.push(token);
@@ -1757,6 +1760,27 @@ mod tests {
         let (ds, report) = read(&book, "clean.xls", None, &CsvOptions::default()).unwrap();
         assert_eq!(ds.features.len(), 1);
         assert!(report.messages.is_empty());
+    }
+
+    /// A formula with a reference to the last row, alone or in a union (`PtgMemFunc`), is read.
+    #[test]
+    fn xls_formulas_may_refer_to_the_last_row() {
+        let mut header = vec![0; 6];
+        header.extend(7.0f64.to_le_bytes());
+        // PtgRef A65536; PtgRef3d A65536 on the first sheet; PtgMemFunc over (A65536,A1).
+        for tokens in
+            [&[0x44, 0xff, 0xff, 0, 0][..], &[0x3a, 0, 0, 0xff, 0xff, 0, 0], &[0x29, 11, 0, 0x24, 0xff, 0xff, 0, 0, 0x24, 0, 0, 0, 0, 0x10]]
+        {
+            let mut formula = vec![0; 22];
+            formula[..2].copy_from_slice(&1u16.to_le_bytes());
+            formula[6..14].copy_from_slice(&8.0f64.to_le_bytes());
+            formula[20..22].copy_from_slice(&(tokens.len() as u16).to_le_bytes());
+            formula.extend(tokens);
+            let book = biff_book(&[], &[vec![(0x0203, header.clone()), (0x0006, formula)]]);
+            let (ds, report) = read(&book, "last.xls", None, &CsvOptions::default()).unwrap();
+            assert_eq!(ds.features[0].attrs, [crate::Value::Int(8)], "{tokens:x?}");
+            assert!(report.messages.is_empty());
+        }
     }
 
     #[test]

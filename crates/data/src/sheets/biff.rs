@@ -642,30 +642,31 @@ fn formula(data: &[u8], biff8: bool, budget: &mut Budget) -> Result<()> {
                 budget.text(1024)?;
                 4
             }
-            0x24 | 0x2a => {
+            // 0x2c, PtgRefN, is relative to the cell.
+            0x24 | 0x2a | 0x2c => {
                 if biff8 {
                     4
                 } else {
                     3
                 }
             }
-            0x25 | 0x2b => {
+            // 0x2d, PtgAreaN, is relative to the cell.
+            0x25 | 0x2b | 0x2d => {
                 if biff8 {
                     8
                 } else {
                     6
                 }
             }
+            // A reference subexpression's header (PtgMemArea, PtgMemErr, PtgMemNoMem, PtgMemFunc).
+            // calamine 0.41 skips it and reads the subexpression's own tokens, so they count here too.
+            0x26..=0x28 => 6,
+            0x29 => 2,
             0x39 | 0x3a | 0x3c => 6,
             0x3b | 0x3d => 10,
-            _ => return Ok(()),
+            _ => return Ok(()), // An unknown token is a checked error in calamine.
         };
         bytes(rest, 0, need)?;
-        // calamine currently adds one in u16 arithmetic for these row references. A valid
-        // last-row reference must be refused explicitly until that reader can handle it safely.
-        if (kind == 0x3a && word(rest, 2)? == u16::MAX) || (kind == 0x24 && biff8 && word(rest, 0)? == u16::MAX) {
-            return Err("the XLS formula reader cannot safely handle a reference to row 65536".into());
-        }
         budget.text(if matches!(kind, 0x39..=0x3d) { 160 } else { 32 })?;
         tokens = rest.get(need..).ok_or_else(short)?;
     }
@@ -691,6 +692,33 @@ mod tests {
         stream.extend([10, 0, 0, 0]);
         let mut budget = Budget { max_cells: 6, cells: 0, text: 0, work: stream.len() };
         assert_eq!(worksheet(&Stream::Slice(&stream), 0, true, &[], &mut budget, &mut Vec::new()), Ok(()));
+    }
+
+    /// Tokens after a subexpression header or a relative reference use the text budget, as calamine
+    /// reads on past both.
+    #[test]
+    fn tokens_after_references_use_the_text_budget() {
+        // `n` PtgAttrSpace tokens, each of which writes 255 spaces.
+        let spaced = |lead: &[u8], n: usize| {
+            let mut tokens = lead.to_vec();
+            tokens.extend([0x1e, 1, 0]);
+            tokens.extend([0x19, 0x40, 0, 255].repeat(n));
+            let mut data = (tokens.len() as u16).to_le_bytes().to_vec();
+            data.extend(tokens);
+            data
+        };
+        let run = |data: &[u8], biff8| formula(data, biff8, &mut Budget { max_cells: 256, cells: 0, text: 0, work: 0 });
+        for biff8 in [false, true] {
+            let (one, two) = if biff8 { (4, 8) } else { (3, 6) };
+            for (token, operands) in [(0x26u8, 6), (0x27, 6), (0x28, 6), (0x29, 2), (0x2c, one), (0x2d, two)] {
+                for class in [0, 0x20, 0x40] {
+                    let mut lead = vec![token + class];
+                    lead.extend(vec![0; operands]);
+                    assert_eq!(run(&spaced(&lead, 1), biff8), Ok(()), "{token:x}+{class:x}, biff8={biff8}");
+                    assert!(run(&spaced(&lead, 20), biff8).is_err_and(|e| e.contains("too large")), "{token:x}+{class:x}, biff8={biff8}");
+                }
+            }
+        }
     }
 
     #[test]
