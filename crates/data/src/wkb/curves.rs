@@ -56,7 +56,7 @@ pub(crate) fn straight(bytes: &[u8]) -> crate::Result<Option<Straight<'_>>> {
 }
 
 /// Whether a WKB geometry is a curve type or a collection holding one.
-pub(super) fn has_curve(bytes: &[u8]) -> bool {
+pub(crate) fn has_curve(bytes: &[u8]) -> bool {
     match super::header_type(bytes).map(|ty| (ty & 0x0FFF_FFFF) % 1000) {
         Some(8..=12) => true,
         Some(7) => Reader::new(bytes).any_head(0, &|h| matches!(h.ty, 8..=12)) == Some(true),

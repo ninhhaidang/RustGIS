@@ -178,6 +178,8 @@ impl FgbOpen {
         }
         if src.info.geometry_type == GeometryType::None {
             src.info.geometry_type = src.peek_kind();
+            // Cancel stops the conversion of a curve, which then gives no type.
+            crate::progress::check()?;
         }
         Ok(src)
     }
@@ -447,7 +449,7 @@ impl FgbSource {
                 continue;
             }
             let room = (!late).then_some(&mut sample);
-            let Some((geometry, zm, geometry_lost)) = self.place_feature(f, kind, req, false, room, &mut out.skipped, &mut 0)? else {
+            let Some((geometry, zm, geometry_lost)) = self.place_feature(f, kind, req, false, room, None, &mut out.skipped, &mut 0)? else {
                 continue;
             };
             if !geometry.inside || (late && !sample.wants()) {
@@ -516,7 +518,7 @@ impl FgbSource {
             n += 1;
             let id = numbers.as_ref().and_then(|v| v.get(usize::try_from(n - 1).unwrap_or(usize::MAX)).copied()).unwrap_or(n);
             let Some((geometry, zm, GeometryLost { part, infinite, curved, .. })) =
-                self.place_feature(f, kind, req, area, None, &mut out.skipped, &mut unlocated)?
+                self.place_feature(f, kind, req, area, None, rows.workspace_check(), &mut out.skipped, &mut unlocated)?
             else {
                 continue;
             };
@@ -576,7 +578,8 @@ impl FgbSource {
     /// Places a decoded row and counts why it was left out. Area imports distinguish a missing
     /// location from a malformed record, while other reads keep their existing skipped count.
     /// Gives what the geometry lost too. A feature `sample` has no room for
-    /// ([`FeatureSampler::has_room`]) is left out without counting as skipped.
+    /// ([`FeatureSampler::has_room`]) is left out without counting as skipped. `check_workspace` is asked
+    /// for the memory of one with curves before they are converted.
     fn place_feature(
         &self,
         feature: &flatgeobuf::FgbFeature,
@@ -584,6 +587,7 @@ impl FgbSource {
         req: &Request,
         area: bool,
         sample: Option<&mut FeatureSampler>,
+        check_workspace: Option<&dyn Fn(usize) -> Result<()>>,
         skipped: &mut usize,
         unlocated: &mut usize,
     ) -> Result<Option<(super::Fitted, Option<Zm>, GeometryLost)>> {
@@ -595,6 +599,12 @@ impl FgbSource {
                 && !sample.has_room(body)
             {
                 return Ok(None);
+            }
+            // As segments they can take many times the memory of the encoding.
+            if let (Some(check), Some(body)) = (check_workspace, &body)
+                && wkb::has_curve(body)
+            {
+                check(crate::memory::allocation_block(body.capacity()).saturating_add(wkb::shape_workspace(body)))?;
             }
             body.map_or(Ok(None), |body| wkb::read(&body))?.map(Some)
         };
@@ -940,7 +950,8 @@ impl FgbSource {
             }
             let id = hits.items.get(this).map(|(_, i)| i + 1).unwrap_or(this as u64 + 1);
             let room = pick_first.then_some(&mut sample);
-            let Some((geometry, zm, geometry_lost)) = self.place_feature(feat, kind, req, area, room, &mut out.skipped, &mut unlocated)?
+            let Some((geometry, zm, geometry_lost)) =
+                self.place_feature(feat, kind, req, area, room, None, &mut out.skipped, &mut unlocated)?
             else {
                 continue;
             };
@@ -2069,6 +2080,65 @@ mod geometry_fits_tests {
                 assert_eq!(said.len(), 1, "{kind:?}: {notes:?}");
             }
         }
+    }
+
+    /// A whole read asks for the memory of a curve's segments before it makes them, and for nothing of the
+    /// kind for a line.
+    #[test]
+    fn a_whole_read_asks_for_the_room_of_a_curve_before_it_is_converted() {
+        use super::super::{
+            open_bytes,
+            split::{SplitProgress, feature_bytes},
+        };
+        use std::cell::{Cell, RefCell};
+        let [arc, surface] = curves();
+        let line = Stored(GeometryKind::LineString, arc.1.clone(), vec![]);
+        // What was asked for before each feature, and its size.
+        let read = |row: &Stored, left: usize| {
+            let source = open_bytes("c.fgb", stored_file(row.0, &[row.clone(), row.clone()]), None).unwrap();
+            let (asked, given) = (Cell::new(0), RefCell::new(Vec::new()));
+            let check = |bytes: usize| {
+                asked.set(asked.get().max(bytes));
+                if bytes > left { Err(crate::DataError::Format("no room".into())) } else { Ok(()) }
+            };
+            let read = source
+                .visit_every_kind(&check, &|| left, &SplitProgress::default(), &mut |feature, _| {
+                    given.borrow_mut().push((asked.take(), feature_bytes(&feature)));
+                    Ok(())
+                })
+                .unwrap();
+            (read.map(|_| ()).map_err(|e| e.to_string()), given.into_inner())
+        };
+        for row in [&arc, &surface] {
+            let (whole, given) = read(row, usize::MAX);
+            whole.unwrap();
+            assert_eq!(given.len(), 2);
+            assert!(given.iter().all(|(asked, held)| asked >= held), "{given:?}");
+            let most = given[0].0;
+            assert_eq!(read(row, most), (Ok(()), given));
+            assert_eq!(read(row, most - 1), (Err("no room".into()), vec![]));
+        }
+        assert!(matches!(&read(&line, 0), (Ok(()), given) if given.len() == 2 && given.iter().all(|(asked, _)| *asked == 0)));
+    }
+
+    /// An opening that Cancel reaches while it looks for the type of a file that declares none says so,
+    /// rather than giving a source without one.
+    #[test]
+    fn cancel_ends_an_opening_that_looks_for_the_type() {
+        use crate::progress::{install, tests::Counted};
+        let arcs = (0..=6_000).flat_map(|i| [f64::from(i), f64::from(i % 2)]).collect();
+        let bytes = stored_file(GeometryKind::Unknown, &[Stored(GeometryKind::CircularString, arcs, vec![])]);
+        let mut stop = 0;
+        let source = loop {
+            let _run = install(Some(std::sync::Arc::new(Counted { after_checks: Some(stop), ..Default::default() })));
+            match super::super::open_bytes("c.fgb", bytes.clone(), None) {
+                Ok(source) => break source,
+                Err(e) => assert!(matches!(e, crate::DataError::Cancelled), "look {stop}: {e}"),
+            }
+            stop += 1;
+        };
+        assert_eq!(source.info().geometry_type, crate::GeometryType::Polyline, "look {stop}");
+        assert!(stop >= 2, "{stop}");
     }
 
     /// A view of curves is kept within its budget, from a file and by its address.
