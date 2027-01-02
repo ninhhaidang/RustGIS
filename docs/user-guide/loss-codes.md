@@ -1070,7 +1070,7 @@ The database stored different coordinates, heights, measures or field values for
 
 A number or time was rounded to what the format or the field holds.
 
-**Where you see it:** exporting to Shapefile or GeoPackage; reading spreadsheets or File Geodatabases; Calculate Field and table statistics; full-resolution surface elevation samples converted to f32; a tool or raster function that reads a raster file read in place again from its file, whose values were rounded to 32-bit floats as they were read; Mosaic Rasters (`raster.mosaic`) with an `operator` other than `first`, of rasters of an integer type.
+**Where you see it:** exporting to Shapefile or GeoPackage, or to an Excel file with places (`"xy"`) nearer to 0° than Excel can tell; reading spreadsheets or File Geodatabases; Calculate Field and table statistics; full-resolution surface elevation samples converted to f32; a tool or raster function that reads a raster file read in place again from its file, whose values were rounded to 32-bit floats as they were read; Mosaic Rasters (`raster.mosaic`) with an `operator` other than `first`, of rasters of an integer type.
 
 **What to do:** Keep the source file where finer values matter, or write to a format that holds them (times finer than the format keeps, numbers past a dBase field's precision, or whole numbers past 2^53 in a decimal field).
 

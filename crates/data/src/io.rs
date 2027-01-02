@@ -26,6 +26,7 @@ pub use vector_read::{ReadInput, ReadOptions, ReadSource, read};
 pub(crate) mod vector_write;
 mod xlsx_write;
 use vector_write::{ByteWriter, Losses, PathInput, PathWriter, TextInput, TextWriter};
+pub use xlsx_write::PlacedSheet;
 
 mod shapefile_encode;
 #[cfg(not(target_arch = "wasm32"))]

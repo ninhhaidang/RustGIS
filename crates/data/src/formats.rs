@@ -279,7 +279,8 @@ pub const FORMATS: &[Format] = &[
         name: "Excel",
         extensions: &["xlsx"],
         read: Some(ReadBackend::Native(Reader::new(vector_read::workbook, FirstLayer::GeneralOnly))),
-        // Attributes only: the layer's coordinates are not converted, as none are written.
+        // Attributes only, so no coordinates are converted here: an export asked for the places
+        // (`"xy"`) writes them itself.
         write: Some(Write {
             dialog_order: Some(9),
             streamed: false,

@@ -77,4 +77,5 @@ mod unread_settings;
 mod value_edit_copies;
 mod vertex_snap_identity;
 mod workflows;
+mod xlsx_places;
 mod zip_columns;

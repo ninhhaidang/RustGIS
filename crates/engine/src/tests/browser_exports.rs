@@ -404,6 +404,7 @@ fn a_browser_export_by_path_downloads_the_desktops_file_and_says_the_same() {
         ("share.exportLayer", json!({"layer": "Places"}), "z.kml", true),
         ("share.exportLayer", json!({"layer": "Places"}), "z.kmz", true),
         ("share.exportLayer", json!({"layer": "Places"}), "z.gpx", true),
+        ("share.exportLayer", json!({"layer": "Places", "xy": true}), "z.xlsx", true),
         ("data.convert", json!({"layer": "Places", "format": "wkt"}), "z.txt", true),
         ("data.convert", json!({"layer": "Places", "format": "csv"}), "z.csv", true),
         ("share.exportRaster", json!({"layer": "Dem"}), "dem.tif", true),
