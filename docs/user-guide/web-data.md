@@ -207,7 +207,8 @@ rustgis-cli run --cmd 'stac.download={"items":[…],"folder":"tiles","list":"mos
   much smaller than the mosaic's cells, which no cell shows, are named in a notice and the rest
   are shown. A tile with a world file beside it is placed by its own coordinates, and a notice says
   when its world file places it elsewhere; a tile placed only by a world file is left out. Where
-  tiles overlap with different values, a notice says how many. The whole, gaps between tiles
+  tiles overlap with different values, a notice says how many; a see-through cell of a tile with
+  alpha leaves its place to the next tile. The whole, gaps between tiles
   included, holds at most 120 million values. A `crs` given for the list is ignored, as the tiles
   give their own, and a notice says so.
 - `stac.download` saves the list only where it looked: never through a link, over a file made

@@ -576,9 +576,9 @@ loss_codes! {
     DroppedColorTable => (
         "dropped.color-table",
         Dropped,
-        "A raster's colour table was not kept: its colour indexes were resampled as grey values, or written to a plain GeoTIFF, which holds a table only when it is written from band 1 alone of an 8-bit raster whose values and no-data value are all whole numbers from 0 to 255, so the result is drawn in greys, not in the table's colours.",
-        "Draw the result with a colour ramp or classes; where the table's colours must be kept at a coarser size, export the map at a lower resolution instead of resampling the raster.",
-        "a resample by a factor (`raster.process` with the `resample` operation) of a\nraster with a colour table, held or read in place from its file, and an export of one to a plain\nGeoTIFF (`share.exportRaster`).",
+        "A raster's colour table was not kept: its colour indexes were resampled as grey values, or written to a plain GeoTIFF, which holds a table only when it is written from band 1 alone of an 8-bit raster whose values and no-data value are all whole numbers from 0 to 255, so the result is drawn in greys, not in the table's colours. Or rasters joined in a mosaic have different tables: a value two of them hold in different colours is drawn in the earlier one's, and no table is kept when the first raster has none.",
+        "Draw the result with a colour ramp or classes; where the table's colours must be kept at a coarser size, export the map at a lower resolution instead of resampling the raster. For a mosaic, give the rasters the same values for the same classes first, and list one with a colour table first.",
+        "a resample by a factor (`raster.process` with the `resample` operation) of a\nraster with a colour table, held or read in place from its file, and an export of one to a plain\nGeoTIFF (`share.exportRaster`). Also Mosaic Rasters (`raster.mosaic`) of rasters whose colour tables\ndisagree.",
     ),
     DroppedClassNames => (
         "dropped.class-names",
