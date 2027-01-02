@@ -355,24 +355,26 @@ fn a_double_click_detaches_a_tab_that_changes_panels() {
     }
 }
 
-/// A slow frame can get both clicks at once.
+/// A slow frame can get both clicks at once, also on a tab that isn't in view yet.
 #[test]
 fn two_clicks_in_one_frame_detach_the_pane() {
-    let mut h = click_frames();
-    let at = h.get_by_role_and_label(egui::accesskit::Role::Button, "Bookmarks").rect().center();
-    h.hover_at(at);
-    h.step();
-    for pressed in [true, false, true, false] {
-        h.input_mut().events.push(egui::Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        });
+    for (name, pane) in [("Bookmarks", RightPane::Bookmarks), ("History", RightPane::History)] {
+        let mut h = click_frames();
+        let at = h.get_by_role_and_label(egui::accesskit::Role::Button, name).rect().center();
+        h.hover_at(at);
+        h.step();
+        for pressed in [true, false, true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        h.step();
+        steps(&mut h);
+        assert!(h.state().ui.pane_out(pane), "{name}");
     }
-    h.step();
-    steps(&mut h);
-    assert!(h.state().ui.pane_out(RightPane::Bookmarks));
 }
 
 #[test]

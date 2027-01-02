@@ -418,10 +418,12 @@ fn right_header(app: &mut RustGisApp, ui: &mut Ui, right: RightPane, t: &Tokens)
         if x_resp.on_hover_text(tip).clicked() {
             let _ = app.run(cmd, json!({"close": true}));
         } else if twice(&resp)
-            && on
-            && let Some((cmd, params)) = &detach
+            && app.chrome.is_none()
+            && let Some((cmd, params)) = detach_command(app, pane)
         {
-            let _ = app.run(cmd, params.clone());
+            // This tab's pane, not the one in view: a slow frame can get both clicks before the
+            // first one shows it.
+            let _ = app.run(cmd, params);
         } else if resp.clicked() && !on {
             let _ = app.run(cmd, Value::Null);
         }
