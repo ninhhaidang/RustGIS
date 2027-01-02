@@ -218,6 +218,10 @@ mod table_statistics;
 mod data_explore;
 
 #[cfg(not(target_arch = "wasm32"))]
+#[path = "tests/block_cell.rs"]
+mod block_cell;
+
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/block_model.rs"]
 mod block_model;
 
@@ -16703,6 +16707,8 @@ fn serve_s3_together(files: Vec<(&'static str, Vec<u8>)>) -> String {
     base
 }
 
+#[path = "../tests/common/block_fixture.rs"]
+mod block_fixture;
 #[path = "../tests/common/scaled_raster_fixture.rs"]
 mod scaled_raster_fixture;
 use scaled_raster_fixture::{draw_until, scaled_tiff};

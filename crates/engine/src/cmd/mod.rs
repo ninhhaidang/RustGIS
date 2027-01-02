@@ -2,6 +2,7 @@
 
 pub mod arcgis;
 pub(crate) mod arcgis_pro;
+pub(crate) mod block_ground;
 pub(crate) mod block_model;
 pub mod catalogs;
 mod check_colors;

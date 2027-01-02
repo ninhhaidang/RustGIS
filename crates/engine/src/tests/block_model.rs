@@ -3,17 +3,12 @@
 use base64::Engine as _;
 use serde_json::{Value, json};
 
+use super::block_fixture::{floats, mesh, out, read_glb};
 use super::{dem_b64, world};
 
 /// The DEM's corners (10–10.04° E, 45–45.04° N) in Web Mercator, about x 1113195–1117648 and
 /// y 5621521–5627821: a box inside them.
 const INSIDE: [f64; 4] = [1_114_000.0, 5_622_000.0, 1_116_000.0, 5_625_000.0];
-
-fn out(name: &str) -> String {
-    let dir = std::env::temp_dir().join("rustgis-block-model");
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join(name).to_string_lossy().into_owned()
-}
 
 /// A session with the test DEM and a block over `INSIDE`, exaggerated twice; and the DEM's name.
 pub(in crate::tests) fn blocked() -> (crate::Session, String) {
@@ -22,57 +17,6 @@ pub(in crate::tests) fn blocked() -> (crate::Session, String) {
     let dem = s.map().layers.iter().find(|l| l.is_raster()).map(|l| l.name.clone()).unwrap();
     s.run("map.terrain", &json!({"layer": dem, "exaggeration": 2, "block": {"extent": INSIDE, "depth": 50, "walls": "#806040"}})).unwrap();
     (s, dem)
-}
-
-/// A GLB's JSON and binary chunk, its header and chunk lengths checked.
-fn read_glb(bytes: &[u8]) -> (Value, Vec<u8>) {
-    let u32_at = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap()) as usize;
-    assert_eq!(&bytes[0..4], b"glTF");
-    assert_eq!(u32_at(4), 2);
-    assert_eq!(u32_at(8), bytes.len(), "the header's length is the file's");
-    let json_len = u32_at(12);
-    assert_eq!(&bytes[16..20], b"JSON");
-    assert!(json_len.is_multiple_of(4));
-    let doc: Value = serde_json::from_slice(&bytes[20..20 + json_len]).unwrap();
-    let bin_at = 20 + json_len;
-    let bin_len = u32_at(bin_at);
-    assert_eq!(&bytes[bin_at + 4..bin_at + 8], b"BIN\0");
-    assert_eq!(bin_at + 8 + bin_len, bytes.len());
-    (doc, bytes[bin_at + 8..].to_vec())
-}
-
-/// Accessor `i`'s floats (positions, normals, texture coordinates), its view checked to lie in
-/// the buffer.
-fn floats(doc: &Value, bin: &[u8], i: u64) -> Vec<f32> {
-    let a = &doc["accessors"][i as usize];
-    let v = &doc["bufferViews"][a["bufferView"].as_u64().unwrap() as usize];
-    let (off, len) = (v["byteOffset"].as_u64().unwrap() as usize, v["byteLength"].as_u64().unwrap() as usize);
-    assert!(off.is_multiple_of(4) && off + len <= bin.len());
-    let width = match a["type"].as_str().unwrap() {
-        "VEC3" => 3,
-        "VEC2" => 2,
-        _ => 1,
-    };
-    assert_eq!(len, a["count"].as_u64().unwrap() as usize * width * 4);
-    bin[off..off + len].chunks(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()
-}
-
-/// Mesh `m`'s positions (x, y, z) and triangle count.
-fn mesh(doc: &Value, bin: &[u8], m: usize) -> (Vec<[f32; 3]>, usize) {
-    let prim = &doc["meshes"][m]["primitives"][0];
-    let pos = floats(doc, bin, prim["attributes"]["POSITION"].as_u64().unwrap());
-    let a = &doc["accessors"][prim["attributes"]["POSITION"].as_u64().unwrap() as usize];
-    let pts: Vec<[f32; 3]> = pos.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
-    // The bounds glTF requires of positions are the positions' own.
-    for c in 0..3 {
-        let lo = pts.iter().map(|p| p[c]).fold(f32::MAX, f32::min);
-        let hi = pts.iter().map(|p| p[c]).fold(f32::MIN, f32::max);
-        assert_eq!((a["min"][c].as_f64().unwrap() as f32, a["max"][c].as_f64().unwrap() as f32), (lo, hi));
-    }
-    let idx = &doc["accessors"][prim["indices"].as_u64().unwrap() as usize];
-    let count = idx["count"].as_u64().unwrap() as usize;
-    assert_eq!(count % 3, 0);
-    (pts, count / 3)
 }
 
 #[test]

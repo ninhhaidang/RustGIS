@@ -836,6 +836,17 @@ pub(crate) fn scaled_in_run(name: &str, counts: rustgis_data::raster::ScaleCount
     });
 }
 
+/// Adds `note`, of a file read a part at a time, to what the run says of the files it read
+/// ([`noting_reads`]). Nothing outside a run.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn note_in_run(note: super::gp::ReadNote) {
+    RUN_READS.with(|r| {
+        if let Some(read) = r.borrow_mut().as_mut() {
+            read.push(RunRead { path: None, kept: None, note });
+        }
+    });
+}
+
 /// A raster file read in place that a run read ([`RUN_READS`]): its path (`None` for a part of it,
 /// [`Input::read_part`], which no other input takes), the raster read and its count in
 /// [`rustgis_data::memory::held`], kept for the run's other inputs naming the file (not a part's),

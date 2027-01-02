@@ -3,6 +3,7 @@
 use rustgis_engine::{Project, Session, cmd};
 use serde_json::{Value, json};
 
+pub mod block_fixture;
 pub mod credit_fixture;
 pub mod export_files_fixture;
 #[cfg(not(target_arch = "wasm32"))]

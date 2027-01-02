@@ -21,7 +21,7 @@ use crate::{CmdResult, CommandSpec as C, OnACopy, Session};
 use rustgis_data::raster::pam::Scaling;
 
 #[cfg(not(target_arch = "wasm32"))]
-mod export_full;
+pub(super) mod export_full;
 
 /// Largest file opened from its contents in the browser, in bytes.
 pub const MAX_BROWSER_UPLOAD_BYTES: usize = 256 << 20;
