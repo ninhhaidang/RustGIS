@@ -105,7 +105,7 @@ jobs:
         with:
           shared-key: android
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2
         with:
           tool: cargo-ndk
       - name: The Android platform
