@@ -12,6 +12,27 @@ fn map_png(s: &mut Session, path: &std::path::Path) -> Vec<u8> {
 }
 
 #[test]
+fn time_set_refuses_a_long_format_before_creating_or_changing_the_slider() {
+    let mut s = new_session(Project::new("Time format limit"));
+    let valid = format!("{}YYYY", "é".repeat(60));
+    let invalid = json!({"start":"2020-01-01","end":"2023-01-01","show":"wide","format":format!("{valid}X")});
+    let error = s.run("time.set", &invalid).unwrap_err();
+    assert!(error.contains("date format takes at most 64 characters"), "{error}");
+    assert!(s.map().time.is_none());
+
+    let mark = s.notice_mark();
+    s.run("time.set", &json!({"dates":["2008-07-01","2008-07-02"],"format":valid})).unwrap();
+    assert!(s.notices_since(mark).is_empty());
+    let before = s.map().time.clone();
+    assert_eq!(before.as_ref().unwrap().format, valid);
+    let depth = s.undo_depth();
+    let error = s.run("time.set", &invalid).unwrap_err();
+    assert!(error.contains("date format takes at most 64 characters"), "{error}");
+    assert_eq!(s.map().time, before);
+    assert_eq!(s.undo_depth(), depth);
+}
+
+#[test]
 fn time_and_camera_exports_draw_the_slider_window_on_each_frame() {
     let dir = Dir::new("time-dynamic-text");
     let mut s = new_session(Project::default());

@@ -1825,8 +1825,10 @@ one, then click the map, and the text starts with its token (`{map}`, `{scale}`,
 **Insert Dynamic Text** menu adds more. The time tokens use the slider's format and `[start, end)`
 window, so `{timeEnd}` is exclusive and `{timeExtent}` writes `start – end`. The last step in a list
 of irregular dates ends one millisecond after the last date. Both labels can therefore show the
-same day. A cumulative window writes an ellipsis for its unbounded start. If the slider is off
-or its saved date format exceeds 64 characters, the tokens stay as written and a warning says why.
+same day. A cumulative window writes an ellipsis for its unbounded start.
+`time.set` refuses a date format longer than 64 characters and leaves the slider unchanged.
+If the slider is off or a project already contains a longer format, the tokens stay as written
+and a warning says why.
 `time.export` fills them for each slider frame; `animation.export` and ordinary map
 exports use the map's current slider window. Picture: drag a
 rectangle, then pick a PNG or JPEG image to stretch over it. Tools return

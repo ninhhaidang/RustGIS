@@ -2,7 +2,7 @@
 //! through it, and exporting its steps as frames.
 
 use rustgis_data::time::{self, Unit};
-use rustgis_map::time::{TimeBinding, TimeSlider, field_span, time_fields};
+use rustgis_map::time::{MAX_FORMAT_CHARS, TimeBinding, TimeSlider, field_span, time_fields};
 use serde_json::{Value, json};
 
 use super::{b, f, field_param, need_feature_layer, ps, uint};
@@ -74,7 +74,7 @@ pub fn commands() -> Vec<C> {
         .when(need_feature_layer)
         .params(r#"{"layer"?}"#),
         C::new("time.set", "Time Slider Settings", "View › Time", set).roles(&[]).effects(crate::policy::Effects::NONE).params(
-            r#"{"start"?, "end"?: dates (text, a year or milliseconds since 1970), "date"?: the current step, "unit"?: "hour"|"day"|"month"|"year", "interval"?: steps of that many units, "dates"?: [dates] (irregular steps; [] for regular ones), "show"?: "step"|"wide"|"wider"|"cumulative", "before"?: steps before the current one the window takes in, "after"?: steps from the current one (at least 1), "cumulative"?: bool, "speed"?: milliseconds a step shows for, "loop"?: bool, "format"?: date format (YYYY, MM, MMM, DD, HH, mm), "off"?: bool (turns the slider off, every feature showing)}"#,
+            r#"{"start"?, "end"?: dates (text, a year or milliseconds since 1970), "date"?: the current step, "unit"?: "hour"|"day"|"month"|"year", "interval"?: steps of that many units, "dates"?: [dates] (irregular steps; [] for regular ones), "show"?: "step"|"wide"|"wider"|"cumulative", "before"?: steps before the current one the window takes in, "after"?: steps from the current one (at least 1), "cumulative"?: bool, "speed"?: milliseconds a step shows for, "loop"?: bool, "format"?: date format (at most 64 characters, YYYY, MM, MMM, DD, HH, mm), "off"?: bool (turns the slider off, every feature showing)}"#,
         ),
         C::new("time.goTo", "Go to Date", "View › Time", |s, p| {
             let m = s.map_mut();
@@ -238,6 +238,12 @@ pub(crate) fn set(s: &mut Session, p: &Value) -> CmdResult {
         super::zarr::follow_time(s);
         return Ok(info(s));
     }
+    // Check before creating or changing the slider. Stop at the first excess character.
+    let format = ps(p, "format");
+    if format.is_some_and(|text| text.chars().nth(MAX_FORMAT_CHARS).is_some()) {
+        return Err(rustgis_data::error::ErrorCode::InvalidParameter
+            .message(format!("time.set: the date format takes at most {MAX_FORMAT_CHARS} characters")));
+    }
     let (start, end, at) = (date(p, "start")?, date(p, "end")?, date(p, "date")?);
     let unit = unit(p)?;
     let show = match ps(p, "show") {
@@ -306,8 +312,8 @@ pub(crate) fn set(s: &mut Session, p: &Value) -> CmdResult {
     if let Some(l) = b(p, "loop") {
         t.looping = l;
     }
-    if let Some(fmt) = ps(p, "format") {
-        t.format = fmt.chars().take(rustgis_map::time::MAX_FORMAT_CHARS).collect();
+    if let Some(fmt) = format {
+        fmt.clone_into(&mut t.format);
     }
     // A new span starts at its start; otherwise the slider stays on (or near) its step.
     let target = at.unwrap_or(if start.is_some() || fresh { t.start } else { t.current });
