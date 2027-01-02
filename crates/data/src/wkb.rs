@@ -12,7 +12,7 @@ use rustgis_geom::{Coord, Extent};
 mod curves;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use curves::alike;
-pub(crate) use curves::{Straight, straight};
+pub(crate) use curves::{Straight, Vertex, arc, straight};
 
 /// Deepest nesting accepted (a collection of collections of …).
 const MAX_DEPTH: usize = 8;

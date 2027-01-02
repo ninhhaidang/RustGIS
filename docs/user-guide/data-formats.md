@@ -1042,7 +1042,8 @@ RustGIS checks File Geodatabase multipatches, GeoJSON, KML, GML and WKT columns,
 curves of a SQL Server table or a source read through GDAL. LiDAR heights and photo altitudes are
 kept as fields, and a File Geodatabase multipatch's heights as `z_min` and `z_max`.
 
-CSV and workbooks keep WKT heights and measures. Collection members of one kind become one
+CSV and workbooks keep WKT heights and measures. WKT curves are read as straight segments, with
+heights and measures interpolated along them and the rows counted in a notice. Collection members of one kind become one
 geometry in source order. A collection with several kinds gives each kind its own layer with the
 same attributes. Data Interop writes CSV with WKT Z, M or ZM and uses NaN for missing ordinates.
 

@@ -1024,6 +1024,16 @@ mod tests {
         assert_eq!(report.messages.texts().collect::<Vec<_>>(), ["1 value isn't a date and was read as empty, in 'day'"]);
     }
 
+    #[test]
+    fn wkt_curves_in_a_workbook_are_read_as_segments_and_said() {
+        let rows: &[&[&str]] = &[&["name", "wkt"], &["a", "CIRCULARSTRING(1 0,2 1,3 0)"], &["b", "LINESTRING(0 0,1 1)"]];
+        let (ds, report) = read(&xlsx(&[("Lines", rows)]), "lines", None, &CsvOptions::default()).unwrap();
+        assert_eq!(ds.geometry_type, crate::GeometryType::Polyline);
+        assert!(matches!(ds.features.geometry(0).as_deref(), Some(crate::Geometry::Line(parts)) if parts[0].len() == 65));
+        let lost: Vec<_> = report.messages.iter().filter_map(|n| n.loss).collect();
+        assert_eq!(lost, [crate::loss::LossCode::ApproximatedCurve]);
+    }
+
     /// A rounded serial in the WKT column isn't WKT, so its row has no geometry, and the bad-WKT
     /// notice counts it.
     #[test]

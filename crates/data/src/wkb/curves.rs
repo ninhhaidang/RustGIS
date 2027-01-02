@@ -65,18 +65,33 @@ pub(super) fn has_curve(bytes: &[u8]) -> bool {
 }
 
 #[derive(Clone, Copy)]
-struct Vertex {
-    at: Coord,
-    z: Option<f64>,
-    m: Option<f64>,
+pub(crate) struct Vertex {
+    pub(crate) at: Coord,
+    pub(crate) z: Option<f64>,
+    pub(crate) m: Option<f64>,
+}
+
+impl Vertex {
+    /// Whether a part needs its first vertex written, or fails to meet the preceding part.
+    pub(crate) fn starts_part(self, last: Option<Self>) -> Option<bool> {
+        let Some(last) = last else { return Some(true) };
+        // A missing height or measure can be NaN, which doesn't equal itself.
+        let bits = |v: Vertex| (v.at, v.z.map(f64::to_bits), v.m.map(f64::to_bits));
+        meet(last.at, self.at).then(|| bits(last) != bits(self))
+    }
+}
+
+pub(crate) fn arc(from: Vertex, through: Vertex, to: Vertex) -> Option<[Part; 2]> {
+    let (first, second) = sweeps(from.at, through.at, to.at)?;
+    Some([Part::new(from, through, first), Part::new(through, to, second)])
 }
 
 /// The stretch of a line or curve between two neighbouring stored vertices.
-struct Part {
+pub(crate) struct Part {
     from: Vertex,
     to: Vertex,
     /// The angle it turns by, in radians: positive anticlockwise, 0 for a straight one.
-    sweep: f64,
+    pub(crate) sweep: f64,
     /// How many segments it is drawn with. The last one ends at `to`.
     steps: u32,
 }
@@ -104,7 +119,7 @@ impl Part {
     }
 
     /// The vertices its segments end at.
-    fn vertices(&self) -> impl Iterator<Item = Vertex> {
+    pub(crate) fn vertices(&self) -> impl Iterator<Item = Vertex> {
         (1..self.steps).map(|i| self.vertex(i)).chain([self.to])
     }
 }
@@ -199,12 +214,7 @@ impl Reader<'_> {
                     return None;
                 }
                 let mut from = self.vertex(h)?;
-                if last.is_some_and(|v| !meet(v.at, from.at)) {
-                    return None;
-                }
-                // As bits, since a missing height or measure is NaN, which doesn't equal itself.
-                let bits = |v: Vertex| (v.at, v.z.map(f64::to_bits), v.m.map(f64::to_bits));
-                if last.map(bits) != Some(bits(from)) {
+                if from.starts_part(*last)? {
                     each(Part::new(from, from, 0.0))?;
                 }
                 if h.ty == 2 {
@@ -216,9 +226,9 @@ impl Reader<'_> {
                 } else {
                     for _ in 0..n / 2 {
                         let (through, to) = (self.vertex(h)?, self.vertex(h)?);
-                        let (first, second) = sweeps(from.at, through.at, to.at)?;
-                        each(Part::new(from, through, first))?;
-                        each(Part::new(through, to, second))?;
+                        for part in arc(from, through, to)? {
+                            each(part)?;
+                        }
                         from = to;
                     }
                 }
