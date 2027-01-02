@@ -349,7 +349,8 @@ fn detach_command(app: &RustGisApp, pane: RightPane) -> Option<(&'static str, Va
 /// interface.
 fn right_header(app: &mut RustGisApp, ui: &mut Ui, right: RightPane, t: &Tokens) {
     let r = header_strip(ui, t);
-    let twice = crate::panewindow::header_clicks(ui);
+    // Not by this `Ui`: a tab's first click can change which panel (and so which scope) draws it.
+    let twice = crate::panewindow::header_clicks(ui, egui::Id::unique("right_pane_header_click"));
     let (pad, cross, gap, more_w) = (9.0, 16.0, 2.0, 28.0);
     let open = app.ui.right_open.clone();
     let names: Vec<String> = open.iter().map(|p| right_name(app, *p)).collect();

@@ -334,6 +334,47 @@ fn closing_a_pane_tab_does_not_turn_the_next_click_into_detach() {
     assert!(h.state().ui.pane_windows.iter().all(|w| !w.out));
 }
 
+/// The Notebook is in a panel of its own, which opens as wide as the other panes' on a small window.
+#[test]
+fn a_double_click_detaches_a_tab_that_changes_panels() {
+    for (from, name, to) in [(RightPane::History, "Notebook", RightPane::Notebook), (RightPane::Notebook, "History", RightPane::History)] {
+        let mut h = click_frames();
+        h.set_size(egui::vec2(850.0, 760.0));
+        // First in the strip, where the other tab's width can't move it.
+        h.state_mut().ui.right_open = vec![to, from];
+        h.state_mut().ui.right = Some(from);
+        steps(&mut h);
+        let tab = |h: &Harness<'static, RustGisApp>| h.get_by_role_and_label(egui::accesskit::Role::Button, name).rect();
+        let at = tab(&h).center();
+        pointer_click_at(&mut h, at);
+        assert_eq!(h.state().ui.right, Some(to));
+        assert!(tab(&h).contains(at), "the tab stays under the pointer");
+        pointer_click_at(&mut h, at);
+        steps(&mut h);
+        assert!(h.state().ui.pane_out(to), "{name}");
+    }
+}
+
+/// A slow frame can get both clicks at once.
+#[test]
+fn two_clicks_in_one_frame_detach_the_pane() {
+    let mut h = click_frames();
+    let at = h.get_by_role_and_label(egui::accesskit::Role::Button, "Bookmarks").rect().center();
+    h.hover_at(at);
+    h.step();
+    for pressed in [true, false, true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    h.step();
+    steps(&mut h);
+    assert!(h.state().ui.pane_out(RightPane::Bookmarks));
+}
+
 #[test]
 fn a_detached_pane_header_double_click_attaches() {
     let mut h = click_frames();

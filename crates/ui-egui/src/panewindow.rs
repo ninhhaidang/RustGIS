@@ -144,9 +144,11 @@ impl<const I: usize> Part for PaneWindow<I> {
 }
 
 /// egui counts clicks across widgets. Closing a tab can put another tab or the free
-/// strip under the pointer. Require both clicks to land on the same target (#5085).
-pub(crate) fn header_clicks(ui: &Ui) -> impl Fn(&egui::Response) -> bool + use<> {
-    let key = ui.scope_id().with("pane_header_click");
+/// strip under the pointer. Require both clicks to land on the same target (#5085), which `key`
+/// remembers for one header. Nothing moves between two clicks a slow frame gets at once.
+pub(crate) fn header_clicks(ui: &Ui, key: egui::Id) -> impl Fn(&egui::Response) -> bool + use<> {
+    let release = |e: &&egui::Event| matches!(e, egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. });
+    let together = ui.input(|i| i.events.iter().filter(release).count() > 1);
     let previous = if ui.input(|i| i.pointer.primary_clicked()) {
         ui.ctx().data_mut(|data| {
             let previous = data.get_temp::<egui::Id>(key);
@@ -158,7 +160,7 @@ pub(crate) fn header_clicks(ui: &Ui) -> impl Fn(&egui::Response) -> bool + use<>
     };
     move |response| {
         if response.double_clicked() {
-            return previous == Some(response.id);
+            return together || previous == Some(response.id);
         }
         if response.clicked_by(egui::PointerButton::Primary) {
             response.ctx.data_mut(|data| data.insert_temp(key, response.id));
@@ -172,7 +174,7 @@ pub(crate) fn header_clicks(ui: &Ui) -> impl Fn(&egui::Response) -> bool + use<>
 fn window_header<P: Part>(app: &mut RustGisApp, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let twice = header_clicks(ui);
+            let twice = header_clicks(ui, ui.scope_id().with("pane_header_click"));
             let attach = ui.button(tl!("Attach")).on_hover_text(tl!("Put the pane back in the side pane"));
             let free = egui::Rect::from_x_y_ranges(ui.available_rect_before_wrap().x_range(), attach.rect.y_range());
             if attach.clicked() || (free.is_positive() && twice(&ui.interact(free, ui.scope_id().with(P::KEY), egui::Sense::CLICK))) {
