@@ -183,8 +183,8 @@ fn elements(
                     // spacing apart, the first line centred 0.6 of the size below the block's top, lines
                     // past the frame left out. A line's size is its largest part's, and its baseline is
                     // as far from the others' as on the page, where it is further under a larger line's
-                    // middle. With a part in another size, each is where the page has it, so a line
-                    // much smaller than its text isn't drawn over its box.
+                    // middle. Each is where the page has it, so a line much smaller than its text isn't
+                    // drawn over its box.
                     let em = size.clamp(2.0, 400.0) * 1.33 / PT_PER_MM;
                     let ls = f64::from(style.line_spacing);
                     let under = em * f64::from(crate::text::styled_base(1.0, style.face));
