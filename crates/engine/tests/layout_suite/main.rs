@@ -2,6 +2,7 @@
 
 #[path = "../common/mod.rs"]
 mod common;
+mod layout_scale_font;
 use common::raster_fixture::dem_b64;
 use common::*;
 use rustgis_engine::{Project, Session, sample};

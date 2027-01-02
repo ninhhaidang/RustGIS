@@ -3,6 +3,12 @@
 
 #[path = "../common/mod.rs"]
 mod common;
+#[cfg(not(target_arch = "wasm32"))]
+mod data_interop;
+#[cfg(not(target_arch = "wasm32"))]
+mod geopackage_edits;
+mod raster_grid_tools;
+mod source_read_ahead;
 use common::*;
 use rustgis_engine::{Project, Session, sample};
 use serde_json::{Value, json};

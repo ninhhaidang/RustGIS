@@ -2,6 +2,13 @@
 
 #[path = "../common/mod.rs"]
 mod common;
+mod imagery_workflows;
+mod mesh_exports;
+mod prepared_workflows;
+mod source_diagnostics;
+mod source_services;
+mod tile_exports;
+mod vector_export_notices;
 
 mod automation_and_log;
 mod checkpoints;

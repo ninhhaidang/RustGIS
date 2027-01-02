@@ -5,8 +5,11 @@ use serde_json::{Value, json};
 
 pub mod credit_fixture;
 pub mod export_files_fixture;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod gpkg_regression_fixture;
 pub mod layer_fixtures;
 pub mod layout_notices;
+pub mod mesh_fixture;
 pub mod picture_fixture;
 pub mod raster_fixture;
 pub mod scaled_raster_fixture;
@@ -99,4 +102,22 @@ pub fn numbered_points(values: &[i64]) -> Session {
     let id = s.map_mut().add_dataset(ds);
     s.active_layer = Some(id);
     s
+}
+
+/// Removes the file when dropped.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn scopeguard_remove(path: &std::path::Path) -> impl Drop + use<'_> {
+    struct Remove(std::path::PathBuf);
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    Remove(path.to_path_buf())
+}
+
+/// Checks the severity of a notice recorded by an already-isolated session.
+pub fn is_warning(s: &Session, notice: &rustgis_engine::Notice) -> bool {
+    use rustgis_data::diagnostics::Severity;
+    s.diagnostics.records().iter().any(|r| Some(r.id) == notice.record() && r.severity == Severity::Warning)
 }
