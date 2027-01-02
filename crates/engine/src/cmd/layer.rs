@@ -8906,15 +8906,7 @@ pub(crate) fn land_file_tables(s: &mut Session, p: &Value, db: &rustgis_data::so
     if empty > 0 {
         s.notify(format!("{path}: {empty} empty tables were left out"), false);
     }
-    if non_spatial > 0 {
-        s.notify_loss(
-            rustgis_data::loss::LossCode::DroppedTable,
-            NoticeText::format(
-                "{path}: {n} table(s) or view(s) not added: no geometry column",
-                [("path", path.to_string().into()), ("n", non_spatial.to_string().into())],
-            ),
-        );
-    }
+    say_non_spatial(s, path, Some(non_spatial));
     if !skipped.is_empty() {
         s.notify(
             format!(
@@ -9008,6 +9000,19 @@ impl LiveDb {
             LiveDb::Mysql(c) => mysql::tables(c)?.into_iter().map(LiveTable::Mysql).collect(),
             LiveDb::Sqlserver(c) => sqlserver::tables(c)?.into_iter().map(LiveTable::Sqlserver).collect(),
         })
+    }
+
+    /// How many tables and views have no geometry column; `None` when that can't be told.
+    fn non_spatial(&self) -> Option<usize> {
+        use rustgis_data::source::{mysql, postgis, sqlserver};
+        // The tables with one are listed already, so a count that fails stops nothing: it is said.
+        match self {
+            LiveDb::Postgis(c) => postgis::non_spatial(c),
+            LiveDb::Mysql(c) => mysql::non_spatial(c),
+            LiveDb::Sqlserver(c) => sqlserver::non_spatial(c),
+        }
+        .ok()
+        .flatten()
     }
 
     fn find(&self, name: &str) -> rustgis_data::Result<LiveTable> {
@@ -9312,6 +9317,8 @@ fn prepare_live(
     // its classes are added without a name, and the tables it registers are left to be named.
     // A class that can't be read, or is read from another column than its shape column, is said.
     let mut unadded = 0;
+    // A geodatabase whose catalog is read says what it leaves by that, not by its system tables.
+    let mut counted = wanted.is_none();
     let mut said: Vec<String> = Vec::new();
     let tables = match (&live, wanted) {
         (LiveDb::Sqlserver(conn), Some(l)) => {
@@ -9335,6 +9342,7 @@ fn prepare_live(
             Some(listing) => {
                 let (tables, left) = geodatabase_layers(listing);
                 unadded = left.tables;
+                counted = false;
                 said.extend(left.cut.clone());
                 said.extend(unread_note(&left.unread, left.cut.is_some()));
                 said.extend(fallbacks_note(&left.fallbacks));
@@ -9346,6 +9354,10 @@ fn prepare_live(
     };
     rustgis_data::progress::check().map_err(err)?;
     let mut listed = Listed::new(tables, unadded, said, &label)?;
+    if counted {
+        listed.non_spatial = live.non_spatial();
+        rustgis_data::progress::check().map_err(err)?;
+    }
     // Reserve every PostGIS table fail-closed (`server_id: None`) before `probe_live` opens its
     // source so a concurrent `pg.exportLayer(replace: true)` cannot slip between probe and
     // `land_live` (#4975).
@@ -9364,6 +9376,30 @@ fn prepare_live(
     let mut probed = probe_live(&live, std::mem::take(&mut listed.tables), crs).map_err(err)?;
     let held = read_rows(&mut probed, stream).map_err(err)?;
     Ok(Prepared::Layers { live, listed, probed, crs: CrsNotes::take(), _reservations, held })
+}
+
+/// Says how many tables and views adding the whole database `path` left out for having no geometry
+/// column, or that they couldn't be counted.
+#[cfg(not(target_arch = "wasm32"))]
+fn say_non_spatial(s: &mut Session, path: &str, tables: Option<usize>) {
+    match tables {
+        Some(0) => {}
+        Some(n) => s.notify_loss(
+            rustgis_data::loss::LossCode::DroppedTable,
+            NoticeText::format(
+                "{path}: {n} table(s) or view(s) not added: no geometry column",
+                [("path", path.to_string().into()), ("n", n.to_string().into())],
+            ),
+        ),
+        // Not a loss: there may be none.
+        None => s.notify_text(
+            NoticeText::format(
+                "{path}: tables and views without a geometry column aren't added, and couldn't be counted",
+                [("path", path.to_string().into())],
+            ),
+            false,
+        ),
+    }
 }
 
 /// The tables of a database named `wanted`, or all of them with a geometry column.
@@ -9386,6 +9422,9 @@ struct Listed {
     total: usize,
     /// The labels of those past the cap.
     skipped: Vec<String>,
+    /// Tables and views without a geometry column, when the whole database is added; `None` when
+    /// they couldn't be counted.
+    non_spatial: Option<usize>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -9404,7 +9443,7 @@ impl Listed {
         let total = tables.len();
         let skipped: Vec<String> =
             if total > MAX_TABLES { tables.split_off(MAX_TABLES).iter().map(|t| t.label()).collect() } else { Vec::new() };
-        Ok(Listed { tables, said, total, skipped })
+        Ok(Listed { tables, said, total, skipped, non_spatial: Some(0) })
     }
 }
 
@@ -9553,7 +9592,7 @@ fn land_live(
     let label = db.short();
     let original = db.label();
     let crs = ps(p, "crs").map(str::trim).filter(|c| !c.is_empty());
-    let Listed { said, total, skipped, .. } = listed;
+    let Listed { said, total, skipped, non_spatial, .. } = listed;
     let single = probed.len() == 1;
     let empty_before = super::map_is_empty(s);
     let (mut ids, mut features, mut streamed, mut empty) = (Vec::new(), 0u64, false, 0usize);
@@ -9687,6 +9726,7 @@ fn land_live(
     if empty > 0 {
         s.notify(format!("{label}: {empty} empty tables were left out"), false);
     }
+    say_non_spatial(s, &label, non_spatial);
     for note in said {
         s.notify(format!("{label}: {note}"), false);
     }
@@ -18725,6 +18765,27 @@ mod geodatabase_tests {
         assert_eq!(
             super::with_left("db: no tables with a geometry column".into(), &left),
             "db: no tables with a geometry column; 3 tables not added; add one by name with \"layer\"; 1 feature class was left out: SDEBINARY: Orphans"
+        );
+    }
+
+    /// Adding a whole database counts the tables it leaves out for having no geometry column as a
+    /// loss, says when they couldn't be counted, and nothing when there are none.
+    #[test]
+    fn tables_without_geometry_are_said_counted_or_not() {
+        let mut s = crate::Session::new(crate::Project::default());
+        let mut said = |tables| {
+            let mark = s.notice_mark();
+            super::say_non_spatial(&mut s, "db", tables);
+            s.notices_since(mark).iter().map(|n| (n.text.to_string(), n.loss())).collect::<Vec<_>>()
+        };
+        assert_eq!(said(Some(0)), []);
+        assert_eq!(
+            said(Some(2)),
+            [("db: 2 table(s) or view(s) not added: no geometry column".to_string(), Some(rustgis_data::loss::LossCode::DroppedTable))]
+        );
+        assert_eq!(
+            said(None),
+            [("db: tables and views without a geometry column aren't added, and couldn't be counted".to_string(), None)]
         );
     }
 

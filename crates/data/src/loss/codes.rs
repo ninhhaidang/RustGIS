@@ -683,9 +683,9 @@ loss_codes! {
     DroppedTable => (
         "dropped.table",
         Dropped,
-        "Tables or views of a database file were left out because they have no geometry column.",
-        "Join the table to one with a geometry column in an SQL query (`layer.addSql`), or export it to CSV and add that as a table.",
-        "adding a whole DuckDB database that also has tables or views without a geometry column.",
+        "Tables or views of a database were left out because they have no geometry column.",
+        "Export the table to CSV and add that as a table. In a DuckDB file or a PostGIS database, an SQL query (`layer.addSql`) can also join it to one with a geometry column.",
+        "adding a whole DuckDB file, or a whole PostGIS, MySQL, MariaDB or SQL Server database, that also has tables or views without a geometry column.",
     ),
     DroppedTableLimit => (
         "dropped.table-limit",

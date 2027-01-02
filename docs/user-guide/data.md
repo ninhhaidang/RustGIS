@@ -641,7 +641,8 @@ server converts geometry to longitude/latitude (`ST_Transform`, so every coordin
 `spatial_ref_sys` works) and curves to straight segments. A notice counts features whose arcs became
 straight segments (`approximated.curve`). Give `"crs"` (such as `EPSG:2263`) for a column whose
 geometry doesn't say its coordinate system. A column of mixed geometry types becomes a layer per
-type, points on top, and empty tables (such as the TIGER geocoder's) are left out. Features keep
+type, points on top, and empty tables (such as the TIGER geocoder's) are left out. Adding all the
+tables says how many tables and views were left out for having no geometry column. Features keep
 their ids between views: the table's integer primary key, else the row's place in the table (the
 rows of a view or a partitioned table without a key are numbered as read, so theirs can change
 between views).
@@ -921,7 +922,7 @@ RustGIS talks to the server itself, with nothing else to install. The connection
 `mysql` client, `localhost`, port 3306 and your login name. **List Tables**
 (`info.databaseTables`) shows the database's tables and views with a geometry column, and every
 one becomes a layer unless one is chosen (`table`, or `table:column` for one of several geometry
-columns). An address without a database lists the tables of every database but the server's own,
+columns). Adding them all says how many tables and views have no geometry column and were left out. An address without a database lists the tables of every database but the server's own,
 as `database.table`. The session is read only, and a server asking for a local file (`LOAD DATA
 LOCAL INFILE`) is sent none.
 
@@ -973,7 +974,8 @@ SQL queries (`layer.addSql`, the SQL pane) don't run on MySQL or MariaDB databas
 columns of SQL Server 2012 or later and Azure SQL tables and views directly, on the desktop.
 Use `mssql://user@host:1433/database`; an empty host means `localhost`, and omitting the database
 uses the login's default database. **List Tables** (`info.databaseTables`) lists spatial columns.
-Choose a table as `table`, `schema.table` or `table:column`, or leave the choice empty to add all.
+Choose a table as `table`, `schema.table` or `table:column`, or leave the choice empty to add all,
+which says how many tables and views have no spatial column and were left out.
 For a named instance, use `?instance=SQLEXPRESS` without a port so SQL Browser can discover it.
 
 The connection is encrypted and its certificate checked against the platform's trust store by

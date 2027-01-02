@@ -867,11 +867,11 @@ names up to ten omitted parts. The command result's `loss` field lists them all.
 
 ### `dropped.table` { #dropped.table }
 
-Tables or views of a database file were left out because they have no geometry column.
+Tables or views of a database were left out because they have no geometry column.
 
-**Where you see it:** adding a whole DuckDB database that also has tables or views without a geometry column.
+**Where you see it:** adding a whole DuckDB file, or a whole PostGIS, MySQL, MariaDB or SQL Server database, that also has tables or views without a geometry column.
 
-**What to do:** Join the table to one with a geometry column in an SQL query (`layer.addSql`), or export it to CSV and add that as a table.
+**What to do:** Export the table to CSV and add that as a table. In a DuckDB file or a PostGIS database, an SQL query (`layer.addSql`) can also join it to one with a geometry column.
 
 ### `dropped.table-limit` { #dropped.table-limit }
 
