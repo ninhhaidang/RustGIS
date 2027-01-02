@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 /// The most steps a slider lists (an hourly slider over centuries stops here).
 pub const MAX_STEPS: usize = 20_000;
 
+/// Longest date format set by the slider command or expanded in dynamic text, in characters.
+pub const MAX_FORMAT_CHARS: usize = 64;
+
 /// A map's time slider: the span it covers, where it is, and the window it shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

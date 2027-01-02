@@ -271,7 +271,9 @@ pub struct TokenValues {
 impl TokenValues {
     /// The slider labels for the current window, shared by graphics and layout text.
     pub fn window_labels(map: &crate::Map) -> Option<(String, String)> {
-        map.time.as_ref().map(|slider| {
+        // A saved format can be longer than time.set allows. Keep it intact, but
+        // never multiply it by every occurrence of a token on the page.
+        map.time.as_ref().filter(|s| s.format.chars().nth(crate::time::MAX_FORMAT_CHARS).is_none()).map(|slider| {
             let (start, end) = slider.window();
             let start = if start.is_finite() { slider.label(start) } else { "…".to_string() };
             (start, slider.label(end))

@@ -1823,9 +1823,11 @@ system, number of layers, map centre; the date and time are the computer's, in i
 one, then click the map, and the text starts with its token (`{map}`, `{scale}`, `{timeStart}`,
 `{timeEnd}`, `{timeExtent}`, `{date}`, `{time}`, `{crs}`, `{layers}` or `{center}`); the pane's
 **Insert Dynamic Text** menu adds more. The time tokens use the slider's format and `[start, end)`
-window, so `{timeEnd}` is exclusive and `{timeExtent}` writes `start – end`. A cumulative window
-writes an ellipsis for its unbounded start. With the slider off, these tokens stay as written and a
-warning says so. `time.export` fills them for each slider frame; `animation.export` and ordinary map
+window, so `{timeEnd}` is exclusive and `{timeExtent}` writes `start – end`. The last step in a list
+of irregular dates ends one millisecond after the last date. Both labels can therefore show the
+same day. A cumulative window writes an ellipsis for its unbounded start. If the slider is off
+or its saved date format exceeds 64 characters, the tokens stay as written and a warning says why.
+`time.export` fills them for each slider frame; `animation.export` and ordinary map
 exports use the map's current slider window. Picture: drag a
 rectangle, then pick a PNG or JPEG image to stretch over it. Tools return
 to Explore after each graphic unless Keep Tool is on. Each graphic keeps its own fill, outline,

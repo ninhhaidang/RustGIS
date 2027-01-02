@@ -8985,8 +8985,8 @@ fn draw_frame_attempt(
                         let color = base.with_alpha((base.a() as f32 * opacity).round() as u8);
                         // Printed in UTC when the computer's time zone can't be read, and said (#4362).
                         approximations::clock_in_utc(t);
-                        if map.time.is_none() {
-                            approximations::time_slider_off(t);
+                        if tokens.time.is_none() {
+                            approximations::missing_time_labels(t, map.time.is_some());
                         }
                         fixed_labels.push(PlacedLabel {
                             text: rustgis_map::graphics::expand(t, &tokens),

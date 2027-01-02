@@ -1345,8 +1345,10 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   `{timeEnd}` and `{timeExtent}` read the time slider of the layout's first map frame, using its
   format. The slider window is half-open, `[start, end)`, so `{timeEnd}` is the first moment it
   excludes; `{timeExtent}` writes `start – end`. A cumulative window writes an ellipsis for its
-  unbounded start. If the first frame has no map with a time slider, these tokens stay as written
-  and a warning says so. The Format pane's **Insert Dynamic Text** menu, under the text, lists each
+  unbounded start. The last step in a list of irregular dates ends one millisecond after the last
+  date, so both labels can show the same day. If the first frame has no map with a time slider
+  or its saved date format exceeds 64 characters, the tokens stay as written and a warning says why.
+  The Format pane's **Insert Dynamic Text** menu, under the text, lists each
   token with what it shows. A layer's figures
   fill in too (#2853): `{count:Cities}` is how many features the layer has, and `{sum:Cities:pop}`,
   `{mean:Cities:pop}`, `{min:Cities:pop}` and `{max:Cities:pop}` add up, average or pick the least

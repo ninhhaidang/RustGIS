@@ -307,7 +307,7 @@ pub(crate) fn set(s: &mut Session, p: &Value) -> CmdResult {
         t.looping = l;
     }
     if let Some(fmt) = ps(p, "format") {
-        t.format = fmt.chars().take(64).collect();
+        t.format = fmt.chars().take(rustgis_map::time::MAX_FORMAT_CHARS).collect();
     }
     // A new span starts at its start; otherwise the slider stays on (or near) its step.
     let target = at.unwrap_or(if start.is_some() || fresh { t.start } else { t.current });
