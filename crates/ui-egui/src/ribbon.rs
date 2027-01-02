@@ -6535,6 +6535,9 @@ fn visibility_and_effects(app: &mut RustGisApp, ui: &mut Ui, layer: &rustgis_eng
         ui.vertical(|ui| {
             ui.add_space(6.0);
             scale_range_rows(app, ui, layer, "scale", 11.5);
+            // Under them, where it takes no width of the tab.
+            let help = "The scales every layer of the map draws between, in one table, with suggested ones.";
+            small(ui, app, "scale_range", "Visibility Ranges…", help, "ui.scaleRanges", Value::Null, false);
         });
         big(ui, app, "scale_range", "Clear\nLimits", "Draw the layer at every scale.", "layer.scaleRange", json!({}), false, false);
     });

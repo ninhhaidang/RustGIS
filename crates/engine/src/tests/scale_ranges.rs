@@ -408,10 +408,7 @@ fn a_range_that_is_not_needed_is_said_to_be_there() {
     s.run("map.setScaleRanges", &json!({"ranges": [{"layer": "outline", "min": 50_000}]})).unwrap();
     let row = suggest(&mut s, json!({"layers": "outline", "replace": true})).remove(0);
     assert_eq!((&row["status"], &row["min"]), (&json!("always"), &json!(50_000.0)), "{row}");
-    assert!(
-        row["reason"].as_str().unwrap().ends_with("; it doesn't need the range it has: min and max set to null take that off"),
-        "{row}"
-    );
+    assert!(row["reason"].as_str().unwrap().ends_with("; it doesn't need the range it has, so its limits can be taken off"), "{row}");
     s.run("map.setScaleRanges", &json!({"ranges": [{"layer": "outline", "min": null, "max": null}]})).unwrap();
     let row = suggest(&mut s, json!({"layers": "outline", "replace": true})).remove(0);
     assert!(row["status"] == "always" && !row["reason"].as_str().unwrap().contains("range"), "{row}");

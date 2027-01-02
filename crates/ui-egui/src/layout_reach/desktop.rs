@@ -319,6 +319,7 @@ fn surfaces() -> Vec<Surface> {
         ctx.memory(|m| m.area_rect(Id::unique("save_setup_window")).is_some())
     }));
     all.push(Surface::new("Label Weights window", vec![("ui.labelWeights", Value::Null)], |a, _| a.ui.label_weights));
+    all.push(Surface::new("Visibility Ranges window", vec![("ui.scaleRanges", Value::Null)], |a, _| a.ui.scale_ranges.is_some()));
     // A right pane in a window of its own: the Symbology pane, one of the fullest.
     let symbology_out = ("ui.pane.window", json!({"pane": "Symbology", "detached": true}));
     all.push(Surface::new("Symbology window", vec![cities.clone(), symbology.clone(), symbology_out], |a, _| {

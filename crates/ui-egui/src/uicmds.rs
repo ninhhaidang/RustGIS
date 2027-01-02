@@ -69,6 +69,7 @@ pub(crate) const UI_COMMANDS: &[UiCommand] = &[
     UiCommand::listed("ui.pane.annotation", "Annotate", "Analyze › Annotate"),
     UiCommand::listed("ui.pane.labeling", "Labeling Pane", "View › Windows"),
     UiCommand::listed("ui.labelWeights", "Label Weights", "Labeling Pane › Position"),
+    UiCommand::listed("ui.scaleRanges", "Visibility Ranges…", "Style › Visibility Range"),
     UiCommand::listed("ui.pane.layerProperties", "Layer Properties Pane", "View › Windows"),
     UiCommand::listed("ui.pane.diagnosticLog", "Messages", "View › Windows"),
     UiCommand::listed("ui.pane.assistant", "AI Assistant", "Analyze › AI"),

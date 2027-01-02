@@ -178,7 +178,7 @@ fn answer(job: &Job) -> CmdResult {
     for l in job.layers.iter().filter(asked) {
         let mut found = verdict(job, &whole, l)?;
         if found.status == "always" && (l.min_scale.is_some() || l.max_scale.is_some()) {
-            found.reason.push_str("; it doesn't need the range it has: min and max set to null take that off");
+            found.reason.push_str("; it doesn't need the range it has, so its limits can be taken off");
         }
         rows.push(json!({
             "layer": l.name,

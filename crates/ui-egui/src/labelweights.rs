@@ -42,9 +42,9 @@ struct Row {
     obstacle: Option<u8>,
 }
 
-fn rows(app: &RustGisApp) -> Vec<Row> {
-    let map = app.session.map();
-    // As the Layers pane lists them: a service's layers together at its topmost one, by name.
+/// The map's layers as the Layers pane lists them.
+pub(crate) fn in_pane_order(map: &rustgis_engine::map::Map) -> Vec<&rustgis_engine::map::Layer> {
+    // A service's layers together at its topmost one, by name.
     // Each child's topmost layer is found once here, not per layer: this runs every frame.
     let mut topmost = std::collections::HashMap::new();
     for g in &map.service_groups {
@@ -59,9 +59,13 @@ fn rows(app: &RustGisApp) -> Vec<Row> {
         Some(&top) => (top, l.name.to_lowercase(), l.id),
         None => (at, String::new(), l.id),
     });
-    layers
+    layers.into_iter().map(|(_, l)| l).collect()
+}
+
+fn rows(app: &RustGisApp) -> Vec<Row> {
+    in_pane_order(app.session.map())
         .into_iter()
-        .map(|(_, l)| {
+        .map(|l| {
             let classes = l.labels.enabled && !l.is_raster();
             let classes = classes.then(|| l.labels.in_order()).into_iter().flatten().map(|it| {
                 let name = (!std::ptr::eq(it, &l.labels.default)).then_some(it.name.as_str());
