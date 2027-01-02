@@ -563,6 +563,7 @@ fn a_budgeted_view_stays_within_its_bytes_as_it_is_read_and_spread_over_it() {
     );
     let rows: HashSet<u64> = b.features.iter().map(|f| (f.id - 1) / 20).collect();
     assert!(rows.len() >= 10, "{rows:?}");
+    assert!(src.read_to_fit(&whole, 1).is_err(), "a feature larger than the budget");
 }
 
 #[test]

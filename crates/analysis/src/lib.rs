@@ -298,6 +298,11 @@ impl<T: std::io::Read + std::io::Seek> FileReader for T {}
 
 /// Access to the map's layers by name.
 pub trait Inputs {
+    /// Full-resolution block reader for Zonal Statistics, if the raster is read in place.
+    fn zone_raster(&self, _layer: &str) -> Option<&dyn rasterops::ZoneRaster> {
+        None
+    }
+
     /// The id changes on every new selection, even if the file name stays the same.
     fn file_reader(&self, _key: &str, _name: &str) -> Option<(u64, Box<dyn FileReader>)> {
         None
@@ -1594,6 +1599,9 @@ impl Inputs for LoopsRead<'_> {
         let key = layer.to_ascii_lowercase();
         let read = self.pieced_loops.borrow().iter().find(|(k, _)| *k == key).map(|(_, counts)| *counts);
         self.inner.pieces_pole_loops(layer).map(|own| read.unwrap_or(own))
+    }
+    fn zone_raster(&self, layer: &str) -> Option<&dyn rasterops::ZoneRaster> {
+        self.inner.zone_raster(layer)
     }
     fn raster(&self, layer: &str) -> Option<RasterInput<'_>> {
         self.inner.raster(layer)

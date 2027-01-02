@@ -57,22 +57,64 @@ pub struct Outline {
     narrow: usize,
 }
 
-/// The rows, layer, queries, the system the rows are in and the outline read last
-/// ([`Outline::of`]), kept while the layer's rows stay the same: the outline is read again only
-/// after an edit, a new query or Define Projection (which keeps the rows). One that can't be read is
-/// kept too, so a block whose `where` picks nothing isn't looked for again every frame.
-type Kept = (Weak<rustgis_data::Table>, String, Option<String>, Option<String>, rustgis_data::raster::Crs, Option<Arc<Outline>>);
+/// Which of a layer's polygons an outline is made of, among the rows its definition query keeps.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Picks<'a> {
+    /// Those a `where` keeps; all of them without one.
+    pub filter: Option<&'a str>,
+    /// Only the selected ones (#5083).
+    pub selected_only: bool,
+}
+
+impl<'a> From<Option<&'a str>> for Picks<'a> {
+    fn from(filter: Option<&'a str>) -> Self {
+        Picks { filter, selected_only: false }
+    }
+}
+
+impl Picks<'_> {
+    /// The selected rows of `l`, in order, when only those are taken.
+    fn selected(&self, l: &rustgis_map::Layer) -> Option<Vec<usize>> {
+        self.selected_only.then(|| {
+            let mut rows = l.selection.clone();
+            rows.sort_unstable();
+            rows.dedup();
+            rows
+        })
+    }
+
+    /// How many rows of `l` are selected and a hash of them, when only those are taken: what an
+    /// outline kept for the layer was made of, besides its rows and queries. The rows themselves,
+    /// as many as the layer's, aren't kept with it.
+    pub(crate) fn selection_key(&self, l: &rustgis_map::Layer) -> Option<(usize, u64)> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        self.selected_only.then(|| {
+            let mut h = DefaultHasher::new();
+            l.selection.hash(&mut h);
+            (l.selection.len(), h.finish())
+        })
+    }
+}
+
+/// The rows, layer, queries, selection when only that is taken ([`Picks::selection_key`]), the
+/// system the rows are in and the outline read last ([`Outline::of`]), kept while the layer's rows
+/// stay the same: the outline is read again only after an edit, a new query or selection, or Define
+/// Projection (which keeps the rows). One that can't be read is kept too, so a block whose `where`
+/// picks nothing isn't looked for again every frame.
+type Kept = (Weak<rustgis_data::Table>, String, [Option<String>; 2], Option<(usize, u64)>, rustgis_data::raster::Crs, Option<Arc<Outline>>);
 static LAST: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
 /// How many outlines [`LAST`] keeps (maps drawn side by side, a layout's frames).
 const KEPT: usize = 4;
 
 /// Gives `each` polygon of `l` that `filter` picks among the rows its definition query keeps (all
-/// of them without one), in row order, as its rings in Web Mercator, until it breaks or `stopped`,
-/// looked at every [`crate::cancel::EVERY_VERTICES`] rows and corners, says so. `None` when the
-/// filter doesn't read, before the rows are looked at.
+/// of them without one), and among the `selected` rows (in order) when given, in row order, as its
+/// rings in Web Mercator, until it breaks or `stopped`, looked at every
+/// [`crate::cancel::EVERY_VERTICES`] rows and corners, says so. `None` when the filter doesn't
+/// read, before the rows are looked at.
 fn picked_polygons(
     l: &rustgis_map::Layer,
     filter: Option<&str>,
+    selected: Option<&[usize]>,
     stopped: impl Fn() -> bool,
     mut each: impl FnMut(Vec<Vec<Coord>>) -> ControlFlow<()>,
 ) -> Option<()> {
@@ -91,7 +133,10 @@ fn picked_polygons(
                 break;
             }
         }
-        if keep.as_ref().is_some_and(|k| !k.get(row).copied().unwrap_or(false)) || !pick.matches(&l.dataset, row, &env) {
+        if keep.as_ref().is_some_and(|k| !k.get(row).copied().unwrap_or(false))
+            || selected.is_some_and(|s| s.binary_search(&row).is_err())
+            || !pick.matches(&l.dataset, row, &env)
+        {
             continue;
         }
         let geometry = ft.geometry();
@@ -300,24 +345,27 @@ impl Rings {
 
 impl Outline {
     /// The outline of the polygons of `layer` on `map` (as [`super::walls_layer`] takes a layer)
-    /// that `filter` picks among the rows its definition query keeps (all of them without one).
-    /// `None` when there is no such layer, the filter doesn't read, it picks no polygon, or the
+    /// that `picks` takes: a filter's, or all of them without one.
+    /// `None` when there is no such layer, the filter doesn't read, no polygon is picked, or the
     /// drawing it is for was stopped, whose page and notices nobody wants.
-    pub fn of(map: &Map, layer: &str, filter: Option<&str>) -> Option<Arc<Outline>> {
+    pub fn of<'a>(map: &Map, layer: &str, picks: impl Into<Picks<'a>>) -> Option<Arc<Outline>> {
+        let picks = picks.into();
         let l = super::walls_layer(map, layer)?;
         // Its places that can't be given in longitude/latitude are counted and said, as a walls
         // layer's are.
         crate::note_held_read(l);
         let rows = l.dataset.features.allocation_key();
         let system = l.dataset.coord_crs();
-        let same = |k: &Kept| k.0.ptr_eq(&rows) && k.1 == l.name && k.2 == l.definition_query && k.3.as_deref() == filter && k.4 == system;
+        let queries = [l.definition_query.clone(), picks.filter.map(str::to_string)];
+        let selection = picks.selection_key(l);
+        let same = |k: &Kept| k.0.ptr_eq(&rows) && k.1 == l.name && k.2 == queries && k.3 == selection && k.4 == system;
         if let Some(o) = LAST.lock().ok().and_then(|last| last.iter().find(|k| same(k)).map(|k| k.5.clone())) {
             return o;
         }
         let mut rings = Rings::default();
         // A drawing's stop alone: a cancelled run says `None` as no polygon, a drawing's is dropped.
         let stopped = crate::cancel::requested;
-        picked_polygons(l, filter, stopped, |polygon| {
+        picked_polygons(l, picks.filter, picks.selected(l).as_deref(), stopped, |polygon| {
             rings.add(polygon, None);
             ControlFlow::Continue(())
         })?;
@@ -331,7 +379,7 @@ impl Outline {
             if last.len() >= KEPT {
                 last.remove(0);
             }
-            last.push((rows, l.name.clone(), l.definition_query.clone(), filter.map(str::to_string), system, o.clone()));
+            last.push((rows, l.name.clone(), queries, selection, system, o.clone()));
         }
         o
     }
@@ -346,7 +394,7 @@ impl Outline {
     /// stopped once `stopped` says so (what it gives is then of the rows before). Kept nowhere.
     pub(crate) fn on_page(
         map: &Map,
-        (layer, filter): (&str, Option<&str>),
+        (layer, picks): (&str, Picks<'_>),
         around: Around,
         gap: f64,
         place: impl Fn(Vec<Coord>) -> Option<Vec<Coord>>,
@@ -354,7 +402,7 @@ impl Outline {
     ) -> Option<Outline> {
         let l = super::walls_layer(map, layer)?;
         let (mut rings, mut unplaced) = (Rings::default(), false);
-        picked_polygons(l, filter, stopped, |polygon| {
+        picked_polygons(l, picks.filter, picks.selected(l).as_deref(), stopped, |polygon| {
             match polygon.into_iter().map(&place).collect::<Option<Vec<_>>>() {
                 Some(polygon) => rings.add(polygon, Some(around)),
                 None => unplaced = true,

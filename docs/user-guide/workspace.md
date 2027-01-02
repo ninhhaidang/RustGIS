@@ -318,6 +318,45 @@ or the first supported variable when those choices are absent. Imported Zarr sto
 one at a time with a 128 MiB download-buffer limit; larger slices must be reduced or opened
 through the desktop data workflow.
 
+### ArcGIS Pro layers and maps
+
+On the **Project › Start** page, choose **ArcGIS Pro Layers…** under **New Project**, or drop
+a `.lyrx` or `.mapx` file to make a new map. Undo removes the map. The command line, Python
+and scripts can run
+`project.importArcgisPro={"path":"places.mapx"}`. With inline JSON or XML (`text`) or
+base64 (`data`), pass `dir` for the folder that holds the data.
+
+The desktop reads local feature data referenced by the document, including shapefiles,
+GeoJSON and named layers in GeoPackages and file geodatabases. Feature classes in a
+feature dataset are opened by their name in the geodatabase. Only open documents
+you trust. The Assistant and MCP cannot approve hidden file reads.
+The browser receives the document through the file picker. It cannot read neighbouring
+files. Unavailable data leaves an empty layer and a notice. On desktop a missing
+file geodatabase is identified by `error.file-not-found` in that layer’s note.
+
+The importer reads feature layers, groups, visibility, transparency, simple symbols,
+unique values and manual breaks. It uses solid fills and strokes and round point markers. RGB, HSV, grey and
+unprofiled CMYK colours retain their opacity. CMYK uses the standard unprofiled
+fallback formula, so printed colours can differ. A layer with no renderer takes the default symbol. Hidden classes and
+the hidden default category use transparent symbols. A notice counts
+each symbol whose original opacity is lost. A class break with an omitted upper bound ends at zero.
+An explicit invalid bound drops that class with a notice. A unique value can come
+from a field or a simple concatenation such as `$feature.city + ", " + $feature.state`.
+A sum of two fields is reported as an unsupported expression.
+A single group's heading is kept over the classes; the headings of several groups are counted.
+Other expressions, marker artwork, labels, pop-ups, tables and raster layers are among
+the details reported in Messages. The returned `notes` give the layer, loss code and count.
+Editor and cache settings and inactive display filters do not generate warnings.
+Column aliases are applied when the field exists. Messages count hidden fields that
+become visible and custom number formats. Lab colours use the ICC D50 white point and colours outside
+sRGB are clipped with a notice. Check the result before saving. The original
+document is never changed.
+
+The reader accepts CIM 2 and 3 documents up to 8 MiB, less when memory is tight.
+It limits nesting to 48 levels, groups to eight levels, layer definitions to 512 and
+structural tokens to 200,000. Split a larger map into layer files. Project archives,
+layouts, style libraries and web maps are outside this command.
+
 ### QGIS projects and styles
 
 A QGIS project (`.qgs`, or a `.qgz` archive) opens as a new map of the current project: **Open**
@@ -1145,7 +1184,9 @@ duplication and nudging have their own [layout shortcuts](layouts.md#layouts).
   map since the last sync and also edited or deleted offline takes the offline version, with a
   warning naming it (Undo reverts the whole sync, restoring the map's version); an offline edit
   to a feature since deleted from the map is dropped, with a warning too. **Conflicts** keeps the
-  version that lost each time, by area, until it is dismissed. **Package for the Field**
+  version that lost each time, by area, until it is dismissed. A warning also names a feature Sync
+  deletes whose row in a [GeoPackage table](data.md#editing-geopackage-tables) holds curves, or parts
+  that weren't loaded: saving the table then deletes the only copy of them. **Package for the Field**
   and **Bring Back** carry an area to a phone and its edits back (see [Field Work](field-work.md)).
   **Feature Cache** prepares
   every layer's geometry for the current projection (Fill, Empty, Cancel, Auto Cache). On the
@@ -1160,30 +1201,38 @@ duplication and nudging have their own [layout shortcuts](layouts.md#layouts).
   each part: the ribbon's tabs and groups, the Quick Access buttons, the open panes and the tab in
   front; the basemap, projection and extent of new maps, and whether RustGIS starts with the sample
   or a blank map; the theme, interface scale, language, worldview, measurement units and
-  [extensions](index.md#extensions). It never holds passwords, connections, plugins, recent files or
-  paths. **Open Setup…**, or dropping the file on the window, uses it until RustGIS closes; a
-  double-click on the file, `rustgis lesson1.rgissetup`, or the web app's
-  [`?setup=<address>`](../installation.md) starts RustGIS with it, on the map it asks for (on macOS,
-  a double-click opens it once RustGIS has started, so the map already there stays). Your own settings
-  aren't changed either way, and the open project is left as it is, but for the sample not yet edited,
-  whose borders follow the worldview. New Map and New Project take the setup's projection and extent
-  too, and a project's own coordinate system comes before them. While it is in use, a setting it
-  names that you change is changed in the setup only; any other is saved as yours. Its name at the
-  end of the tab row opens a menu, which is also **Settings › Setup › Setup in Use**: **Keep as My
-  Default** makes its settings your own (the panes and the tab in front last until RustGIS closes,
-  and the projection and extent are then those of Start-up, used as RustGIS starts), **Show
-  Everything** shows every tab and group until you clear it, which brings back the setup's own
-  choice, without what you hid meanwhile, and **Leave This Setup** goes back to your own settings
-  and panes. Opening another setup leaves the one in use first. What a setup names that this version
-  doesn't have, such as a theme file, is skipped with a notice; a setup made by a newer RustGIS
-  isn't opened, and saving never writes over a file with something this version can't use. Hiding is
-  for clarity, not security: every command still runs, and Command Search finds it, saying when the
-  setup hides its button. The command is `ui.setup={"open": "lesson1.rgissetup"}`, `{"save":
-  "lesson1.rgissetup", "name": "Lesson 1", "parts": ["ribbon", "basemap"]}`, `{"everything": true}`,
-  `{"keep": true}` or `{"leave": true}`; `ui.setup.open`, `ui.setup.save` and `ui.setup.leave` do
-  one of them each. The parts are `ribbon`, `quickAccess`, `panes`, `basemap`, `projection`,
-  `extent`, `start`, `theme`, `scale`, `language`, `worldview`, `units` and `extensions`; without
-  `parts`, all but `scale` (and `start`, while RustGIS starts with a project file).
+  [extensions](index.md#extensions). **Choose the tabs and groups** there picks the setup's ribbon
+  in a tree, a layer's vector and raster groups alike, without changing yours. It never holds
+  passwords, connections, plugins, recent files or paths. **Open Setup…**, or dropping the file on
+  the window, uses it until RustGIS closes; a double-click on the file, `rustgis lesson1.rgissetup`,
+  or the web app's [`?setup=<address>`](../installation.md) starts RustGIS with it, on the map it
+  asks for (on macOS, a double-click opens it once RustGIS has started, so the map already there
+  stays). Your own settings aren't changed either way, and the open project is left as it is, but
+  for the sample not yet edited, whose borders follow the worldview. New Map and New Project take
+  the setup's projection and extent too, and a project's own coordinate system comes before them.
+  While it is in use, a setting it names that you change is changed in the setup only; any other is
+  saved as yours. Its name at the end of the tab row opens a menu, which is also **Settings › Setup
+  › Setup in Use**: **Keep as My Default** makes its settings your own (the panes and the tab in
+  front last until RustGIS closes, and the projection and extent are then those of Start-up, used as
+  RustGIS starts), **Show Everything** shows every tab and group until you clear it, which brings
+  back the setup's own choice, without what you hid meanwhile, and **Leave This Setup** goes back to
+  your own settings and panes. Opening another setup leaves the one in use first. **Built-in
+  Setups** has two to start with: **Explore a Map** (Home and View) and **Make a Map** (Home, Style,
+  Labeling and Publish). **Always Mine** lists what no setup changes once you tick it, such as
+  larger text or your language: the theme, interface scale, language, worldview and units. It counts
+  from the next setup you open. What a setup names that this version doesn't have, such as a theme
+  file, is skipped with a notice; a setup made by a newer RustGIS isn't opened, and saving never
+  writes over a file with something this version can't use. Hiding is for clarity, not security:
+  every command still runs, and Command Search finds it, saying when the setup hides its button. The
+  command is `ui.setup={"open": "lesson1.rgissetup"}`, `{"save": "lesson1.rgissetup", "name":
+  "Lesson 1", "parts": ["ribbon", "basemap"]}`, `{"everything": true}`, `{"keep": true}`, `{"leave":
+  true}`, `{"builtIn": "explore"}` (or `"make"`) or `{"mine": ["scale", "language"]}`. Beside
+  `"save"`, `"tabs": ["Home", "Style"]` and `"groups": {"Style": ["Drawing"]}` name what the saved
+  ribbon shows, instead of what yours does, and with only one of them nothing of the other kind is
+  hidden; `ui.setup.open`, `ui.setup.save` and `ui.setup.leave` do one of them each. The parts are
+  `ribbon`, `quickAccess`, `panes`, `basemap`, `projection`, `extent`, `start`, `theme`, `scale`,
+  `language`, `worldview`, `units` and `extensions`; without `parts`, all but `scale` (and `start`,
+  while RustGIS starts with a project file).
 - **Plugins**: **Plugins › Plugin Manager** installs, updates and removes [plugins](../plugins.md)
   from the registry at [plugins.rustgis.app](https://plugins.rustgis.app) or from a file.
 - **Language**: **Settings › Language** switches the interface among

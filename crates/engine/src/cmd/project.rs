@@ -38,6 +38,9 @@ pub fn commands() -> Vec<C> {
         C::new("project.checkpoints", "List Checkpoints", "Project", crate::checkpoints::list).roles(&[]).effects(crate::policy::Effects::NONE)
             .view()
             .params(r#"{} → [{name, time: milliseconds since 1970 (UTC), bytes: memory it holds beyond the open project}] (the project's checkpoints, oldest first)"#),
+        C::new("project.deleteCheckpoint", "Delete Checkpoint", "Project", crate::checkpoints::delete).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Edits))
+            .view()
+            .params(r#"{"name": string} → {name, deleted, count} (deletes a checkpoint, which can't be undone, and frees the memory only it holds. The project and its Undo steps stay as they are. A name no checkpoint has gives a notice and "deleted": false. An agent can't delete a checkpoint the user took)"#),
         C::new("project.restore", "Restore Checkpoint", "Project", crate::checkpoints::restore).roles(&[]).effects(crate::policy::Effects::NONE)
             .params(r#"{"name": string} → {name, savedSince: [layer name]} (brings the project back to a checkpoint as one Undo step, keeping its file and without saving it. Files written and database edits saved since stay as they are, and the notice names the layers saved to a database or read again since. An agent can't restore a checkpoint the user has changed the project since)"#),
         C::new("tool.set", "Set Map Tool", "Home › Navigate", set_tool).roles(&[]).effects(crate::policy::Effects::NONE)

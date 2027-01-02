@@ -1611,8 +1611,11 @@ fn sized_by_range(read: Vec<(SymbolBy, Option<SizeBy>)>, lines: bool, style: &mu
             style.size_by = Some(Some(one));
             true
         }
-        (Some(SizeBy { field, min, max, min_size, max_size, scaling: SizeScaling::Area }), Some(Renderer::Single(base))) => {
-            style.renderer = Some(Renderer::Proportional { field, base: *base, min_size, max_size, min, max });
+        (
+            Some(SizeBy { field, min, max, min_size, max_size, scaling: SizeScaling::Area, legend_values: _ }),
+            Some(Renderer::Single(base)),
+        ) => {
+            style.renderer = Some(Renderer::Proportional { field, base: *base, min_size, max_size, min, max, legend_values: Vec::new() });
             true
         }
         _ => false,

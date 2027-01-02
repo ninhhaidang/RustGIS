@@ -2,6 +2,20 @@
 // Optional guide-only fields mark inline code in the meaning, add a note before
 // the context or extend the action. Run cargo xtask loss-guide after editing.
 loss_codes! {
+    DroppedCatalogLink => (
+        "dropped.catalog-link",
+        Dropped,
+        "A STAC catalog link was left out because its address was missing or unusable, or the catalog was not allowed to reach it.",
+        "Check the catalog's links. Use short, valid HTTP or HTTPS addresses that the catalog is allowed to reach.",
+        "listing collections, searching a static STAC catalog or browsing a saved STAC connection.",
+    ),
+    DroppedCollection => (
+        "dropped.collection",
+        Dropped,
+        "A collection of a STAC API was left out because it has no id, which a search needs to name it.",
+        "Ask whoever runs the API to give each collection an id: RustGIS can't list one without it.",
+        "listing the collections of a STAC API or browsing a saved STAC connection.",
+    ),
     DroppedLegend => (
         "dropped.legend",
         Dropped,
@@ -280,7 +294,7 @@ loss_codes! {
         Dropped,
         "RustGIS included only part of the data because it is past a size limit.",
         "Use less data at once, such as by filtering or clipping the source first, or keep fewer fields (columns) in it. In Simulation, lower the rate or count, simulate fewer polygons at a time, or split multi-part and thin polygons first.",
-        "reading point-cloud (LAS and LAZ), DXF, GML, KML or photo data, a raster with a very long list of class names, sharing a web map, web layer viewer, web scene or locator, or publishing to GeoLens a layer with more than 500 field aliases, or with an alias or a name longer than 500 characters; opening a project with more layouts than are held; importing a QGIS project or style with label rules past the first 64 (or past 256 read or nested more than 32 deep), diagram categories past the first 16, annotations past the first 100,000, or print layouts or pages past the 200 layouts an import makes; opening a project, or importing a map, layer or style file, with label classes past the 64 a layer holds; opening a project or importing a layout file with more layout elements than are held; importing the maps of a project that holds more than are taken; opening a project, or importing a map, layer or style file, whose label expressions (in the Default class and the named classes that are kept) are longer than 10,000 characters or are written as a list of more than four entries; adding a feature service layer whose server sends only its first features (its record limit) or one page of them, or whose pages reach RustGIS's own limit on rows, linked pages or memory; running Simulation with a field that asks for more than 100,000 points in a polygon, or where its random tries run out, which polygons that fill little of their extent use up fastest.\n\nOpening a project or importing a map, layer, group or style also reports line strokes past the\n16 held in each stack, including class-specific stacks.",
+        "reading point-cloud (LAS and LAZ), DXF, GML, KML or photo data, a raster with a very long list of class names, sharing a web map, web layer viewer, web scene or locator, or publishing to GeoLens a layer with more than 500 field aliases, or with an alias or a name longer than 500 characters; opening a project with more layouts than are held; importing a QGIS project or style with label rules past the first 64 (or past 256 read or nested more than 32 deep), diagram categories past the first 16, annotations past the first 100,000, or print layouts or pages past the 200 layouts an import makes; opening a project, or importing a map, layer or style file, with label classes past the 64 a layer holds; opening a project or importing a layout file with more layout elements than are held; importing the maps of a project that holds more than are taken; opening a project, or importing a map, layer or style file, whose label expressions (in the Default class and the named classes that are kept) are longer than 10,000 characters or are written as a list of more than four entries; listing more than 2,000 collections of a STAC API or links of a static STAC catalog (500 of either in a saved connection), or those of an API whose server sends only the first page of its list; adding a feature service layer whose server sends only its first features (its record limit) or one page of them, or whose pages reach RustGIS's own limit on rows, linked pages or memory; running Simulation with a field that asks for more than 100,000 points in a polygon, or where its random tries run out, which polygons that fill little of their extent use up fastest.\n\nOpening a project or importing a map, layer, group or style also reports line strokes past the\n16 held in each stack, including class-specific stacks, and values chosen for a legend of sizes past the\n6 it draws (they stay in the file).",
         extra: "\n\nFor a label expression dropped while opening a project, or importing a map, layer or style file, shorten it to\n10,000 characters or fewer, or cut its list to at most four entries. One way is to split it across label classes\nwhose clauses take different features; hide the Default class or give it a clause too, since it otherwise takes\nevery feature.",
     ),
     DroppedGlyph => (
@@ -396,10 +410,59 @@ loss_codes! {
         "To draw one, set the layer's Shadow or Glow in RustGIS (its Effects); for an effect RustGIS has none of, change the source style to a drop shadow or an outer glow on its renderer.",
         "importing a QGIS project or style with draw effects (`.qgs`, `.qgz`, `.qml`).",
     ),
+    DroppedArcgisSetting => (
+        "dropped.arcgis-setting",
+        Dropped,
+        "Unsupported properties or objects were left out of the ArcGIS Pro import.",
+        "Check the named item in the source document and simplify it before importing again.",
+        "opening an ArcGIS Pro layer or map file with `project.importArcgisPro`.",
+    ),
+    DroppedArcgisLayer => (
+        "dropped.arcgis-layer",
+        Dropped,
+        "Unsupported layers or data connections were left out of the ArcGIS Pro import.",
+        "Check the named item in the source document and simplify it before importing again.",
+        "opening an ArcGIS Pro layer or map file with `project.importArcgisPro`.",
+    ),
+    DroppedArcgisPopup => (
+        "dropped.arcgis-popup",
+        Dropped,
+        "Layer pop-ups were left out of the ArcGIS Pro import.",
+        "Check the named item in the source document and simplify it before importing again.",
+        "opening an ArcGIS Pro layer or map file with `project.importArcgisPro`.",
+    ),
+    DroppedArcgisExpression => (
+        "dropped.arcgis-expression",
+        Dropped,
+        "Expressions outside the supported field and concatenation syntax were left out of the ArcGIS Pro import.",
+        "Check the named item in the source document and simplify it before importing again.",
+        "opening an ArcGIS Pro layer or map file with `project.importArcgisPro`.",
+    ),
+    DroppedArcgisSymbol => (
+        "dropped.arcgis-symbol",
+        Dropped,
+        "Unsupported symbols or drawing settings were left out of the ArcGIS Pro import.",
+        "Check the named item in the source document and simplify it before importing again.",
+        "opening an ArcGIS Pro layer or map file with `project.importArcgisPro`.",
+    ),
+    ApproximatedArcgisSymbol => (
+        "approximated.arcgis-symbol",
+        Approximated,
+        "The ArcGIS Pro symbol was drawn with the nearest available shape, size or colour.",
+        "Check the layer in Symbology and adjust its appearance.",
+        "opening an ArcGIS Pro layer or map file with `project.importArcgisPro`.",
+    ),
+    ApproximatedArcgisSetting => (
+        "approximated.arcgis-setting",
+        Approximated,
+        "An ArcGIS Pro map or layer setting was adjusted during import, such as transparency outside the supported range.",
+        "Compare the named layer with the source map and adjust its appearance if needed.",
+        "opening an ArcGIS Pro layer or map file with `project.importArcgisPro`.",
+    ),
     DroppedQgisExport => (
         "dropped.qgis-export",
         Dropped,
-        "A layer's look was exported as a QGIS style (.qml) without part of it: settings a style written by RustGIS doesn't hold yet (label callouts, other places tried round a point and every label drawn where they crowd, labels moved by hand, which QGIS keeps beside its style, classes of an empty value, diagrams, colours, outline widths and angles from expressions (and a field's angle under one) on a marker of several marks, colours and widths from expressions (widths by a field's range of values too) on a line of several strokes or a polygon of several fills, sizes from fields or expressions on marks of no size or of a symbol of no size, and masks), that a QGIS style doesn't hold (definition queries, which QGIS keeps on the layer as its filter rather than in its style, time windows, and the heading over a layer's classes in the Layers pane), that QGIS has no setting for (hexagon and square bins, display filters, draw priority, an extrusion's base and its walls facing away, labels' viewing distances, two lines or smaller sizes tried where a label doesn't fit, an order by expression, room kept round a label, duplicates left out, crowded labels moved apart, labels curved along or turned square to another layer's lines, names fitted to their lines, and other places tried along a line or inside a polygon), that a QGIS style can't keep undrawn (Merge features or Fill outside polygons, a heat map, clusters or displacement on a layer that isn't of points, clusters or displacement under a heat map, or an extrusion on a layer that isn't of polygons, or sizes, fill colours and angles from fields or expressions on layers RustGIS doesn't draw them on, each kept but not drawn), or that a QGIS renderer can't hold (an extrusion of a layer with classes or proportional symbols, in degrees, or of a height QGIS's 2.5D renderer can't take, written flat, and the point symbols kept under a heat map).",
+        "A layer's look was exported as a QGIS style (.qml) without part of it: settings a style written by RustGIS doesn't hold yet (label callouts, other places tried round a point and every label drawn where they crowd, labels moved by hand, which QGIS keeps beside its style, classes of an empty value, diagrams, colours, outline widths and angles from expressions (and a field's angle under one) on a marker of several marks, colours and widths from expressions (widths by a field's range of values too) on a line of several strokes or a polygon of several fills, sizes from fields or expressions on marks of no size or of a symbol of no size, and masks), that a QGIS style doesn't hold (definition queries, which QGIS keeps on the layer as its filter rather than in its style, time windows, and the heading over a layer's classes in the Layers pane), that QGIS has no setting for (hexagon and square bins, display filters, draw priority, an extrusion's base and its walls facing away, labels' viewing distances, two lines or smaller sizes tried where a label doesn't fit, an order by expression, room kept round a label, duplicates left out, crowded labels moved apart, labels curved along or turned square to another layer's lines, names fitted to their lines, labels that slide along their lines when dragged, and other places tried along a line or inside a polygon), that a QGIS style can't keep undrawn (Merge features or Fill outside polygons, a heat map, clusters or displacement on a layer that isn't of points, clusters or displacement under a heat map, or an extrusion on a layer that isn't of polygons, or sizes, fill colours and angles from fields or expressions on layers RustGIS doesn't draw them on, each kept but not drawn), or that a QGIS renderer can't hold (an extrusion of a layer with classes or proportional symbols, in degrees, or of a height QGIS's 2.5D renderer can't take, written flat, and the point symbols kept under a heat map).",
         "Set what was left out again in QGIS after loading the style, or keep the layer's own look in a RustGIS project, which holds all of it.",
         "exporting a layer's style as a QGIS style (**Export QGIS Style…** in the Symbology pane, `style.exportQgis`).",
         code: [".qml"],
@@ -424,6 +487,13 @@ loss_codes! {
         "A Shaded Relief's tones (its shadow, flat-ground and highlight colors), its color ramp or its colored light were left out because another way of coloring the relief replaced them: tones replace a color ramp or a colored light, a color ramp or a light color replaces the tones, as a relief takes one of them, and another Symbology type than Shaded Relief replaces the tones with its own colors.",
         "Set the one that was left out again, keeping only tones or a color ramp and colored light on the layer (Undo brings back what the layer held before the command); for a preset's tones, make the relief grey (`\"grey\": true` on `raster.symbology`) and apply the preset again.",
         "giving a toned relief a color ramp or a light color (`raster.symbology`, or a color scheme with `layer.ramp`), giving tones to a relief that has a ramp or colored light (`raster.symbology`), choosing another Symbology type for a toned relief (`raster.symbology`), or applying a relief preset that holds tones to a layer with a color ramp (`raster.reliefPreset`), which leaves the tones out.",
+    ),
+    DroppedColorStops => (
+        "dropped.color-stops",
+        Dropped,
+        "A raster layer's colors at fixed values (its stops) were removed because another way of coloring it replaced them: another band, whose values they weren't set for, a color ramp, a grey or toned relief, another Symbology type, a band combination or the stops a relief preset holds.",
+        "Set the stops again on the band they are for (`\"stops\"` on `raster.symbology`), or Undo.",
+        "choosing a color scheme (`layer.ramp`), another band, ramp, tones or Symbology type (`raster.symbology`), a band combination (`raster.bands`) or a relief preset saved with stops of its own (`raster.reliefPreset`) for a layer drawn with `\"stops\"`.",
     ),
     DroppedLegendSetting => (
         "dropped.legend-setting",
@@ -513,9 +583,9 @@ loss_codes! {
     DroppedColorTable => (
         "dropped.color-table",
         Dropped,
-        "A raster's colour table was not kept: its colour indexes were resampled as grey values, or written to a plain GeoTIFF, which holds a table only when it is written from band 1 alone of an 8-bit raster whose values and no-data value are all whole numbers from 0 to 255, so the result is drawn in greys, not in the table's colours.",
-        "Draw the result with a colour ramp or classes; where the table's colours must be kept at a coarser size, export the map at a lower resolution instead of resampling the raster.",
-        "a resample by a factor (`raster.process` with the `resample` operation) of a\nraster with a colour table, held or read in place from its file, and an export of one to a plain\nGeoTIFF (`share.exportRaster`).",
+        "A raster's colour table was not kept: its colour indexes were resampled as grey values, or written to a plain GeoTIFF, which holds a table only when it is written from band 1 alone of an 8-bit raster whose values and no-data value are all whole numbers from 0 to 255, so the result is drawn in greys, not in the table's colours. Or rasters joined in a mosaic have different tables: a value two of them hold in different colours is drawn in the earlier one's, and no table is kept when the first raster has none.",
+        "Draw the result with a colour ramp or classes; where the table's colours must be kept at a coarser size, export the map at a lower resolution instead of resampling the raster. For a mosaic, give the rasters the same values for the same classes first, and list one with a colour table first.",
+        "a resample by a factor (`raster.process` with the `resample` operation) of a\nraster with a colour table, held or read in place from its file, and an export of one to a plain\nGeoTIFF (`share.exportRaster`). Also Mosaic Rasters (`raster.mosaic`) of rasters whose colour tables\ndisagree.",
     ),
     DroppedClassNames => (
         "dropped.class-names",
@@ -606,16 +676,16 @@ loss_codes! {
     DroppedLayer => (
         "dropped.layer",
         Dropped,
-        "A layer or a basemap was left out of a map published to a server, because the server can't show it, doesn't host its tiles or has no matching basemap.",
-        "Publish the layer's data on its own, add the tiles to the map on the server, or pick a basemap the server offers there.",
-        "publishing a map to GeoLens (`share.analyzeGeoLens` and\n`share.publishGeoLens` with `\"target\": \"webMap\"`) when it has a graphics layer, a raster whose data\ncan't be read, a web tile layer, a layer with no features, or a basemap the server doesn't offer. The notice\nnames up to ten omitted parts. The command result's `loss` field lists them all.",
+        "A layer or a basemap was left out of a map published to a server, because the server can't show it, doesn't host its tiles or has no matching basemap; or a layer asked for by name couldn't be drawn in an exported picture, wholly transparent, outside its scale or zoom range there, off its date or with data that can't be read.",
+        "Publish the layer's data on its own, add the tiles to the map on the server, or pick a basemap the server offers there. For a picture, lower the layer's transparency, widen its scale or zoom range, export the picture larger, or repair or replace its file.",
+        "publishing a map to GeoLens (`share.analyzeGeoLens` and\n`share.publishGeoLens` with `\"target\": \"webMap\"`) when it has a graphics layer, a raster whose data\ncan't be read, a web tile layer, a layer with no features, or a basemap the server doesn't offer. The notice\nnames up to ten omitted parts. The command result's `loss` field lists them all. Also exporting a block diagram\n(`map.exportBlock`) with a layer in `\"layers\"` that the texture can't draw.",
     ),
     DroppedTable => (
         "dropped.table",
         Dropped,
-        "Tables or views of a database file were left out because they have no geometry column.",
-        "Join the table to one with a geometry column in an SQL query (`layer.addSql`), or export it to CSV and add that as a table.",
-        "adding a whole DuckDB database that also has tables or views without a geometry column.",
+        "Tables or views of a database were left out because they have no geometry column.",
+        "Export the table to CSV and add that as a table. In a DuckDB file or a PostGIS database, an SQL query (`layer.addSql`) can also join it to one with a geometry column.",
+        "adding a whole DuckDB file, or a whole PostGIS, MySQL, MariaDB or SQL Server database, that also has tables or views without a geometry column.",
     ),
     DroppedTableLimit => (
         "dropped.table-limit",
@@ -657,7 +727,7 @@ loss_codes! {
         Changed,
         "Text, or a list a file gave, was cut short to fit a format or a limit.",
         "Shorten the text, name or list in the source; on export, to what the format holds (254 bytes for a Shapefile; nothing past a NUL character), or write to a format without the limit, such as GeoPackage.",
-        "exporting to Shapefile (254 bytes per value); labels and annotations; reading raster band or class names; Paste Layers and Add Layer File; opening a project or importing a layout file with texts or lists in a layout past their limits; opening a project, or importing a map, layer or style file, with label class names longer than a class name holds; exporting a layout or report with a legend that lists more than fits its box.",
+        "exporting to Shapefile (254 bytes per value); labels and annotations; reading raster band or class names; Paste Layers and Add Layer File; opening a project or importing a layout file with texts or lists in a layout past their limits; opening a project, or importing a map, layer or style file, with label class names longer than a class name holds; exporting a layout or report with a legend that lists more than fits its box; reading a legend's class details (`classDetails`) from fields whose values are past a code's, title's or text's limit.",
         extra: " Make a legend's box larger, or give the legend a fit.",
     ),
     ChangedBody => (
@@ -686,7 +756,7 @@ loss_codes! {
         Changed,
         "A number or time was rounded to what the format or the field holds.",
         "Keep the source file where finer values matter, or write to a format that holds them (times finer than the format keeps, numbers past a dBase field's precision, or whole numbers past 2^53 in a decimal field).",
-        "exporting to Shapefile or GeoPackage; reading spreadsheets or File Geodatabases; Calculate Field and table statistics; full-resolution surface elevation samples converted to f32; a tool or raster function that reads a raster file read in place again from its file, whose values were rounded to 32-bit floats as they were read; Mosaic Rasters (`raster.mosaic`) with an `operator` other than `first`, of rasters of an integer type.",
+        "exporting to Shapefile or GeoPackage, or to an Excel file with places (`\"xy\"`) nearer to 0° than Excel can tell; reading spreadsheets or File Geodatabases; Calculate Field and table statistics; full-resolution surface elevation samples converted to f32; a tool or raster function that reads a raster file read in place again from its file, whose values were rounded to 32-bit floats as they were read; Mosaic Rasters (`raster.mosaic`) with an `operator` other than `first`, of rasters of an integer type.",
     ),
     ChangedAlphaScale => (
         "changed.alpha-scale",
@@ -889,7 +959,7 @@ loss_codes! {
         Approximated,
         "Curves, circles, rotated boxes or edges that follow the Earth's curve were read, drawn or written as straight segments.",
         "Keep the source file where exact curves matter: RustGIS draws curves as straight segments.",
-        "reading GML or File Geodatabase data, or a GeoParquet file with curved edges; the Buffer tool; exporting circles and rotated boxes drawn in the session.",
+        "reading GML, File Geodatabase, GeoPackage or FlatGeobuf data, a WKT column of delimited text or a workbook, or a GeoParquet file with curved edges; the Buffer tool; exporting circles and rotated boxes drawn in the session.",
     ),
     ApproximatedMultipatch => (
         "approximated.multipatch",
@@ -903,7 +973,7 @@ loss_codes! {
         Approximated,
         "A raster's overview values were used instead of full-resolution samples, including for a georeference or projection warp.",
         "Run Spectral Analysis directly in the app, through the Assistant or MCP, for full-resolution in-place points or zones. For a script overview fallback, undo the script when appropriate or remove the affected features before recreating them with the feature-creation command separately in the app. Move that command out of the script before future runs to read original elevation pixels before the edit lands. For a reduced raster that cannot be read in place, load the whole raster before assigning heights when full-resolution values matter. Before georeferencing or projecting, load the full-resolution raster when full-resolution values matter.",
-        "exporting a raster held as an overview whose file isn't read again (a web address's, or a format other than GeoTIFF); georeferencing or projecting a raster from a held overview; reading spectral zones or surface elevations from a reduced raster, or spectral points from a held overview; an elevation profile (`profile.*`) of a raster read in place, read in the app's window from the overview the layer holds; a line of sight (`analysis.lineOfSight`) of a raster read in place, where the app couldn't read its file first (a desktop script's line, the Assistant, or an agent attached to the app); either one where the raster's file isn't there now, or where the line crosses 180° or lies at or past a world raster's edge, read from the overview the layer holds, or read from a coarser level of the file when the part under the line is more than a run holds. Standalone in-place spectral point and zone reads, and feature creation with an in-place elevation surface, use full-resolution values. Synchronous browser scripts and desktop script lines beyond the prepared prefix can still sample a held overview and report this loss.",
+        "exporting a raster held as an overview whose file isn't read again (a web address's, or a format other than GeoTIFF); exporting a block diagram with a `\"cell\"` (`map.exportBlock`) over such a DEM, or one whose file isn't there now; georeferencing or projecting a raster from a held overview; reading spectral zones or surface elevations from a reduced raster, or spectral points from a held overview; an elevation profile (`profile.*`) of a raster read in place, read in the app's window from the overview the layer holds; a line of sight (`analysis.lineOfSight`) of a raster read in place, where the app couldn't read its file first (a desktop script's line, the Assistant, or an agent attached to the app); either one where the raster's file isn't there now, or where the line crosses 180° or lies at or past a world raster's edge, read from the overview the layer holds, or read from a coarser level of the file when the part under the line is more than a run holds. Standalone in-place spectral point and zone reads, and feature creation with an in-place elevation surface, use full-resolution values. Synchronous browser scripts and desktop script lines beyond the prepared prefix can still sample a held overview and report this loss.",
         extra: " To read the raster's file, run a profile through `rustgis-cli mcp` (not attached to the app) or a script outside the app, and a line of sight there or from the Workflows pane. A profile over a part too large can be read as shorter lines. A line of sight can't be split, which moves its observer or target; a viewshed from the same observer (`analysis.viewshed`) can check a target on the ground, but it can read a coarser level of a large file too, where it can miss ground narrower than a cell of that level, and it doesn't cross the east–west edge of a raster round the whole Earth.",
     ),
     ApproximatedFeatureSample => (
@@ -912,6 +982,13 @@ loss_codes! {
         "The map drew a sample of the features in view.",
         "Zoom in to see all features.",
         "drawing a layer with more features in view than the map can draw.",
+    ),
+    ApproximatedFirstFeature => (
+        "approximated.first-feature",
+        Approximated,
+        "One value was taken for a group of features that have several: the first one's.",
+        "Filter the layer so that the feature meant is the first, make the group's values agree, or give the value yourself, class by class for a legend's `classDetails`.",
+        "reading a legend's class details (`classDetails`) from fields, for a class whose features have different codes, titles or texts.",
     ),
     ApproximatedGrouping => (
         "approximated.grouping",
@@ -979,9 +1056,9 @@ loss_codes! {
     ApproximatedResolution => (
         "approximated.resolution",
         Approximated,
-        "A page, or a map frame on it, was drawn at a lower resolution than asked, because a page holds at most 12,000 pixels a side and 100 million pixels in all (25 million in the browser), and a map, on its own or in a frame, at most 8,192 a side.",
-        "Export a smaller page to keep the resolution asked. You can also ask for the dpi the notice gives when it is at least the lowest the command takes (36 dpi for a layout, 48 for a presentation, 72 for a report); a lower request is raised to that, so the notice comes back.",
-        "exporting a layout (`layout.export`, Export Layout, Print), a report (`report.export`) or a presentation (`presentation.export`), or viewing a layout for the Assistant, when its page at the dpi asked would pass those limits (an A2 page at 300 dpi in the browser), or a map frame on it would (one that fills an A3 page at 600 dpi, or an A1 page at 300 dpi); or a PDF of the map (`share.exportMap` to a `.pdf`, Print Map) of a view wider or taller than about 2,620 points at 300 dpi, or a PNG or GeoTIFF of one exported with `\"fit\": true`. A PNG is drawn at the lower dpi; in a PDF or SVG, its pictures and the detail of its vectors are. When only a map frame passes them, that frame is drawn at the lower dpi and the rest of the page as asked.",
+        "A page, or a map frame on it, was drawn at a lower resolution than asked, because a page holds at most 12,000 pixels a side and 100 million pixels in all (25 million in the browser), and a map, on its own or in a frame, at most 8,192 a side; or a block model's ground was laid out at a coarser spacing than asked, because it holds at most 4 million points, fewer where memory is short, or at a finer one than the elevation tiles read give heights for.",
+        "Export a smaller page, or a smaller block, to keep the resolution asked. You can also ask for the dpi the notice gives when it is at least the lowest the command takes (36 dpi for a layout, 48 for a presentation, 72 for a report); a lower request is raised to that, so the notice comes back. For a block model finer than its elevation tiles, a smaller block doesn't help: give a `\"cell\"` no smaller than the size the notice says, or use a finer DEM layer as the terrain.",
+        "exporting a layout (`layout.export`, Export Layout, Print), a report (`report.export`) or a presentation (`presentation.export`), or viewing a layout for the Assistant, when its page at the dpi asked would pass those limits (an A2 page at 300 dpi in the browser), or a map frame on it would (one that fills an A3 page at 600 dpi, or an A1 page at 300 dpi); or a PDF of the map (`share.exportMap` to a `.pdf`, Print Map) of a view wider or taller than about 2,620 points at 300 dpi, or a PNG or GeoTIFF of one exported with `\"fit\": true`; or a block diagram with a `\"cell\"` (`map.exportBlock`) finer than 4 million points over the block allow, whose notice gives the spacing used, or finer than the pixels of elevation tiles at zoom 15, the deepest read, whose notice gives their size. A PNG is drawn at the lower dpi; in a PDF or SVG, its pictures and the detail of its vectors are. When only a map frame passes them, that frame is drawn at the lower dpi and the rest of the page as asked.",
     ),
     ApproximatedScanTurn => (
         "approximated.scan-turn",
@@ -1004,12 +1081,19 @@ loss_codes! {
         "Crop the file to the part you need, add it, and place the control points on it again; a computer with more free memory keeps more of its resolution.",
         "`raster.georeference` with a `transform` and no `cellSize` (the Georeference section's Apply and Generate Result), and opening a project whose fitted scan was saved with no `cellSize`, when the warped picture would pass the limit for one raster. The limit follows the computer's free memory, counting what a warp still under way holds. The notice gives the grid and how much wider its cells are.",
     ),
+    ApproximatedBlockGround => (
+        "approximated.block-ground",
+        Approximated,
+        "Part of a block model's ground stands at 0 m, or at a coarser tile's height, because no height was read for it.",
+        "Keep the block's box inside the DEM, or fill the DEM's gaps first. Where elevation tiles were still on their way, export again once the map has drawn them. Where tiles couldn't be read, check the terrain's tile address and that its server has tiles there, wait for the tile cache's retry delay (60 seconds, or the delay the server asked for), then export again.",
+        "exporting a block diagram (`map.exportBlock`) whose box reaches past the DEM or over its no-data cells, where the notice gives how many of the ground's points have no height (a point in a lake with a level of its own has one); or over elevation tiles still on their way after the minute the export waits for them, or that couldn't be read, with no coarser one to stand in.",
+    ),
     ApproximatedTerrainTiles => (
         "approximated.terrain-tiles",
         Approximated,
-        "A 3D terrain's elevation tiles couldn't be read, with no coarser tile to stand in for them, so the ground they cover has no known height and was drawn at 0 m. A lake with a level of its own keeps it.",
+        "A 3D terrain's elevation tiles couldn't be read, with no coarser tile to stand in for them, so the ground they cover has no known height and was drawn at 0 m. A lake with a level of its own keeps it. In a block model with a `\"cell\"`, tiles that a coarser one stands in for are counted too.",
         "Check the terrain's tile address and that its server has tiles there, then draw or export again. A map view says this once a project, with the count of the first view that had failures; an export says it again for its own. A tile that failed is not asked for again at once: after fixing the server, wait for the tile cache's retry delay (60 seconds, or the delay the server asked for) before drawing again.",
-        "a tilted view, export or layout map frame with 3D terrain on elevation tiles (`map.terrain` with `\"tiles\"`), when a tile its drawn ground reads heights from fails (a server that errors or has none there). A tile still on its way, or one with a coarser tile read to stand in, isn't counted. The notice gives how many tiles.",
+        "a tilted view, export or layout map frame with 3D terrain on elevation tiles (`map.terrain` with `\"tiles\"`), when a tile its drawn ground reads heights from fails (a server that errors or has none there). A tile still on its way, or one with a coarser tile read to stand in, isn't counted; or a block diagram exported with a `\"cell\"` (`map.exportBlock`) over elevation tiles, when a tile at the zoom its spacing needs fails, a coarser one standing in or not. The notice gives how many tiles.",
     ),
     ApproximatedNoDataGap => (
         "approximated.nodata-gap",

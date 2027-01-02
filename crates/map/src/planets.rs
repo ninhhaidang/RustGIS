@@ -1,5 +1,5 @@
 //! Basemaps of the other celestial bodies (#223): Web Mercator raster tiles of the Moon, Mars,
-//! Mercury, Venus, the Galilean moons, Titan, Pluto and Charon, from OpenPlanetaryMap and USGS
+//! Mercury, Venus, the Galilean moons, Titan, Pluto and Charon, from OpenPlanetaryMap, NASA Solar System Treks and USGS
 //! Astrogeology. The body switcher puts one under a map when it moves the map to its body.
 //!
 //! Where they come from:
@@ -7,6 +7,7 @@
 //! - OpenPlanetaryMap's single-layer mosaics sit in S3 buckets that send no CORS headers, which the
 //!   browser build can't read, so they go through the opengeos tile service (`tiles.geolibre.app`,
 //!   shared with GeoLibre), which adds them and caches the tiles at the edge. They are TMS.
+//! - NASA Solar System Treks serves the lunar WAC mosaic directly as geographic WMTS tiles.
 //! - USGS Astrogeology serves the other bodies as WMS in equirectangular lon/lat only, with CORS
 //!   headers; each map tile is one GetMap picture in EPSG:4326 warped to Web Mercator
 //!   (`rustgis_data::ogc::warp`), as a WMS layer offered only in lon/lat is.
@@ -79,8 +80,27 @@ macro_rules! usgs {
     };
 }
 
+/// NASA Solar System Treks' global LRO WAC WMTS, expressed in angular degrees for the existing
+/// geographic warp path. Its advertised IAU lunar CRS has the same longitude/latitude grid, but
+/// is not in the CRS table RustGIS can transform. The nine 256 px matrices span 2 × 1 tiles at
+/// level 0, doubling each level through the service's level 8. On the Earth-sized Web Mercator
+/// tile grid, that finest matrix aligns with map zoom 9.
+const MOON_LRO_WAC: &str = concat!(
+    "https://trek.nasa.gov/tiles/Moon/EQ/LRO_WAC_Mosaic_Global_303ppd_v02/1.0.0/default/default028mm/{nm}/{nrow}/{ncol}.jpg",
+    "#rustgis-warp={z}/{x}/{y};crs=4326;in=-180,-90,180,90;tiles=",
+    "0|-180|90|0.703125|256|256|2|1~",
+    "1|-180|90|0.3515625|256|256|4|2~",
+    "2|-180|90|0.17578125|256|256|8|4~",
+    "3|-180|90|0.087890625|256|256|16|8~",
+    "4|-180|90|0.0439453125|256|256|32|16~",
+    "5|-180|90|0.02197265625|256|256|64|32~",
+    "6|-180|90|0.010986328125|256|256|128|64~",
+    "7|-180|90|0.0054931640625|256|256|256|128~",
+    "8|-180|90|0.00274658203125|256|256|512|256",
+);
+
 /// Every planetary basemap, grouped by body; a body's first is the one the switcher picks.
-pub const BASEMAPS: [PlanetBasemap; 20] = [
+pub const BASEMAPS: [PlanetBasemap; 21] = [
     // The Moon.
     served!("moon-hillshaded-albedo", "moon", "Hillshaded Albedo", true, 6, "NASA / LOLA / USGS · OpenPlanetaryMap"),
     PlanetBasemap {
@@ -91,6 +111,15 @@ pub const BASEMAPS: [PlanetBasemap; 20] = [
         tms: false,
         max_zoom: 6,
         attribution: "OpenPlanetaryMap",
+    },
+    PlanetBasemap {
+        id: "planet-moon-lro-wac-global",
+        body: "moon",
+        name: "LRO WAC Global Mosaic",
+        url: MOON_LRO_WAC,
+        tms: false,
+        max_zoom: 9,
+        attribution: "NASA/GSFC/Intuitive Machines",
     },
     // Mars.
     served!("mars-viking-mdim21", "mars", "Viking MDIM2.1", true, 7, "NASA / Viking / USGS · OpenPlanetaryMap"),
@@ -178,5 +207,45 @@ mod tests {
         assert_eq!(basemap("mars-hillshade").map(|b| b.body), Some("mars"));
         assert_eq!(basemaps_of("moon").next().map(|b| b.id), Some("planet-moon-hillshaded-albedo"));
         assert!(basemap("planet-titan-cassini").is_some() && basemap("usgs-imagery").is_none());
+    }
+
+    #[test]
+    fn moon_lro_wac_warps_its_top_origin_wmts_tiles() {
+        let Some(source) = basemap("moon-lro-wac-global") else { panic!("LRO WAC basemap missing") };
+        assert_eq!((source.body, source.max_zoom, source.tms), ("moon", 9, false));
+        assert_eq!(source.attribution, "NASA/GSFC/Intuitive Machines");
+
+        let address = source.url.replace("{z}/{x}/{y}", "0/0/0");
+        let Some((base, _, warp)) = Warp::parse(&address) else { panic!("LRO WAC warp address didn't parse") };
+        assert_eq!(
+            base,
+            "https://trek.nasa.gov/tiles/Moon/EQ/LRO_WAC_Mosaic_Global_303ppd_v02/1.0.0/default/default028mm/{nm}/{nrow}/{ncol}.jpg"
+        );
+        assert_eq!(warp.epsg, 4326);
+        assert_eq!(warp.area, Some([-180.0, -90.0, 180.0, 90.0]));
+        let Grid::Tiles(matrices) = &warp.grid else { panic!("LRO WAC isn't a tiled WMTS grid") };
+        assert_eq!(matrices.len(), 9);
+        for (z, matrix) in matrices.iter().enumerate() {
+            let side = 1u32 << z;
+            assert_eq!(matrix.id, z.to_string());
+            assert_eq!((matrix.left, matrix.top), (-180.0, 90.0));
+            assert_eq!((matrix.tile_w, matrix.tile_h, matrix.cols, matrix.rows), (256, 256, 2 * side, side));
+            assert_eq!(matrix.cell, 360.0 / f64::from(512 * side));
+        }
+
+        let transformer = rustgis_data::ogc::warp::transformer(u32::from(warp.epsg)).unwrap();
+        let half = std::f64::consts::PI * 6_378_137.0;
+        let world = warp.plan(base, [-half, -half, half, half], 256, &transformer);
+        assert!(world.parts.iter().any(|p| p.url.ends_with("/0/0/0.jpg") && p.tile == Some((0, 0))), "{:?}", world.parts);
+        assert!(world.parts.iter().any(|p| p.url.ends_with("/0/0/1.jpg") && p.tile == Some((1, 0))), "{:?}", world.parts);
+
+        let address = source.url.replace("{z}/{x}/{y}", "9/256/255");
+        let Some((base, _, warp)) = Warp::parse(&address) else { panic!("LRO WAC zoom 9 address didn't parse") };
+        let map_span = 2.0 * half / 512.0;
+        let west = -half + 256.0 * map_span;
+        let north = half - 255.0 * map_span;
+        let equator = warp.plan(base, [west, north - map_span, west + map_span, north], 256, &transformer);
+        assert_eq!(equator.matrix.as_ref().map(|m| m.id.as_str()), Some("8"));
+        assert!(equator.parts.iter().any(|p| p.url.ends_with("/8/127/256.jpg") && p.tile == Some((256, 127))), "{:?}", equator.parts);
     }
 }

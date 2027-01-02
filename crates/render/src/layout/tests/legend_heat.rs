@@ -1,4 +1,4 @@
-//! A heat map's colour bar in its legend row (#5082).
+//! The colour bar of a heat map (#5082) or of bins in its legend row.
 
 use super::*;
 use rustgis_map::Ramp;
@@ -21,6 +21,15 @@ fn heat_points(heat: HeatMap) -> Map {
         let symbol = rustgis_map::Symbol { fill: RED, stroke: RED, ..rustgis_map::Symbol::default_for(GeometryType::Point, 0) };
         l.renderer = rustgis_map::Renderer::Single(symbol);
         l.aggregation = Some(Aggregation { heat: Some(heat), ..Aggregation::bins(true, 24.0) });
+    }
+    map
+}
+
+/// A map of one point layer in a red symbol, drawn as bins.
+fn binned_points(hexagons: bool) -> Map {
+    let mut map = heat_points(HeatMap::default());
+    if let Some(l) = map.layers.last_mut() {
+        l.aggregation = Some(Aggregation::bins(hexagons, 24.0));
     }
     map
 }
@@ -77,6 +86,47 @@ fn a_heat_mapped_layers_legend_is_its_ramp_high_at_the_top() {
     }
 }
 
+/// Bins list the colours the map fills them with, not the symbol it doesn't draw (#6402).
+#[test]
+fn a_binned_layers_legend_is_the_colours_of_its_bins() {
+    // As drawn on the white page: the bins let some of it through.
+    let on_white = |t: f64| {
+        let c = rustgis_map::effects::bin_colour(t);
+        let mix = |v: u8| ((f64::from(v) * f64::from(c.a()) + 255.0 * (255.0 - f64::from(c.a()))) / 255.0).round() as u8;
+        Rgba::rgb(mix(c.r()), mix(c.g()), mix(c.b()))
+    };
+    for hexagons in [true, false] {
+        let map = binned_points(hexagons);
+        for record in [false, true] {
+            let pm = drawn(&map, record);
+            assert_eq!(rows_of(&pm, RED), None, "the point symbol isn't drawn, recorded {record}");
+            let (Some(high), Some(low)) = (rows_of(&pm, on_white(1.0)), rows_of(&pm, on_white(0.0))) else {
+                panic!("both ends of the bar are drawn, recorded {record}");
+            };
+            assert!(high.1 < low.0, "the most points above the fewest, recorded {record}: {high:?} {low:?}");
+        }
+        assert_eq!(class_row_labels(&map.layers[0]), Vec::<String>::new());
+        assert!(class_row_symbols(&map.layers[0]).is_empty());
+    }
+    // Clusters and displaced points draw the symbol, which the legend keeps.
+    let bins = Aggregation::bins(true, 24.0);
+    for drawn_as in [
+        Aggregation { cluster: Some(rustgis_map::effects::Cluster::default()), ..bins.clone() },
+        Aggregation { displacement: Some(rustgis_map::effects::Displacement::default()), ..bins.clone() },
+    ] {
+        let mut map = heat_points(HeatMap::default());
+        map.layers[0].aggregation = Some(drawn_as.clone());
+        assert!(rows_of(&drawn(&map, false), RED).is_some(), "{drawn_as:?}");
+    }
+    // The setting on a layer that isn't of points, which the map draws as it is, changes nothing.
+    let polygon = shape_legend_map(GeometryType::Polygon, |l| {
+        let symbol = rustgis_map::Symbol { fill: RED, stroke_width: 0.0, ..rustgis_map::Symbol::default_for(GeometryType::Polygon, 0) };
+        l.renderer = rustgis_map::Renderer::Single(symbol);
+        l.aggregation = Some(Aggregation::bins(true, 24.0));
+    });
+    assert!(rows_of(&drawn(&polygon, false), RED).is_some());
+}
+
 #[test]
 fn a_fixed_maximum_labels_the_bar() {
     let densest = drawn(&heat_points(viridis(None)), false);
@@ -118,7 +168,7 @@ fn a_bar_keeps_its_name_and_count_with_layer_names_off() {
         .iter()
         .map(|row| match row {
             LegendRow::Head(name, ..) => name.to_string(),
-            LegendRow::Heat(..) => "bar".into(),
+            LegendRow::Bar(..) => "bar".into(),
             _ => "another row".into(),
         })
         .collect();

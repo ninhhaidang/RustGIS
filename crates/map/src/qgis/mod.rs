@@ -438,10 +438,20 @@ impl Report {
     }
 }
 
+/// Display metadata resolved only once the source's columns are known.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FieldDisplay {
+    pub alias: Option<String>,
+    pub hidden: bool,
+}
+
 /// A layer's look as a QGIS style has it, in RustGIS's terms. Each part is `None` (or empty) when
 /// the style doesn't set it, so applying it leaves the layer's own.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Style {
+    /// Geometry named by an imported symbol, for a layer whose data cannot be opened.
+    pub geometry_hint: Option<rustgis_data::GeometryType>,
+    pub field_display: std::collections::BTreeMap<String, FieldDisplay>,
     pub renderer: Option<Renderer>,
     /// A line layer's stacked strokes (a single-symbol line with more than one line, or an
     /// offset one).

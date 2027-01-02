@@ -5,6 +5,8 @@ pub mod adapt;
 pub mod antimeridian;
 pub mod arcgis_style;
 pub mod camera;
+pub mod cim;
+mod class_firsts;
 pub mod color;
 pub mod content;
 pub mod curve;
@@ -12,6 +14,8 @@ pub mod design;
 pub mod diagram;
 pub mod effects;
 pub mod exclusions;
+mod field_reads;
+pub use field_reads::FieldRead;
 pub mod fills;
 pub mod generalize;
 pub mod geolibre;
@@ -25,6 +29,7 @@ pub mod join;
 pub mod label_by;
 pub mod layout;
 mod legend_classes;
+pub mod line_place;
 pub mod lod;
 pub mod look;
 pub mod merge;
@@ -46,6 +51,7 @@ pub mod slots;
 pub mod source;
 pub mod texture_light;
 pub mod themes;
+pub use class_firsts::{ClassFirst, ClassFirsts};
 pub use slots::{LayerRole, Slot, SlotPos, TileRole};
 pub use themes::MapTheme;
 pub mod symbol_by;
@@ -1089,6 +1095,15 @@ impl Layer {
         vec![shown]
     }
 
+    /// Drops the credits it was made from where its credit isn't known to be what they join, such as
+    /// back to its file's. A raster whose pixels aren't in memory gives no file credit to compare, so
+    /// they go there too: the file's, once read, shows the same text as one credit.
+    pub fn drop_stale_credit_sources(&mut self) {
+        if self.credits_shown().len() < 2 {
+            self.credit_sources.clear();
+        }
+    }
+
     /// Gives this layer, made from others, their `credits` ([`distinct_credits`]); none leaves its own.
     pub fn set_credits(&mut self, credits: Vec<String>) {
         let Some(joined) = join_credits(&credits) else { return };
@@ -2074,14 +2089,7 @@ impl Layer {
             labels && self.labels.enabled && class.visible && scale.is_none_or(at) && distance.is_none_or(away)
         };
         for class in self.labels.in_order().filter(|class| drawn(class)) {
-            texts.extend([
-                class.where_.as_deref(),
-                class.by.text.as_deref(),
-                class.by.size.as_deref(),
-                class.by.color.as_deref(),
-                class.by.angle.as_deref(),
-                class.priority.as_deref(),
-            ]);
+            texts.extend(class.expressions().map(Some));
         }
         texts.into_iter().flatten().collect()
     }
@@ -3406,20 +3414,33 @@ impl Layer {
         (entries, count.total)
     }
 
+    /// The values chosen for the layer's legend of sizes (#3388), of its Proportional Symbols or else
+    /// of [`Layer::size_by`] where it applies; empty when the legend draws its own.
+    pub fn legend_values(&self) -> &[f64] {
+        match (&self.renderer, &self.size_by) {
+            (Renderer::Proportional { legend_values, .. }, _) => legend_values,
+            (_, Some(by)) if symbol_by::SizeBy::applies_to(self) => &by.legend_values,
+            _ => &[],
+        }
+    }
+
     /// A legend's colour classes with the sizes of [`Layer::size_by`] after them, where it applies:
-    /// the smallest, middle and largest value, drawn as the first class is. No size rows for a field
+    /// the values chosen for it, else the smallest, middle and largest, drawn as the first class is. No size rows for a field
     /// the layer doesn't have, which the map can't size by either, under a Size expression, or while
     /// its points are aggregated (bins or a heat map), drawn instead of them. Proportional Symbols'
     /// own rows carry the layer's marks at each size. A line layer's rows show its widths (none
     /// under a Width expression): after its classes, or in place of its single symbol's row.
-    pub fn with_size_legend(&self, mut entries: Vec<symbology::LegendEntry>) -> Vec<symbology::LegendEntry> {
+    pub fn with_size_legend(&self, entries: Vec<symbology::LegendEntry>) -> Vec<symbology::LegendEntry> {
+        if self.bins_points() { self.with_row_marks(entries) } else { self.with_points_size_legend(entries) }
+    }
+
+    /// [`Layer::with_size_legend`] as it is while the layer's points aren't aggregated.
+    pub fn with_points_size_legend(&self, mut entries: Vec<symbology::LegendEntry>) -> Vec<symbology::LegendEntry> {
         let widths = symbol_by::SizeBy::sets_widths(self);
         // Not under a Size expression either: where it gives a value it wins, so the rows would
         // show sizes the map doesn't draw.
         let sized = self.size_by.as_ref().filter(|s| {
             symbol_by::SizeBy::applies_to(self)
-                // Only points are binned: lines keep their widths under an aggregation setting.
-                && !self.bins_points()
                 && self.dataset.field_index(&s.field).is_some()
                 // Only one that draws: an expression that doesn't parse is ignored on the map.
                 && if widths { !self.symbol_by.draws_stroke_width(&self.dataset) } else { !self.symbol_by.draws_size(&self.dataset) }
@@ -7725,7 +7746,7 @@ mod tests {
         // names saved columns that disappeared; old window rows cannot survive the change.
         layer.dataset.fields[0].alias = Some("Rank".into());
         layer.dataset.fields.push(Field::new("gone", FieldType::Integer));
-        let moved = symbology::MovedLabel { id: layer.dataset.features.row(0).unwrap().id(), at: [4.0, 5.0] };
+        let moved = symbology::MovedLabel { id: layer.dataset.features.row(0).unwrap().id(), at: [4.0, 5.0], line: None };
         layer.labels.default.moved.push(moved);
         let mut class = layer.labels.default.clone();
         class.name = "Subset".into();

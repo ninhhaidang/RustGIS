@@ -667,6 +667,78 @@ Any command can answer the panel's new state, beside the rest of its answer:
   tab rows, dates and ranges refuse a panel that has one, so set `minRustgisVersion` to the first version
   with them.
 
+#### A place-search field
+
+To ask for a place or address, put a single text field in a form. This example shows how
+to pass a query to the plugin. The plugin chooses how to look up the place.
+
+Declare the form and its two commands in `plugin.json`.
+
+```json
+{
+  "id": "place-search-example",
+  "name": "Place Search Example",
+  "version": "0.1.0",
+  "description": "A place-search panel example.",
+  "author": "Example",
+  "runtime": "wasm",
+  "entry": "plugin.wasm",
+  "abi": 1,
+  "permissions": [],
+  "commands": [
+    { "id": "panel-state", "label": "Place Search State", "params": "{}" },
+    { "id": "find", "label": "Find Place", "params": "{}" }
+  ],
+  "panel": {
+    "title": "Place Search",
+    "state": "panel-state",
+    "items": [
+      { "kind": "form", "id": "search", "label": "Query", "command": "find" }
+    ]
+  }
+}
+```
+
+RustGIS runs `panel-state` when the panel opens or a script requests a refresh with
+`plugin.panel`. This example returns the field and an empty initial value. On refresh,
+omit `values` to keep the user's query.
+
+```json
+{
+  "panel": {
+    "values": { "search": { "place": "" } },
+    "items": {
+      "search": {
+        "fields": [
+          { "id": "place", "kind": "text", "label": "Place or address", "default": "" }
+        ]
+      }
+    }
+  }
+}
+```
+
+After the user types `Damrak 1, Amsterdam` and confirms it by pressing Enter or leaving the
+field, `find` receives this part of the request if the text changed.
+
+```json
+{
+  "panel": {
+    "values": { "search": { "place": "Damrak 1, Amsterdam" } },
+    "changed": ["search"]
+  }
+}
+```
+
+Read the query from `panel.values.search.place`. The `changed` list names the form
+(`search`). Pressing Escape discards the draft. Typing alone sends nothing.
+
+To clear the field, return `{"panel":{"values":{"search":{"place":""}}}}` from the command.
+A script can also use
+`plugin.panel={"id":"place-search-example","values":{"search":{"place":""}}}`
+once the state command has supplied the field. Use an empty string to clear text.
+RustGIS ignores `null` for a text field and reports it.
+
 #### Picking a place on the map
 
 A `pick` lets the user show the plugin a place: where to grow a training sample from, a
@@ -969,6 +1041,8 @@ out of bounds or of the wrong type (`null` too) is an error, never clamped. They
   counts against the limit: a longer one is an error. A range that runs past the file's end answers
   the octets up to it (one that starts past it is the server's error, usually 416). A server that answers the whole file instead is refused ("the server doesn't answer
   byte-range requests"), unless the whole file fits a range from the start or the tail asked for.
+  For a longer file's tail, the desktop app first asks again for the same octets by their place, which
+  some servers answer (Azure Blob storage); the web app doesn't.
   A partial answer (206) that holds more octets than were asked for is refused too, and so is one whose
   `Content-Range` names other octets, or more than it holds (on the desktop, and in the web app where the
   server's CORS rules expose that header). One that is the whole file isn't held to what it decodes

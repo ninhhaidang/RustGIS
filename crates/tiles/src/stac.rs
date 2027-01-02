@@ -551,22 +551,81 @@ fn text(v: Option<&Value>) -> String {
     v.and_then(Value::as_str).unwrap_or("").chars().take(MAX_TEXT).collect()
 }
 
+/// A document of any size parsed: in a run that can be cancelled, Cancel is looked at before each
+/// 64 KiB of it.
 fn json(bytes: &[u8]) -> Result<Value, String> {
-    serde_json::from_slice(bytes).map_err(|_| "the STAC API's answer isn't JSON".to_string())
+    use rustgis_data::progress;
+    struct Checked<'a>(&'a [u8]);
+    impl std::io::Read for Checked<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            progress::check().map_err(std::io::Error::other)?;
+            self.0.read(buf)
+        }
+    }
+    let not_json = |_| "the STAC API's answer isn't JSON".to_string();
+    // Without a run to cancel, or in one look, straight from the slice, which is faster.
+    if bytes.len() <= CHECK_EVERY || progress::current().is_none() {
+        return serde_json::from_slice(bytes).map_err(not_json);
+    }
+    let parsed = serde_json::from_reader(std::io::BufReader::with_capacity(CHECK_EVERY, Checked(bytes)));
+    progress::check().map_err(|e| e.to_string())?;
+    parsed.map_err(not_json)
 }
 
-/// The collections in an API's `/collections` answer.
-pub fn parse_collections(bytes: &[u8]) -> Result<Vec<Collection>, String> {
+/// How much of a document is parsed between two looks at Cancel.
+const CHECK_EVERY: usize = 64 << 10;
+
+/// An API's collections, and how many of them the listing leaves out.
+#[derive(Debug, Default)]
+pub struct CollectionListing {
+    /// The first `MAX_COLLECTIONS` ids, in the answer's order, each once.
+    pub collections: Vec<Collection>,
+    /// Entries without an id, which can't be searched.
+    pub skipped: usize,
+    /// Collections with an id past the limit, each once.
+    pub omitted: usize,
+    /// Collections the server says it has and didn't send: only the first page is asked for.
+    pub unsent: usize,
+    /// Whether the server has another page without saying how many collections are on it.
+    pub more: bool,
+}
+
+impl CollectionListing {
+    /// Whether the list isn't all the API has.
+    pub fn truncated(&self) -> bool {
+        self.skipped > 0 || self.omitted > 0 || self.unsent > 0 || self.more
+    }
+}
+
+/// The collections in an API's `/collections` answer. Every entry is passed over, to count those left
+/// out, with looks at Cancel. An id given again is the same collection, so it isn't counted.
+pub fn parse_collections(bytes: &[u8]) -> Result<CollectionListing, String> {
     let v = json(bytes)?;
     let list = v.get("collections").and_then(Value::as_array).ok_or("the answer has no collections (is this a STAC API?)")?;
-    Ok(list
-        .iter()
-        .take(MAX_COLLECTIONS)
-        .filter_map(|c| {
-            let id = text(c.get("id"));
-            (!id.is_empty()).then(|| Collection { title: text(c.get("title")), id })
-        })
-        .collect())
+    let mut listing = CollectionListing::default();
+    // A total that covers what was sent says whether there is more; without one, a next page does.
+    let sent = list.len() as u64;
+    match matched(&v).filter(|m| *m >= sent) {
+        Some(m) => listing.unsent = usize::try_from(m - sent).unwrap_or(usize::MAX),
+        None => listing.more = any_next(&v),
+    }
+    let mut seen = std::collections::HashSet::new();
+    for (i, c) in list.iter().enumerate() {
+        if i % catalog::LOOK_EVERY == 0 {
+            rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        }
+        let id = text(c.get("id"));
+        if id.is_empty() {
+            listing.skipped += 1;
+        } else if !seen.insert(id.clone()) {
+            continue;
+        } else if listing.collections.len() == MAX_COLLECTIONS {
+            listing.omitted += 1;
+        } else {
+            listing.collections.push(Collection { title: text(c.get("title")), id });
+        }
+    }
+    Ok(listing)
 }
 
 /// The items of a search's answer (an ItemCollection), and the address of its next page. `from`
@@ -631,7 +690,7 @@ pub fn parse_items_noted(bytes: &[u8], origin: &crate::address::Origin) -> Resul
     let next = link(&v, "next", origin.url());
     let next_refused = next.as_ref().is_some_and(|url| origin.check(url).is_err());
     let next = next.filter(|_| !next_refused);
-    let matched = v.get("numberMatched").or_else(|| v.get("context").and_then(|c| c.get("matched"))).and_then(Value::as_u64);
+    let matched = matched(&v);
     Ok(ItemListing { items, next, next_refused, matched, losses })
 }
 
@@ -645,18 +704,22 @@ pub fn next_refused(bytes: &[u8], origin: &crate::address::Origin) -> bool {
 /// POST link (it needs its body, which isn't an address), so this tells a POST search that more
 /// items match than the page holds.
 pub fn has_next(bytes: &[u8]) -> bool {
-    json(bytes)
-        .ok()
-        .and_then(|v| {
-            v.get("links")?.as_array().map(|ls| ls.iter().take(100).any(|l| l.get("rel").and_then(Value::as_str) == Some("next")))
-        })
-        .unwrap_or(false)
+    json(bytes).is_ok_and(|v| any_next(&v))
+}
+
+fn any_next(v: &Value) -> bool {
+    v.get("links")
+        .and_then(Value::as_array)
+        .is_some_and(|ls| ls.iter().take(100).any(|l| l.get("rel").and_then(Value::as_str) == Some("next")))
 }
 
 /// How many items a search's answer says match in all (`numberMatched`, or the context
 /// extension's `matched`).
 pub fn parse_matched(bytes: &[u8]) -> Option<u64> {
-    let v = json(bytes).ok()?;
+    matched(&json(bytes).ok()?)
+}
+
+fn matched(v: &Value) -> Option<u64> {
     v.get("numberMatched").or_else(|| v.get("context").and_then(|c| c.get("matched"))).and_then(Value::as_u64)
 }
 
@@ -1661,14 +1724,57 @@ mod tests {
         assert!(search_url("https://x.org", &Search { bbox: Some([0.0, 50.0, 1.0, 40.0]), ..Default::default() }).is_err());
     }
 
+    /// What an API has and didn't send is said by its total, or else by a next page (#6560).
+    #[test]
+    fn a_collections_page_says_what_the_server_did_not_send() {
+        let next = serde_json::json!([{"rel": "self", "href": "x"}, {"rel": "next", "href": "https://x.org/collections?page=2"}]);
+        for (answer, unsent, more) in [
+            (serde_json::json!({}), 0, false),
+            (serde_json::json!({"links": [{"rel": "root", "href": "x"}]}), 0, false),
+            (serde_json::json!({"links": next}), 0, true),
+            (serde_json::json!({"links": next, "numberMatched": 443}), 441, false),
+            (serde_json::json!({"numberMatched": 3}), 1, false),
+            (serde_json::json!({"context": {"matched": 9}}), 7, false),
+            // The total is what was sent, entries without an id included: a next page would be empty.
+            (serde_json::json!({"links": next, "numberMatched": 2}), 0, false),
+            // A total below what was sent, or that is no count, says nothing.
+            (serde_json::json!({"links": next, "numberMatched": 1}), 0, true),
+            (serde_json::json!({"numberMatched": 0}), 0, false),
+            (serde_json::json!({"links": next, "numberMatched": "many"}), 0, true),
+        ] {
+            let mut body = answer.clone();
+            body["collections"] = serde_json::json!([{"id": "a"}, {"title": "no id"}]);
+            let listing = parse_collections(body.to_string().as_bytes()).unwrap();
+            assert_eq!((listing.unsent, listing.more, listing.skipped, listing.omitted), (unsent, more, 1, 0), "{answer}");
+        }
+    }
+
     #[test]
     fn answers() {
         let cols =
             br#"{"collections": [{"id": "sentinel-2-l2a", "title": "Sentinel-2 Level-2A"}, {"title": "no id"}, {"id": "cop-dem-glo-30"}]}"#;
-        let c = parse_collections(cols).unwrap();
+        let listing = parse_collections(cols).unwrap();
+        assert_eq!((listing.skipped, listing.omitted), (1, 0));
+        let c = listing.collections;
         assert_eq!(c.len(), 2);
         assert_eq!((c[0].id.as_str(), c[0].title.as_str()), ("sentinel-2-l2a", "Sentinel-2 Level-2A"));
         assert!(parse_collections(b"[]").is_err() && parse_collections(b"<html>").is_err());
+        // An entry without an id takes no place in the list, and one past the limit counts as without an id.
+        for (past, unnamed) in [(0, 0), (0, 3), (1, 0), (500, 3)] {
+            let mut entries: Vec<Value> = (0..MAX_COLLECTIONS + past).map(|i| serde_json::json!({"id": format!("c{i}")})).collect();
+            for at in [0, MAX_COLLECTIONS / 2, entries.len() + 2].into_iter().take(unnamed) {
+                entries.insert(at, serde_json::json!({"title": "no id", "id": 7}));
+            }
+            let listing = parse_collections(serde_json::json!({"collections": entries}).to_string().as_bytes()).unwrap();
+            assert_eq!((listing.collections.len(), listing.skipped, listing.omitted), (MAX_COLLECTIONS, unnamed, past));
+            assert_eq!(listing.collections[MAX_COLLECTIONS - 1].id, format!("c{}", MAX_COLLECTIONS - 1));
+        }
+        // An id given again is the same collection: listed once, and not left out when it is past the limit.
+        let mut entries: Vec<Value> = (0..MAX_COLLECTIONS).map(|i| serde_json::json!({"id": format!("c{i}")})).collect();
+        entries.insert(1, serde_json::json!({"id": "c0", "title": "again"}));
+        entries.push(serde_json::json!({"id": "c1"}));
+        let listing = parse_collections(serde_json::json!({"collections": entries}).to_string().as_bytes()).unwrap();
+        assert!(!listing.truncated() && listing.collections.len() == MAX_COLLECTIONS, "{} {}", listing.collections.len(), listing.omitted);
         let page = br#"{"type": "FeatureCollection", "features": [
             {"type": "Feature", "id": "S2A_1", "collection": "sentinel-2-l2a", "bbox": [7, 46, 8, 47],
              "geometry": {"type": "Polygon", "coordinates": [[[7, 46], [8, 46], [8, 47], [7, 47], [7, 46]]]},

@@ -87,7 +87,8 @@ fn an_interpolated_line_fades_between_its_ends_colours() {
         let (s, report) = read(&style("line", "1", &interpolated(&RED_TO_BLUE, &[], &from_to(from, to))));
         assert_eq!(texts(&report), Vec::<&str>::new());
         let strokes = s.line_strokes.unwrap();
-        assert_eq!((strokes.len(), strokes[0].gradient, strokes[0].color), (1, Some(want), None));
+        // Its single colour is kept for when the gradient is taken off.
+        assert_eq!((strokes.len(), strokes[0].gradient, strokes[0].color), (1, Some(want), Some(BLUE)));
         assert!((strokes[0].width.unwrap() - mm).abs() < 1e-3, "{strokes:?}");
         // What shows one colour (a chart, an outline) takes the one halfway.
         let Some(Renderer::Single(symbol)) = s.renderer else { panic!("{:?}", s.renderer) };
@@ -412,4 +413,19 @@ fn an_annotations_interpolated_line_is_said() {
     assert!(layer.annotations.iter().any(|a| a.graphic.kind == "line" && a.graphic.outline == Some(HALFWAY)));
     let said = "annotations' symbols of dashes, offsets, patterns, gradients or several layers, drawn in one colour and outline";
     assert!(texts(&report).iter().any(|t| t.contains(said)), "{:?}", texts(&report));
+}
+
+/// A width below 0, set for the whole line or reached halfway along one that varies, is taken as 0
+/// and said.
+#[test]
+fn an_interpolated_line_of_a_negative_width_is_said() {
+    let varies = [("width_varying_is_variable_width", "1"), ("width_varying_minimum_width", "-4"), ("width_varying_maximum_width", "-2")];
+    let ends = [("lineStartColorValue", "0"), ("lineEndColorValue", "10"), ("lineStartWidthValue", "5"), ("lineEndWidthValue", "5")];
+    let negative = "interpolated lines of a width below 0, taken as 0";
+    for (settings, said) in [(&[("line_width", "-3")][..], vec![negative]), (&varies, vec![negative]), (&[("line_width", "0")], vec![])] {
+        let (s, report) = read(&style("line", "1", &interpolated(&RED_TO_BLUE, settings, &ends)));
+        assert_eq!(texts(&report), said, "{settings:?}");
+        assert!(report.notes.iter().all(|n| n.loss == Some(LossCode::ApproximatedQgisImport)), "{:?}", report.notes);
+        assert_eq!(s.line_strokes.unwrap()[0].width, Some(0.0), "{settings:?}");
+    }
 }

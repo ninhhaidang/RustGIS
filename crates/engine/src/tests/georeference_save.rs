@@ -246,6 +246,20 @@ fn a_job_that_fails_or_is_cancelled_leaves_no_layer_and_no_file() {
         untouched(&s, layers);
         assert_eq!(listing(&dir), ["blocked.tif"], "the folder, and no staged file beside it");
         std::fs::remove_dir(&file).unwrap();
+        // A sidecar that appeared while the file waited would override it: nothing is put in place (#6402).
+        for cog in [true, false] {
+            let file = dir.join("late.tif");
+            let mut p = asked("late", &file);
+            p["cog"] = json!(cog);
+            let read = crate::cmd::reads::read_ahead(&mut s, "raster.georeference", &p).unwrap().run(&Control::new()).unwrap();
+            let sidecar = dir.join("late.tif.aux.xml");
+            std::fs::write(&sidecar, "<PAMDataset/>").unwrap();
+            let said = crate::cmd::reads::read_land(&mut s, read).unwrap_err();
+            assert!(said.contains(".aux.xml sidecar"), "{said}");
+            untouched(&s, layers);
+            assert_eq!(listing(&dir), ["late.tif.aux.xml"], "cog {cog}: the sidecar, and no file");
+            std::fs::remove_file(&sidecar).unwrap();
+        }
         // The scan's pixels replaced while the job ran: said, and nothing is put in place.
         let file = dir.join("stale.tif");
         let p = asked("stale", &file);

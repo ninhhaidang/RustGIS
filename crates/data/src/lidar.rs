@@ -142,18 +142,28 @@ fn read_vlrs<R: Read + Seek>(r: &mut R, at: u64, n: u32, extended: bool, end: Op
         if wanted && len <= MAX_VLR_BYTES {
             let mut data = vec![0u8; len as usize];
             r.read_exact(&mut data)?;
-            out.push(Vlr { user, record, data });
+            // A read takes the first WKT, key directory and compression record. Still
+            // read later copies to catch a short payload, but don't retain them per worker.
+            if !out.iter().any(|v: &Vlr| v.record == record) {
+                out.push(Vlr { user, record, data });
+            }
         }
         pos = data_at.saturating_add(len);
     }
     Ok(out)
 }
 
+/// Borrows the list's one unrestricted reader slot while a LAS worker parses WKT.
+type WktSlot<'a> = &'a dyn Fn() -> std::sync::MutexGuard<'a, ()>;
+
 /// The coordinate system the records say, with what its WKT's reading says
 /// ([`crate::raster::wkt::read_wkt_noted`]): WKT, else GeoTIFF keys' EPSG code. One that can't be
 /// read gives why, and the declaration as the file gives it.
-fn crs_of(vlrs: &[Vlr]) -> Option<std::result::Result<(Crs, Vec<crate::loss::Note>), (String, String)>> {
+fn crs_of(vlrs: &[Vlr], wkt_slot: Option<WktSlot<'_>>) -> Option<std::result::Result<(Crs, Vec<crate::loss::Note>), (String, String)>> {
     if let Some(v) = vlrs.iter().find(|v| v.record == 2112) {
+        // Even on an empty tile the parse tree can far exceed the record size.
+        // Release the slot before reading points so plain LAS reads can still overlap.
+        let _slot = wkt_slot.map(|borrow| borrow());
         let wkt = String::from_utf8_lossy(&v.data).trim_end_matches('\0').trim().to_string();
         if !wkt.is_empty() {
             let read = if wkt.contains('[') { crate::raster::wkt::read_wkt_noted(&wkt) } else { Crs::parse(&wkt).map(|c| (c, Vec::new())) };
@@ -327,22 +337,36 @@ pub(crate) fn fields(colours: bool) -> Vec<Field> {
 /// in longitude/latitude are kept too, and said. Refuses files over [`MAX_POINTS`] or missing
 /// records; points with a coordinate that isn't a number are counted skips.
 pub fn read<R: Read + Seek + Send + Sync>(r: R, name: &str, crs: Option<Crs>) -> Result<(Dataset, ReadReport)> {
-    let Cloud { ds, report, count, .. } = read_points(r, name, crs, false, MAX_POINTS, &PointFilter::keep_all())?;
-    let read = (ds.features.len() as u64).saturating_add(report.skipped as u64);
-    if read < count {
-        return Err(DataError::Format(format!(
-            "{name}: could not read the whole cloud ({read} of {count} points; a damaged or cut-off file)"
-        )));
-    }
-    Ok((ds, report))
+    let cloud = read_points(r, name, crs, false, MAX_POINTS, &PointFilter::keep_all())?;
+    ensure_whole(name, &cloud)?;
+    Ok((cloud.ds, cloud.report))
+}
+
+/// Refuses a cloud that did not read every point it stands for, or left points unread past a
+/// cut-off or decompression limit.
+fn ensure_whole(name: &str, cloud: &Cloud) -> Result<()> {
+    let read = (cloud.ds.features.len() as u64).saturating_add(cloud.report.skipped as u64);
+    let (count, unread) = (cloud.count, cloud.unread);
+    let detail = match (read < count, unread > 0) {
+        (false, false) => return Ok(()),
+        (true, false) => format!("{read} of {count} points"),
+        (false, true) => format!("{read} kept, {unread} couldn't be read"),
+        (true, true) => format!("{read} of {count} kept, {unread} couldn't be read"),
+    };
+    Err(DataError::Format(format!("{name}: could not read the whole cloud ({detail}; a damaged or cut-off file)")))
 }
 
 /// A cloud [`read_points`] read.
 pub(crate) struct Cloud {
     pub(crate) ds: Dataset,
     pub(crate) report: ReadReport,
-    /// How many points the layer stands for ([`Points::count`]).
+    /// How many points the layer stands for ([`Points::count`]): the header's count for an
+    /// unfiltered read (which already includes any it couldn't read), or the points the filter kept
+    /// for a filtered one.
     pub(crate) count: u64,
+    /// Of a filtered read, the points the filter couldn't be asked of ([`Points::unread`]); 0 for
+    /// an unfiltered read, whose `count` already includes them.
+    pub(crate) unread: u64,
     /// For a display sample of points held in a system other than longitude/latitude: each
     /// point's place there, in the order of the features (NaN for one with none).
     pub(crate) places: Option<Vec<Coord>>,
@@ -376,7 +400,21 @@ pub(crate) fn read_sample_filtered<R: Read + Seek + Send + Sync>(
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Share {
     pub(crate) points: u64,
-    pub(crate) decompress: u64,
+    /// None for an uncompressed tile, whose worker has no allowance for a LAZ decoder.
+    pub(crate) decompress: Option<u64>,
+}
+
+/// Scratch planned for one extra LAS reader. Each of the two VLR lists keeps at most
+/// three records plus one being read. Allow the same space again for decoded text, plus
+/// one point record. The WKT parse tree shares the list's single unrestricted reader slot.
+/// Point vector growth can briefly hold both the old and doubled capacity. Projected
+/// samples also keep a coordinate per point.
+pub(crate) fn las_scratch(points: u64) -> usize {
+    let vlrs = 2 * 4 * MAX_VLR_BYTES as usize;
+    let decoded_text = vlrs;
+    let per_point = 3 * std::mem::size_of::<Point>() + std::mem::size_of::<Coord>();
+    let count = usize::try_from(points).unwrap_or(usize::MAX);
+    count.saturating_mul(per_point).saturating_add(vlrs + decoded_text + usize::from(u16::MAX))
 }
 
 /// The most points a list's LAZ tiles decompress together.
@@ -390,6 +428,8 @@ pub(crate) struct Given<'a> {
     pub(crate) listed: Option<Crs>,
     /// What reading the list's system dropped or approximated, said when the tile takes it.
     pub(crate) listed_notes: &'a [crate::loss::Note],
+    /// Extra readers borrow the list's one unrestricted slot to parse WKT.
+    pub(crate) wkt_slot: Option<WktSlot<'a>>,
 }
 
 /// A display sample of one tile of a list ([`Share`]), as points not yet rows: the list puts them
@@ -427,7 +467,7 @@ impl Picks {
                 Picks { readable, n: readable.div_ceil(stride), stride: Some(stride) }
             }
             Plan::Tile(share) => {
-                let readable = if compressed { total.min(share.decompress.min(MAX_DECOMPRESSED)) } else { total };
+                let readable = share.decompress.map_or(total, |n| total.min(n.min(MAX_DECOMPRESSED)));
                 Picks { readable, n: share.points.min(readable), stride: None }
             }
         }
@@ -458,10 +498,12 @@ pub(crate) struct Points {
     /// isn't a number.
     pub(crate) places: Option<Vec<Coord>>,
     pub(crate) report: ReadReport,
-    /// The header's point count. Of a filtered read, the points the filter kept and those it
-    /// couldn't be asked of (past a cut-off or the decompression budget), so that a read that
-    /// missed some never counts as whole.
+    /// How many points the read stands for: the header's count for an unfiltered read (which
+    /// already includes any it couldn't read), or the points the filter kept for a filtered one.
     pub(crate) count: u64,
+    /// Of a filtered read, the points the filter couldn't be asked of (past a cut-off or the
+    /// decompression budget); 0 for an unfiltered read, whose `count` already includes them.
+    pub(crate) unread: u64,
     /// The coordinate system taken (the override, the file's, or the list's for it).
     pub(crate) stated: Option<Crs>,
     /// A declaration the file gives that can't be read, as it gives it.
@@ -519,7 +561,7 @@ fn read_points<R: Read + Seek + Send + Sync>(
     cap: usize,
     filter: &PointFilter,
 ) -> Result<Cloud> {
-    let Points { points, places, report, count, held, colours, brightest, .. } =
+    let Points { points, places, report, count, unread, held, colours, brightest, .. } =
         points_of(r, name, Given { over: crs, ..Given::default() }, Plan::File { cap, sample }, filter)?;
     let mut ds = Dataset::new(name, GeometryType::Point, fields(colours));
     if let Some((crs, held_in)) = held {
@@ -531,7 +573,7 @@ fn read_points<R: Read + Seek + Send + Sync>(
     // throughout can't be told apart, and shows dark either way.
     crate::progress::begin(points.len());
     push_rows(&mut ds, points, Ids::ByPoint, colours, brightest > 255, true)?;
-    Ok(Cloud { ds, report, count, places })
+    Ok(Cloud { ds, report, count, unread, places })
 }
 
 /// What a filtered read counted: the points it looked at, those the filter kept, the file's
@@ -593,6 +635,13 @@ fn points_of<R: Read + Seek + Send + Sync>(mut r: R, name: &str, given: Given<'_
     let got = read_up_to(&mut r, &mut head)?;
     head.truncate(got);
     let h = header(&head)?;
+    // The list scheduled readers from the first header. An unexpected LAZ decoder on a
+    // plain tile's worker would bypass its scratch budget, even for a zero-point sample.
+    if let Plan::Tile(share) = plan
+        && h.compressed != share.decompress.is_some()
+    {
+        return Err(DataError::Format(format!("{name}: compression changed while the list was read: open the list again")));
+    }
     if matches!(plan, Plan::File { sample: false, .. }) && h.count > MAX_POINTS as u64 {
         return Err(DataError::Format(format!(
             "{name}: the file has {} points, more than the {MAX_POINTS} {}",
@@ -627,7 +676,7 @@ fn points_of<R: Read + Seek + Send + Sync>(mut r: R, name: &str, given: Given<'_
     };
     let crs = match given.over {
         Some(c) => Some(c),
-        None => match crs_of(&vlrs) {
+        None => match crs_of(&vlrs, given.wkt_slot) {
             Some(Ok((c, notes))) => {
                 for note in notes {
                     report.messages.push(note.prefixed(&format!("{name}: the coordinate system")));
@@ -694,7 +743,8 @@ fn points_of<R: Read + Seek + Send + Sync>(mut r: R, name: &str, given: Given<'_
     let colours = has_colour(h.format);
     let total = h.count;
     let held = (override_given || total > 0 && transform.is_some()).then(|| (crs, crs.unwrap_or(Crs::LonLat)));
-    let mut kept = Points { points: Vec::new(), places: None, report, count: total, stated: crs, declared, held, colours, brightest: 0 };
+    let mut kept =
+        Points { points: Vec::new(), places: None, report, count: total, unread: 0, stated: crs, declared, held, colours, brightest: 0 };
     if total == 0 {
         return Ok(kept);
     }
@@ -705,7 +755,7 @@ fn points_of<R: Read + Seek + Send + Sync>(mut r: R, name: &str, given: Given<'_
     let mut sieve = Sieve { filter, thinner: Thinner::new(cap), passed: 0, brightest: 0 };
     let mut looked = 0u64;
     let picks = Picks::new(plan, total, h.compressed);
-    let Points { points, report, brightest, count, .. } = &mut kept;
+    let Points { points, report, brightest, count, unread, .. } = &mut kept;
     // A filtered read goes through every record. A header may claim more than the browser's 32-bit
     // `usize` counts: the total stops there, not wraps.
     let steps = if h.compressed || filtering { picks.readable } else { picks.n };
@@ -785,9 +835,9 @@ fn points_of<R: Read + Seek + Send + Sync>(mut r: R, name: &str, given: Given<'_
     let shown = |points: &[Point]| points.iter().filter(|p| Coord::new(p.x, p.y).is_finite()).count();
     let sampled = if filtering { (points.len() as u64) < passed } else { picks.sampled(total) };
     if filtering {
-        let unread = total.saturating_sub(looked);
+        *unread = total.saturating_sub(looked);
         *brightest = sieve.brightest;
-        *count = passed.saturating_add(unread);
+        *count = passed;
         finish_filtered(name, filter, &Tally { looked, passed, total, sampled, shown: shown(points) }, report)?;
     } else if sampled && !of_a_list {
         report.messages.push(crate::loss::Note::loss(
@@ -1208,43 +1258,164 @@ pub(crate) mod tests {
         assert!(late.contains("among the 1 points read") && late.contains("2 more couldn't be read"), "{late}");
     }
 
-    /// The count is of the points the filter kept, with those that couldn't be read.
+    /// The count is of the points the filter kept; those that couldn't be read are counted
+    /// separately rather than added to it.
     #[test]
     fn a_filtered_count_is_the_filters() {
         let pts: Vec<_> = (0..100).map(|i| (f64::from(i), 0.0, 1.0, if i % 4 == 0 { 2 } else { 1 })).collect();
         let bytes = las(2, 1, &pts, None);
         let ground = PointFilter::classes([2]);
         for file in [bytes.clone(), laz(&bytes, 9)] {
-            assert_eq!(filtered(&file, &ground, 1000).unwrap().count, 25);
-            assert_eq!(filtered(&file, &ground, 10).unwrap().count, 25, "a sample of them stands for them all");
+            let whole = filtered(&file, &ground, 1000).unwrap();
+            assert_eq!((whole.count, whole.unread), (25, 0));
+            let sampled = filtered(&file, &ground, 10).unwrap();
+            assert_eq!((sampled.count, sampled.unread), (25, 0), "a sample of them stands for them all");
         }
-        // Forty of the hundred are cut off: ten of ground read, and the forty no one can ask.
+        // Forty of the hundred are cut off: 15 of ground read, and 40 no one can ask.
         let cut = bytes.len() - 40 * usize::from(RECORD_LEN[1]);
-        assert_eq!(filtered(&bytes[..cut], &ground, 1000).unwrap().count, 15 + 40);
+        let partial = filtered(&bytes[..cut], &ground, 1000).unwrap();
+        assert_eq!((partial.count, partial.unread), (15, 40));
+        // A LAZ file whose stream ends after 60 of the 100 points its header claims: 15 kept, 40 unread.
+        let mut cut_laz = laz(&las(2, 1, &pts[..60], None), 20);
+        cut_laz[107..111].copy_from_slice(&100u32.to_le_bytes());
+        let partial_laz = filtered(&cut_laz, &ground, 1000).unwrap();
+        assert_eq!((partial_laz.count, partial_laz.unread), (15, 40));
+        assert_eq!(partial_laz.ds.features.len(), 15);
+        // Unfiltered cut-off keeps its meaning: header count includes unread points, unread is 0.
+        let plain = filtered(&bytes[..cut], &PointFilter::keep_all(), 1000).unwrap();
+        assert_eq!((plain.count, plain.unread), (100, 0));
     }
 
     /// The source a filtered read opens says the filtered layer's size, as its count and as what a
-    /// view of it all matches, and is whole when all of that is held.
+    /// view of it all matches, and is whole only when all of that is held and nothing went unread.
     #[test]
     fn a_filtered_source_says_the_size_of_what_the_filter_kept() {
-        use crate::source::{FeatureSource, Request, lidar::LidarSource};
+        use crate::source::{FeatureSource, Request, WindowRowOrder, lidar::LidarSource};
         let pts: Vec<_> = (0..100).map(|i| (f64::from(i), 0.0, 1.0, if i % 4 == 0 { 2 } else { 1 })).collect();
         let bytes = las(2, 1, &pts, None);
-        let source = LidarSource::open_bytes_filtered(&bytes, "t", None, &PointFilter::classes([2])).unwrap();
+        let ground = PointFilter::classes([2]);
+        let req = Request { extent: None, limit: 1000, own: None };
+        let source = LidarSource::open_bytes_filtered(&bytes, "t", None, &ground).unwrap();
         assert_eq!(source.info().count, Some(25));
-        let all = source.read(&Request { extent: None, limit: 1000, own: None }).unwrap();
+        let all = source.read(&req).unwrap();
         assert_eq!((all.matched, all.features.len(), all.complete), (25, 25, true));
-        // Cut off: not whole, though every point held is shown.
+        assert!(matches!(source.window_row_order(&all), Some(WindowRowOrder::IdsStartingAt(0))));
+        assert_eq!(source.holds_more_than(25), None);
+        assert!(crate::source::materialize(&source).is_ok());
+        // Cut off: count and matched are the 15 kept, not whole, no row order.
         let cut = &bytes[..bytes.len() - 40 * usize::from(RECORD_LEN[1])];
-        let source = LidarSource::open_bytes_filtered(cut, "t", None, &PointFilter::classes([2])).unwrap();
-        assert!(!source.read(&Request { extent: None, limit: 1000, own: None }).unwrap().complete);
+        let source = LidarSource::open_bytes_filtered(cut, "t", None, &ground).unwrap();
+        assert_eq!(source.info().count, Some(15));
+        let all = source.read(&req).unwrap();
+        assert_eq!((all.matched, all.features.len(), all.complete), (15, 15, false));
+        assert!(source.window_row_order(&all).is_none());
+        assert_eq!(source.holds_more_than(15), Some(true));
+        assert!(crate::source::materialize(&source).is_err());
+        let box_req = Request { extent: Some(Extent::new(-1.0, -1.0, 100.0, 1.0)), limit: 1000, own: None };
+        assert!(!source.read(&box_req).unwrap().complete);
+        // A LAZ file whose stream ends after 60 of 100 points: kept count only, not whole.
+        let mut cut_laz = laz(&las(2, 1, &pts[..60], None), 20);
+        cut_laz[107..111].copy_from_slice(&100u32.to_le_bytes());
+        let source = LidarSource::open_bytes_filtered(&cut_laz, "t", None, &ground).unwrap();
+        assert_eq!(source.info().count, Some(15));
+        let all = source.read(&req).unwrap();
+        assert_eq!((all.matched, all.features.len(), all.complete), (15, 15, false));
+        assert!(source.window_row_order(&all).is_none());
+        assert_eq!(source.holds_more_than(15), Some(true));
+        assert!(crate::source::materialize(&source).is_err());
+        // An unfiltered cut-off file is still not complete.
+        let plain_cut = LidarSource::open_bytes(cut, "t").unwrap();
+        let all = plain_cut.read(&req).unwrap();
+        assert_eq!((plain_cut.info().count, all.matched, all.features.len(), all.complete), (Some(100), 100, 60, false));
+        assert!(plain_cut.window_row_order(&all).is_none());
+        assert!(crate::source::materialize(&plain_cut).is_err());
+    }
+
+    /// A whole-cloud check refuses unread points with true numbers in its message, as well as a
+    /// cloud holding fewer points than its count.
+    #[test]
+    fn a_whole_read_refuses_unread_points() {
+        let pts: Vec<_> = (0..100).map(|i| (f64::from(i), 0.0, 1.0, if i % 4 == 0 { 2 } else { 1 })).collect();
+        let bytes = las(2, 1, &pts, None);
+        let ground = PointFilter::classes([2]);
+        let whole = filtered(&bytes, &ground, 1000).unwrap();
+        assert!(ensure_whole("t", &whole).is_ok());
+        let cut = &bytes[..bytes.len() - 40 * usize::from(RECORD_LEN[1])];
+        let cut_filtered = filtered(cut, &ground, 1000).unwrap();
+        let err = ensure_whole("t", &cut_filtered).unwrap_err().to_string();
+        assert!(err.contains("could not read the whole cloud") && err.contains("15 kept, 40 couldn't be read"), "{err}");
+        let thinned_cut = filtered(cut, &ground, 8).unwrap();
+        let err = ensure_whole("t", &thinned_cut).unwrap_err().to_string();
+        assert!(err.contains("of 15 kept, 40 couldn't be read"), "{err}");
+        let plain_err = read_bytes(cut, "t", None).unwrap_err().to_string();
+        assert!(plain_err.contains("could not read the whole cloud (60 of 100 points;"), "{plain_err}");
+    }
+
+    #[test]
+    fn a_plain_tile_worker_cannot_start_a_laz_decoder() {
+        let bytes = las(2, 1, &[(0.0, 0.0, 1.0, 2)], None);
+        let compressed = laz(&bytes, 8);
+        let share = Share { points: 1, decompress: None };
+        let read = read_tile(std::io::Cursor::new(&compressed), "tile", Given::default(), share);
+        assert!(matches!(read, Err(DataError::Format(message)) if message.contains("compression changed")));
+    }
+
+    #[test]
+    fn an_empty_tile_borrows_the_serial_slot_for_extended_wkt_only() {
+        let mut bytes = las(4, 6, &[], None);
+        let slot = std::sync::Mutex::new(());
+        let calls = std::cell::Cell::new(0);
+        let borrow = || {
+            calls.set(calls.get() + 1);
+            slot.try_lock().unwrap()
+        };
+        let given = Given { wkt_slot: Some(&borrow), ..Given::default() };
+        let share = Share { points: 0, decompress: None };
+        let read = |data: &[u8], given| read_tile(std::io::Cursor::new(data), "tile", given, share).unwrap();
+        assert_eq!(read(&bytes, given).count, 0);
+        assert_eq!(calls.get(), 0);
+
+        // An extended record can hold half a million numbers in less than one MiB.
+        let wkt = format!("A[{}0]", "0,".repeat(499_999));
+        let at = bytes.len() as u64;
+        bytes[235..243].copy_from_slice(&at.to_le_bytes());
+        bytes[243..247].copy_from_slice(&1u32.to_le_bytes());
+        let mut record = [0; 60];
+        record[18..20].copy_from_slice(&2112u16.to_le_bytes());
+        record[20..28].copy_from_slice(&(wkt.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&record);
+        bytes.extend_from_slice(wkt.as_bytes());
+        assert_eq!(read(&bytes, Given { over: Some(Crs::LonLat), ..given }).count, 0);
+        assert_eq!(calls.get(), 0);
+        let tile = read(&bytes, given);
+        assert_eq!(calls.get(), 1);
+        assert!(slot.try_lock().is_ok());
+        assert_eq!(tile.declared.as_deref(), Some(wkt.as_str()));
+    }
+
+    #[test]
+    fn duplicate_projection_records_keep_the_first_and_still_check_the_last() {
+        let mut record = vec![0; 54];
+        record[18..20].copy_from_slice(&2112u16.to_le_bytes());
+        record[20..22].copy_from_slice(&1u16.to_le_bytes());
+        let mut bytes = Vec::new();
+        for value in 1..=3 {
+            bytes.extend_from_slice(&record);
+            bytes.push(value);
+        }
+        let read = |b: &[u8]| read_vlrs(&mut std::io::Cursor::new(b), 0, 3, false, None);
+        let kept = read(&bytes).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].data, [1]);
+        bytes.pop();
+        assert!(read(&bytes).is_err());
     }
 
     /// A list's tiles have no filter yet: one asked for is refused, not left out unsaid.
     #[test]
     fn a_filter_on_a_lists_tile_is_refused() {
         let bytes = las(2, 1, &[(0.0, 0.0, 1.0, 2)], None);
-        let plan = Plan::Tile(Share { points: 1, decompress: 1 });
+        let plan = Plan::Tile(Share { points: 1, decompress: None });
         let read = |f: &PointFilter| points_of(std::io::Cursor::new(&bytes), "t", Given::default(), plan, f);
         assert!(read(&PointFilter::keep_all()).is_ok());
         assert!(read(&PointFilter::classes([2])).err().unwrap().to_string().contains("can't be filtered"));
@@ -1355,7 +1526,7 @@ pub(crate) mod tests {
         }
         data.extend_from_slice(&2048u16.to_le_bytes());
         let keys = Vlr { user: "LASF_Projection".into(), record: 34735, data };
-        assert!(matches!(crs_of(&[keys]), Some(Ok((c, notes))) if c == Crs::from_epsg(32633).unwrap() && notes.is_empty()));
+        assert!(matches!(crs_of(&[keys], None), Some(Ok((c, notes))) if c == Crs::from_epsg(32633).unwrap() && notes.is_empty()));
     }
 
     #[test]

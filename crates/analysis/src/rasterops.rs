@@ -861,9 +861,23 @@ pub fn source_cell(src: &Raster, target: &Raster, col: i64, row: i64) -> Option<
 /// ([`source_cell`]). Not every one of them need be empty for that reason alone. Its rows aren't
 /// counted in the run's progress: they belong to the step that made `result`.
 pub fn count_outside(primary: &Raster, expr: &str, extras: &[ExtraBand<'_>], result: &[f32], others: &[&Raster]) -> Result<usize, String> {
+    if others.is_empty() {
+        return Ok(0);
+    }
+    count_outside_where(primary, expr, extras, result, |col, row| others.iter().any(|o| source_cell(o, primary, col, row).is_none()))
+}
+
+/// The outside count on a window, with coverage determined on the original grids.
+pub fn count_outside_where(
+    primary: &Raster,
+    expr: &str,
+    extras: &[ExtraBand<'_>],
+    result: &[f32],
+    outside: impl Fn(i64, i64) -> bool + Sync,
+) -> Result<usize, String> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (w, h) = (primary.width as usize, primary.height as usize);
-    if w == 0 || others.is_empty() {
+    if w == 0 {
         return Ok(0);
     }
     let bands = primary.band_count();
@@ -892,9 +906,7 @@ pub fn count_outside(primary: &Raster, expr: &str, extras: &[ExtraBand<'_>], res
                 for (col, _) in line.iter().enumerate().filter(|(_, v)| **v == NODATA) {
                     let i = row * w + col;
                     let valued = |(b, _): (&rustgis_data::raster::Band, _)| b.data.get(i).is_some_and(|&v| primary.is_valid(v));
-                    if primary.bands.iter().zip(&read).filter(|(_, read)| **read).all(valued)
-                        && others.iter().any(|o| source_cell(o, primary, col as i64, row as i64).is_none())
-                    {
+                    if primary.bands.iter().zip(&read).filter(|(_, read)| **read).all(valued) && outside(col as i64, row as i64) {
                         found += 1;
                     }
                 }
@@ -2632,20 +2644,21 @@ impl ZoneIn {
     }
 }
 
-/// [`polygon_mask_with_failures`] for polygons in `from`: longitude/latitude, or the system their
-/// layer holds its coordinates in, converted into the raster's (none of it when that is the
-/// raster's own), by the direct operation between two datums.
-pub fn polygon_mask_in(
+/// `polygons` in `from` (longitude/latitude, or the system their layer holds its coordinates in,
+/// converted into the raster's by the direct operation between two datums; none of it when that is
+/// the raster's own) placed on a grid of `r`'s system by `gt`, `size` columns and rows: `r`'s own,
+/// or the whole grid of a file `r` is a part of. Their window is known before their mask is made.
+/// `None` when none reaches the grid; the indices of the rejected parts go to `failed_parts`.
+pub fn place_polygons(
     r: &Raster,
+    (gt, size): (&GeoTransform, (u32, u32)),
     from: Crs,
     polygons: &[Vec<Vec<Coord>>],
     failed_parts: &mut Vec<usize>,
-) -> Result<Option<(Range<u32>, Range<u32>, Vec<bool>)>, String> {
-    if from == Crs::LonLat {
-        return polygon_mask_with_failures(r, polygons, failed_parts);
-    }
-    let to = crate::tools::ToGrid::new(from, r.crs)?;
-    polygon_mask_on(ToWorld::Own(&to), &r.transform, (r.width, r.height), polygons, failed_parts)
+) -> Result<Option<Placed>, String> {
+    let own = if from == Crs::LonLat { None } else { Some(crate::tools::ToGrid::new(from, r.crs)?) };
+    let to = own.as_ref().map_or_else(|| ToWorld::LonLat(r.transformer()), ToWorld::Own);
+    Ok(Placed::new(to, gt, size, polygons, failed_parts)?)
 }
 
 /// [`zonal_means`] over a zone's `parts` (each its rings), `each_rows(n)` asked as the raster's
@@ -3104,7 +3117,8 @@ impl<'a> ClassMeans<'a> {
 
 /// `bands` bands of `images` laid onto a north-up grid in `crs` of `cols` × `rows` cells of `cell`
 /// (in its units) from `extent`'s north-west corner: a cell takes the first image's value under
-/// its centre, or with `mean` the mean of all of theirs; no-data where none has one. Rows go on
+/// its centre, or with `mean` the mean of all of theirs; no-data where none has one. A cell an image's
+/// alpha draws see-through gives its colour and alpha bands none while another image has one. Rows go on
 /// several threads and count toward the run's progress, and a cancelled run stops (#1291).
 pub fn mosaic(
     images: &[&Raster],
@@ -3126,6 +3140,17 @@ pub fn mosaic(
         let (cc, rr) = r.transform.to_pixel(c);
         let (cc, rr) = (r.wrap_col(cc).floor(), rr.floor());
         (cc >= 0.0 && rr >= 0.0 && cc < f64::from(r.width) && rr < f64::from(r.height)).then_some((cc as i64, rr as i64))
+    };
+    // Each image's alpha and colour bands, and its cells they are see-through in.
+    let hidden: Vec<_> = images
+        .iter()
+        .map(|r| r.color.alpha(r.band_count()).and_then(|(alpha, colour)| Some((r.see_through_cells(colour.start)?, alpha, colour))))
+        .collect();
+    let shows = |image: usize, band: usize, i: usize| {
+        !hidden
+            .get(image)
+            .and_then(Option::as_ref)
+            .is_some_and(|(hides, alpha, colour)| (band == *alpha || colour.contains(&band)) && hides(i))
     };
     // Each row as a slice of every band, for one thread to fill.
     let mut by_band: Vec<_> = out.iter_mut().map(|b| b.chunks_mut(cols)).collect();
@@ -3153,13 +3178,18 @@ pub fn mosaic(
                     });
                 }
                 for (bi, band) in line.iter_mut().enumerate() {
-                    let vals = images.iter().zip(at.iter()).filter_map(|(r, a)| a.and_then(|(cc, rr)| r.value(bi, cc, rr)));
+                    let vals = images.iter().zip(at.iter()).enumerate().filter_map(|(k, (r, a))| {
+                        let (cc, rr) = (*a)?;
+                        r.value(bi, cc, rr).filter(|_| shows(k, bi, rr as usize * r.width as usize + cc as usize))
+                    });
                     let v = if mean {
                         let (sum, k) = vals.fold((0.0f64, 0usize), |(s, k), v| (s + v as f64, k + 1));
                         (k > 0).then_some((sum / k as f64) as f32)
                     } else {
                         vals.into_iter().next()
                     };
+                    // See-through in every image it lies in: as the first of them has it, alpha and all.
+                    let v = v.or_else(|| images.iter().zip(at.iter()).find_map(|(r, a)| a.and_then(|(cc, rr)| r.value(bi, cc, rr))));
                     if let (Some(v), Some(slot)) = (v, band.get_mut(col)) {
                         *slot = v;
                     }
@@ -3225,15 +3255,79 @@ pub struct Aligned {
     pub bands: Vec<Vec<f32>>,
     /// How many values were rounded, for images of a whole-number type.
     pub rounded: usize,
-    /// How many values came out equal to the fill, so read as none.
-    pub lost: usize,
+}
+
+/// The cells [`map_pieces`] and [`fill_missing`] take at a time.
+const PIECE_CELLS: usize = 1 << 20;
+
+/// How many pieces [`map_pieces`] makes of `cells` cells, for its caller to start the count of.
+pub fn pieces(cells: usize) -> usize {
+    cells.div_ceil(PIECE_CELLS)
+}
+
+/// `f` of each run of up to a million of `cells` cells, in their order, on several threads when there
+/// are enough; a cancelled run stops between them. Each counts toward the run's progress, which the
+/// caller starts ([`pieces`]), as it may map several bands.
+pub fn map_pieces<R: Send>(cells: usize, f: impl Fn(Range<usize>) -> R + Sync) -> Result<Vec<R>, String> {
+    let pieces: Vec<usize> = (0..pieces(cells)).collect();
+    let threads = crate::parallel::threads_for_rows(pieces.len(), cells, 0);
+    crate::parallel::try_map_shared_on(
+        &pieces,
+        threads,
+        || (),
+        |_, _, k| {
+            let from = k * PIECE_CELLS;
+            Ok::<_, String>(f(from..(from + PIECE_CELLS).min(cells)))
+        },
+    )
+}
+
+/// Gives the cells of `bands` without a value (NaN) `fill`. Returns how many others equal it. On
+/// several threads, stopping when cancelled.
+pub fn fill_missing(bands: &mut [Vec<f32>], fill: f32) -> Result<usize, String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let equal = AtomicUsize::new(0);
+    crate::control::begin(bands.iter().map(|b| pieces(b.len())).sum());
+    for band in bands {
+        let threads = crate::parallel::threads_for_rows(pieces(band.len()), band.len(), 0);
+        crate::parallel::for_each_row(
+            band.chunks_mut(PIECE_CELLS),
+            threads,
+            || (),
+            |_, _, piece| {
+                let mut same = 0;
+                for v in piece {
+                    if v.is_nan() {
+                        *v = fill;
+                    } else {
+                        same += usize::from(*v == fill);
+                    }
+                }
+                equal.fetch_add(same, Ordering::Relaxed);
+            },
+        )?;
+    }
+    Ok(equal.into_inner())
+}
+
+/// The value an image of three colour bands has for `band` of a mosaic of `bands` when that is the
+/// alpha band of other images in it: opaque, wherever one of its colours has a value.
+pub fn opaque_beside(r: &Raster, band: usize, bands: usize) -> Option<f32> {
+    let lacks = bands == 4 && band == 3 && r.band_count() == 3 && matches!(r.color, ColorHint::Rgb { alpha: false });
+    lacks.then(|| rustgis_data::raster::alpha_max(&r.data_type))
+}
+
+/// Whether any band of `r` has a value in cell `i` (row by row).
+pub fn has_value(r: &Raster, i: usize) -> bool {
+    r.bands.iter().any(|b| b.data.get(i).is_some_and(|v| r.is_valid(*v)))
 }
 
 /// `bands` bands of `images`, each lying whole cells (columns, rows) from the corner of a grid of
 /// `cols` × `rows`: a cell takes the value `overlap` picks of the images with one there, each band
-/// by itself, or `fill` where none has one. A cell an image's alpha draws see-through has none in
-/// its colour and alpha bands. The images are of one pixel type; a whole-number one gets whole
-/// numbers, halves rounded away from zero (a resampled image of such a type may hold decimals).
+/// by itself, or NaN where none has one. A cell an image's alpha draws see-through has none in
+/// its colour and alpha bands, and a three-band colour image among ones with alpha is opaque
+/// ([`opaque_beside`]). The images are of one pixel type; a whole-number one gets whole numbers,
+/// halves rounded away from zero (a resampled image of such a type may hold decimals).
 ///
 /// Pieces go on several threads and count toward the run's progress, and a cancelled run stops.
 pub fn mosaic_aligned(
@@ -3241,16 +3335,15 @@ pub fn mosaic_aligned(
     (cols, rows): (usize, usize),
     bands: usize,
     overlap: Overlap,
-    fill: f32,
 ) -> Result<Aligned, String> {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let mut out = (0..bands).map(|_| new_band(cols, rows, fill)).collect::<Result<Vec<_>, _>>()?;
+    let mut out = (0..bands).map(|_| new_band(cols, rows, f32::NAN)).collect::<Result<Vec<_>, _>>()?;
     let whole = images.first().is_some_and(|(r, _)| rustgis_data::raster::whole_number_type(&r.data_type));
     let cells = cols.saturating_mul(rows);
     let pieces = cells.div_ceil(ALIGNED_PIECE);
     let work = images.iter().map(|(r, _)| r.width as usize * r.height as usize).fold(cells, usize::saturating_add);
     let threads = crate::parallel::threads_for_rows(pieces, work, ALIGNED_PIECE * std::mem::size_of::<Settling>());
-    let (rounded, lost) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let rounded = AtomicUsize::new(0);
     crate::control::begin(pieces.saturating_mul(bands));
     for (b, band) in out.iter_mut().enumerate() {
         crate::parallel::for_each_row(band.chunks_mut(ALIGNED_PIECE), threads, Vec::new, |scratch: &mut Vec<Settling>, piece, out| {
@@ -3261,7 +3354,11 @@ pub fn mosaic_aligned(
             // A piece may lie under thousands of images.
             let mut pace = crate::control::Pace::default();
             for (r, (x, y)) in images {
-                let Some(source) = r.bands.get(b) else { continue };
+                let opaque = opaque_beside(r, b, bands);
+                let source = r.bands.get(b);
+                if source.is_none() && opaque.is_none() {
+                    continue;
+                }
                 let (w, h) = (r.width as usize, r.height as usize);
                 let hidden = r
                     .color
@@ -3280,10 +3377,12 @@ pub fn mosaic_aligned(
                         return;
                     }
                     let at = (row - y) * w + (start - left);
-                    let (Some(values), Some(cells)) = (source.data.get(at..at + (end - start)), scratch.get_mut(start - from..end - from))
-                    else {
+                    let Some(cells) = scratch.get_mut(start - from..end - from) else { continue };
+                    if let Some(opaque) = opaque {
+                        cells.iter_mut().enumerate().filter(|(k, _)| has_value(r, at + k)).for_each(|(_, cell)| cell.take(opaque, overlap));
                         continue;
-                    };
+                    }
+                    let Some(values) = source.and_then(|source| source.data.get(at..at + (end - start))) else { continue };
                     for (k, (v, cell)) in values.iter().zip(cells).enumerate() {
                         if r.is_valid(*v) && !hidden.as_ref().is_some_and(|hidden| hidden(at + k)) {
                             cell.take(*v, overlap);
@@ -3291,21 +3390,18 @@ pub fn mosaic_aligned(
                     }
                 }
             }
-            let (mut decimals, mut equal) = (0, 0);
+            let mut decimals = 0;
             for (slot, cell) in out.iter_mut().zip(scratch.iter()) {
                 if let Some(v) = cell.settled(overlap) {
                     let kept = if whole { v.round() } else { v };
                     decimals += usize::from(kept != v);
-                    let v = kept as f32;
-                    equal += usize::from(v == fill);
-                    *slot = v;
+                    *slot = kept as f32;
                 }
             }
             rounded.fetch_add(decimals, Ordering::Relaxed);
-            lost.fetch_add(equal, Ordering::Relaxed);
         })?;
     }
-    Ok(Aligned { bands: out, rounded: rounded.into_inner(), lost: lost.into_inner() })
+    Ok(Aligned { bands: out, rounded: rounded.into_inner() })
 }
 
 /// An error encountered while validating or transforming a polygon geometry.
@@ -3917,20 +4013,23 @@ impl ToWorld<'_> {
     }
 }
 
-/// Projects a complete ring to world coordinates without dropping failed vertices.
-fn world_ring(tr: ToWorld<'_>, ring: &[Coord]) -> Option<Vec<Coord>> {
+/// Projects a complete ring to world coordinates without dropping failed vertices: `None` when one
+/// fails. Cancel is looked at as it starts and every 4096 vertices.
+fn world_ring(tr: ToWorld<'_>, ring: &[Coord]) -> Result<Option<Vec<Coord>>, crate::control::Cancelled> {
     if ring.len() < 3 {
-        return None;
+        return Ok(None);
     }
-    ring.iter()
-        .map(|&c| {
-            if !c.is_finite() {
-                return None;
-            }
-            let w = tr.world(c)?;
-            w.is_finite().then_some(w)
-        })
-        .collect()
+    let mut world = Vec::with_capacity(ring.len());
+    for (i, &c) in ring.iter().enumerate() {
+        if i.is_multiple_of(4096) {
+            crate::control::check()?;
+        }
+        match c.is_finite().then(|| tr.world(c)).flatten().filter(|w| w.is_finite()) {
+            Some(w) => world.push(w),
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(world))
 }
 
 /// Converts a world-space ring to raster pixel coordinates, adding `(shift_x, shift_y)`.
@@ -3974,42 +4073,21 @@ pub(crate) fn polygon_mask_on(
     polygons: &[Vec<Vec<Coord>>],
     failed_parts: &mut Vec<usize>,
 ) -> Result<Option<(Range<u32>, Range<u32>, Vec<bool>)>, String> {
-    let Some(placed) = Placed::new(tr, t, size, polygons, failed_parts) else { return Ok(None) };
-    let (cols, rows) = (placed.cols.clone(), placed.rows.clone());
-    let (w, h) = ((cols.end - cols.start) as usize, (rows.end - rows.start) as usize);
-    let mut mask = new_band(w, h, false)?;
-    // Trimmed to the cells inside: reprojected vertices on cell edges land a hair either side.
-    let (mut tc0, mut tr0, mut tc1, mut tr1) = (usize::MAX, usize::MAX, 0, 0);
-    placed.spans(|row, span| {
-        let rr = (row - rows.start) as usize;
-        let (c0, c1) = ((span.start - cols.start) as usize, (span.end - cols.start) as usize);
-        if let Some(cells) = mask.get_mut(rr * w + c0..rr * w + c1) {
-            cells.fill(true);
-        }
-        (tc0, tr0, tc1, tr1) = (tc0.min(c0), tr0.min(rr), tc1.max(c1), tr1.max(rr + 1));
-    });
-    if tc0 >= tc1 || tr0 >= tr1 {
-        return Ok(None);
-    }
-    if (tc0, tr0, tc1, tr1) == (0, 0, w, h) {
-        return Ok(Some((cols, rows, mask)));
-    }
-    let mut trimmed = grid(tc1 - tc0, tr1 - tr0)?;
-    for rr in tr0..tr1 {
-        trimmed.extend_from_slice(mask.get(rr * w + tc0..rr * w + tc1).unwrap_or_default());
-    }
-    let cols = cols.start + tc0 as u32..cols.start + tc1 as u32;
-    let rows = rows.start + tr0 as u32..rows.start + tr1 as u32;
-    Ok(Some((cols, rows, trimmed)))
+    Placed::new(tr, t, size, polygons, failed_parts)?.map_or(Ok(None), |placed| placed.mask())
 }
 
 /// Polygons (each an exterior ring and its holes, their places reaching the grid's system by a
 /// [`ToWorld`]) projected to a grid's pixels, with the window of the grid around them.
-pub(crate) struct Placed {
-    parts: Vec<Vec<Vec<(f64, f64)>>>,
+pub struct Placed {
+    parts: Vec<PlacedPart>,
     width: u32,
     cols: Range<u32>,
     rows: Range<u32>,
+}
+
+struct PlacedPart {
+    rings: Vec<Vec<(f64, f64)>>,
+    bounds: Extent,
 }
 
 /// An edge of a ring, from `a` to `b` in pixels, crossing the centres of rows `first..end`.
@@ -4087,15 +4165,24 @@ impl Placed {
         size: (u32, u32),
         polygons: &[Vec<Vec<Coord>>],
         failed_parts: &mut Vec<usize>,
-    ) -> Option<Self> {
+    ) -> Result<Option<Self>, crate::control::Cancelled> {
         let (width, height) = size;
         let geo_span = geographic_longitude_span(tr.geographic_longitude_turn(), t, size);
+        // A copy a turn round that only touches the grid's edge holds no cell's centre, and would
+        // stretch the window over the whole grid: 360° in cells of 360 / 131946 degrees ends past
+        // 360 by a rounding, where a polygon from 0° has its second copy. The margin is for that
+        // rounding alone: on an overview a small part of a cell can hold centres of the file's.
+        let only_touches = |part: &[Vec<(f64, f64)>]| {
+            let all = |outside: &dyn Fn(&(f64, f64)) -> bool| part.iter().flatten().all(outside);
+            const MARGIN: f64 = 1e-6;
+            let (right, bottom) = (f64::from(width) - MARGIN, f64::from(height) - MARGIN);
+            all(&|p| p.0 < MARGIN) || all(&|p| p.1 < MARGIN) || all(&|p| p.0 > right) || all(&|p| p.1 > bottom)
+        };
         let mut parts: Vec<Vec<Vec<(f64, f64)>>> = Vec::new();
         for (index, rings) in polygons.iter().enumerate() {
             // Reject a complete part if any ring fails, so a lost hole cannot enlarge it.
-            let Some(world_part) =
-                (if rings.is_empty() { None } else { rings.iter().map(|ring| world_ring(tr, ring)).collect::<Option<Vec<_>>>() })
-            else {
+            let world_part = rings.iter().map(|ring| world_ring(tr, ring)).collect::<Result<Option<Vec<_>>, _>>()?;
+            let Some(world_part) = world_part.filter(|rings| !rings.is_empty()) else {
                 failed_parts.push(index);
                 continue;
             };
@@ -4103,11 +4190,14 @@ impl Placed {
             // over -180..180), emit every full-turn shift along the longitude axis that overlaps
             // the raster's longitude span (#2643).
             let shifts = geographic_longitude_shifts(geo_span, &world_part);
+            let several = shifts.len() > 1;
             let mut part_failed = false;
             let mut shifted_parts = Vec::with_capacity(shifts.len());
             for (shift_x, shift_y) in shifts {
                 if let Some(px_part) = world_part.iter().map(|ring| pixels_ring(t, ring, shift_x, shift_y)).collect::<Option<Vec<_>>>() {
-                    shifted_parts.push(px_part);
+                    if !(several && only_touches(&px_part)) {
+                        shifted_parts.push(px_part);
+                    }
                 } else {
                     part_failed = true;
                     break;
@@ -4119,32 +4209,131 @@ impl Placed {
                 parts.extend(shifted_parts);
             }
         }
-        let (mut c0, mut r0, mut c1, mut r1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for &(x, y) in parts.iter().flatten().flatten() {
-            (c0, r0, c1, r1) = (c0.min(x), r0.min(y), c1.max(x), r1.max(y));
+        let mut bounds = Extent::EMPTY;
+        let parts = parts
+            .into_iter()
+            .map(|rings| {
+                let mut part = Extent::EMPTY;
+                for &(x, y) in rings.iter().flatten() {
+                    part.expand(Coord::new(x, y));
+                }
+                bounds = bounds.union(&part);
+                PlacedPart { rings, bounds: part }
+            })
+            .collect();
+        if bounds.is_empty() {
+            return Ok(None);
         }
-        if !(c0.is_finite() && r0.is_finite() && c1.is_finite() && r1.is_finite()) {
-            return None;
-        }
+        let Extent { min_x: c0, min_y: r0, max_x: c1, max_y: r1 } = bounds;
         let clamp = |v: f64, n: u32| v.clamp(0.0, f64::from(n)) as u32;
         let cols = clamp(c0.floor(), width)..clamp(c1.ceil(), width);
         let rows = clamp(r0.floor(), height)..clamp(r1.ceil(), height);
-        (!cols.is_empty() && !rows.is_empty()).then_some(Self { parts, width, cols, rows })
+        Ok((!cols.is_empty() && !rows.is_empty()).then_some(Self { parts, width, cols, rows }))
+    }
+
+    /// The columns and rows of the grid around the polygons, before [`Placed::mask`] trims them to
+    /// the cells whose centres they hold: a polygon narrower than a cell still has its window.
+    pub fn window(&self) -> (Range<u32>, Range<u32>) {
+        (self.cols.clone(), self.rows.clone())
+    }
+
+    /// Heap storage of the projected rings, including the buffers that describe them.
+    pub(crate) fn storage_bytes(&self) -> usize {
+        self.parts.iter().fold(self.parts.capacity().saturating_mul(std::mem::size_of::<PlacedPart>()), |total, part| {
+            part.rings
+                .iter()
+                .fold(total.saturating_add(part.rings.capacity().saturating_mul(std::mem::size_of::<Vec<(f64, f64)>>())), |total, ring| {
+                    total.saturating_add(ring.capacity().saturating_mul(std::mem::size_of::<(f64, f64)>()))
+                })
+        })
+    }
+
+    /// The cells inside the polygons and their window, as [`polygon_mask`] gives them. It sets
+    /// aside a byte for each cell of [`Placed::window`].
+    pub fn mask(&self) -> Result<Option<(Range<u32>, Range<u32>, Vec<bool>)>, String> {
+        let (cols, rows) = self.window();
+        let (w, h) = ((cols.end - cols.start) as usize, (rows.end - rows.start) as usize);
+        let mut mask = new_band(w, h, false)?;
+        // Trimmed to the cells inside: reprojected vertices on cell edges land a hair either side.
+        let (mut tc0, mut tr0, mut tc1, mut tr1) = (usize::MAX, usize::MAX, 0, 0);
+        self.spans_in(&cols, &rows, |row, span| {
+            let rr = (row - rows.start) as usize;
+            let (c0, c1) = ((span.start - cols.start) as usize, (span.end - cols.start) as usize);
+            if let Some(cells) = mask.get_mut(rr * w + c0..rr * w + c1) {
+                cells.fill(true);
+            }
+            (tc0, tr0, tc1, tr1) = (tc0.min(c0), tr0.min(rr), tc1.max(c1), tr1.max(rr + 1));
+        })?;
+        if tc0 >= tc1 || tr0 >= tr1 {
+            return Ok(None);
+        }
+        if (tc0, tr0, tc1, tr1) == (0, 0, w, h) {
+            return Ok(Some((cols, rows, mask)));
+        }
+        let mut trimmed = grid(tc1 - tc0, tr1 - tr0)?;
+        for rr in tr0..tr1 {
+            trimmed.extend_from_slice(mask.get(rr * w + tc0..rr * w + tc1).unwrap_or_default());
+        }
+        let cols = cols.start + tc0 as u32..cols.start + tc1 as u32;
+        let rows = rows.start + tr0 as u32..rows.start + tr1 as u32;
+        Ok(Some((cols, rows, trimmed)))
     }
 
     /// Calls `span` with each row's runs of cells whose centres lie inside a polygon: even-odd
     /// within each polygon (holes cut out), so polygons that overlap may give a cell twice. Each
     /// edge is visited only on the rows it crosses, so a polygon's edges cost by their length
     /// on the grid, not by the rows times all the edges.
-    pub(crate) fn spans(&self, mut span: impl FnMut(u32, Range<u32>)) {
+    pub(crate) fn spans(&self, span: impl FnMut(u32, Range<u32>)) {
+        // Legacy callers check cancellation around their work.
+        let _ = self.scan(&self.cols, &self.rows, || Ok(()), span);
+    }
+
+    /// Tight full-grid bounds of the covered cells, without allocating a mask.
+    pub fn covered_window(&self) -> Result<Option<(Range<u32>, Range<u32>)>, String> {
+        let (mut left, mut top, mut right, mut bottom) = (u32::MAX, u32::MAX, 0, 0);
+        self.spans_in(&self.cols, &self.rows, |row, cols| {
+            (left, top, right, bottom) = (left.min(cols.start), top.min(row), right.max(cols.end), bottom.max(row + 1));
+        })?;
+        Ok((left < right && top < bottom).then_some((left..right, top..bottom)))
+    }
+
+    /// Mask of a requested full-grid block; every span is evaluated in original grid coordinates.
+    pub fn block_mask(&self, cols: &Range<u32>, rows: &Range<u32>) -> Result<Vec<bool>, String> {
+        let width = cols.len();
+        let mut mask = new_band(width, rows.len(), false)?;
+        self.spans_in(cols, rows, |row, span| {
+            let offset = (row - rows.start) as usize * width;
+            if let Some(cells) = mask.get_mut(offset + (span.start - cols.start) as usize..offset + (span.end - cols.start) as usize) {
+                cells.fill(true);
+            }
+        })?;
+        Ok(mask)
+    }
+
+    fn spans_in(&self, cols: &Range<u32>, rows: &Range<u32>, span: impl FnMut(u32, Range<u32>)) -> Result<(), crate::control::Cancelled> {
+        self.scan(cols, rows, crate::control::check, span)
+    }
+
+    fn scan(
+        &self,
+        cols: &Range<u32>,
+        rows: &Range<u32>,
+        check: impl Fn() -> Result<(), crate::control::Cancelled>,
+        mut span: impl FnMut(u32, Range<u32>),
+    ) -> Result<(), crate::control::Cancelled> {
         let clamp = |v: f64| v.clamp(0.0, f64::from(self.width)) as u32;
         let (mut edges, mut active, mut xs) = (Vec::new(), Vec::new(), Vec::new());
-        for rings in &self.parts {
+        let window = Extent::new(f64::from(cols.start), f64::from(rows.start), f64::from(cols.end), f64::from(rows.end));
+        for PlacedPart { rings, bounds } in &self.parts {
+            check()?;
+            if !window.intersects(bounds) {
+                continue;
+            }
             edges.clear();
             for ring in rings {
                 for (i, &a) in ring.iter().enumerate() {
                     let b = ring.get(i + 1).or(ring.first()).copied().unwrap_or(a);
-                    let (first, end) = (first_row_from(a.1.min(b.1), &self.rows), first_row_from(a.1.max(b.1), &self.rows));
+                    let (first, end) = (first_row_from(a.1.min(b.1), rows), first_row_from(a.1.max(b.1), rows));
                     if first < end {
                         edges.push(Edge { first, end, a, b });
                     }
@@ -4155,6 +4344,10 @@ impl Placed {
             let mut waiting = edges.iter().copied().peekable();
             active.clear();
             for row in start..stop {
+                if row.is_multiple_of(256) {
+                    check()?;
+                }
+
                 while let Some(e) = waiting.next_if(|e| e.first == row) {
                     active.push(e);
                 }
@@ -4165,14 +4358,15 @@ impl Placed {
                 xs.sort_by(f64::total_cmp);
                 for &[x0, x1] in xs.as_chunks::<2>().0 {
                     // Cells whose centre (col + 0.5) lies in [x0, x1).
-                    let a = clamp((x0 - 0.5).ceil()).max(self.cols.start);
-                    let b = clamp((x1 - 0.5).ceil()).min(self.cols.end);
+                    let a = clamp((x0 - 0.5).ceil()).max(cols.start);
+                    let b = clamp((x1 - 0.5).ceil()).min(cols.end);
                     if a < b {
                         span(row, a..b);
                     }
                 }
             }
         }
+        Ok(())
     }
 }
 
@@ -4320,31 +4514,132 @@ pub(crate) fn zonal_statistics_from(
         return Ok(vec![ZoneStats::default(); bands.len()]);
     };
 
-    let w = (cols.end - cols.start) as usize;
-    let mut accs: Vec<Accumulator> = (0..bands.len()).map(|_| Accumulator::new()).collect();
+    let mut accs = (0..bands.len()).map(|_| Accumulator::new()).collect::<Vec<_>>();
+    accumulate_zone(r, (0, 0), bands, cols, rows, &mask, &mut accs)?;
+    Ok(accs.iter().map(Accumulator::stats).collect())
+}
 
-    for (ri, row) in rows.enumerate() {
-        let line_offset = ri * w;
-        let line = match mask.get(line_offset..line_offset + w) {
-            Some(l) => l,
-            None => continue,
-        };
-        for (ci, &inside) in line.iter().enumerate() {
-            if !inside {
-                continue;
+/// A window of columns and rows on the full-resolution raster grid.
+pub type ZoneWindow = (Range<u32>, Range<u32>);
+
+/// A consumer of a full-resolution block and its placement on the original grid.
+pub type ZoneBlock<'a> = dyn FnMut(&Raster, (u32, u32), Range<u32>, Range<u32>) -> Result<(), String> + 'a;
+
+/// Reads zones in bounded blocks, left to right within each strip and top to bottom across strips.
+pub trait ZoneRaster {
+    /// The transform and dimensions of the full-resolution grid.
+    fn grid(&self) -> (GeoTransform, (u32, u32));
+
+    /// Visits each block intersecting the window, with its position on the full grid.
+    fn visit(&self, window: ZoneWindow, block: &mut ZoneBlock<'_>) -> Result<(), String>;
+
+    /// Visits disjoint blocks covering the windows. Tile readers can skip gaps in the union.
+    fn visit_union(&self, windows: &[ZoneWindow], block: &mut ZoneBlock<'_>) -> Result<(), String> {
+        let Some((cols, rows)) = windows.first() else { return Ok(()) };
+        let (mut cols, mut rows) = (cols.clone(), rows.clone());
+        for (x, y) in windows.iter().skip(1) {
+            crate::control::check()?;
+            cols = cols.start.min(x.start)..cols.end.max(x.end);
+            rows = rows.start.min(y.start)..rows.end.max(y.end);
+        }
+        self.visit((cols, rows), block)
+    }
+}
+
+pub(crate) fn zonal_statistics_blocks(
+    source: &dyn ZoneRaster,
+    bands: &[usize],
+    zones: &[Option<Placed>],
+    threads: Option<usize>,
+) -> Result<Vec<Vec<ZoneStats>>, String> {
+    let extent = |(x, y): &ZoneWindow| Extent::new(x.start.into(), y.start.into(), x.end.into(), y.end.into());
+    let windows: Vec<_> = zones.iter().map(|z| z.as_ref().map(Placed::window)).collect();
+    let index = crate::tools::ExtentIndex::with_checks(
+        windows.iter().map(|window| window.as_ref().map_or(Extent::EMPTY, extent)),
+        crate::control::check,
+    )?;
+    let covered: Vec<_> = windows.iter().flatten().cloned().collect();
+    let mut totals = vec![vec![Accumulator::new(); bands.len()]; zones.len()];
+    let mut hits = Vec::new();
+    let mut work = Vec::new();
+    source.visit_union(&covered, &mut |r, at, cols, rows| {
+        crate::control::check()?;
+        index.checked_candidates_into(&Extent::new(cols.start.into(), rows.start.into(), cols.end.into(), rows.end.into()), &mut hits)?;
+        work.clear();
+        for &i in &hits {
+            let Some(Some((x, y))) = windows.get(i) else { continue };
+            let cols = cols.start.max(x.start)..cols.end.min(x.end);
+            let rows = rows.start.max(y.start)..rows.end.min(y.end);
+            if !cols.is_empty() && !rows.is_empty() {
+                work.push((i, cols, rows));
             }
-            let col = cols.start + ci as u32;
-            for (acc_idx, &band) in bands.iter().enumerate() {
-                if let Some(v) = r.value(band, col as i64, row as i64)
-                    && let Some(acc) = accs.get_mut(acc_idx)
-                {
+        }
+        let area = |c: &Range<u32>, r: &Range<u32>| c.len().saturating_mul(r.len());
+        // A worker also holds the scanline's edge, active-edge and intersection buffers.
+        let scratch = work
+            .iter()
+            .map(|(i, c, r)| {
+                let geometry = zones.get(*i).and_then(Option::as_ref).map_or(0, Placed::storage_bytes);
+                area(c, r).saturating_add(geometry.saturating_mul(6))
+            })
+            .max()
+            .unwrap_or(1);
+        let cells = work.iter().map(|(_, c, r)| area(c, r)).fold(0_usize, usize::saturating_add);
+        let workers = crate::parallel::threads_for_rows(work.len(), cells, scratch).min(threads.unwrap_or(usize::MAX));
+        // Each zone sees the same blocks and cells in the same order on any number of threads.
+        let updated = crate::parallel::try_map_chunks_on(
+            &work,
+            workers,
+            || (),
+            |_, _, (i, cols, rows)| {
+                let placed = zones.get(*i).and_then(Option::as_ref).ok_or("zone is missing")?;
+                let mut accs = totals.get(*i).cloned().ok_or("zone statistics are missing")?;
+                let mask = placed.block_mask(cols, rows)?;
+                accumulate_zone(r, at, bands, cols.clone(), rows.clone(), &mask, &mut accs)?;
+                Ok::<_, String>(accs)
+            },
+        )?;
+        for ((i, _, _), stats) in work.iter().zip(updated) {
+            if let Some(slot) = totals.get_mut(*i) {
+                *slot = stats;
+            }
+        }
+        Ok(())
+    })?;
+    Ok(totals.iter().map(|accs| accs.iter().map(Accumulator::stats).collect()).collect())
+}
+
+fn accumulate_zone(
+    r: &Raster,
+    at: (u32, u32),
+    bands: &[usize],
+    cols: Range<u32>,
+    rows: Range<u32>,
+    mask: &[bool],
+    accs: &mut [Accumulator],
+) -> Result<(), String> {
+    let w = cols.len();
+    let left = cols.start.checked_sub(at.0).ok_or("zone columns start outside their raster block")? as usize;
+    let top = rows.start.checked_sub(at.1).ok_or("zone rows start outside their raster block")? as usize;
+    let stride = r.width as usize;
+    if left.saturating_add(w) > stride || top.saturating_add(rows.len()) > r.height as usize {
+        return Err("zone window extends outside its raster block".into());
+    }
+    for (&band, acc) in bands.iter().zip(accs) {
+        let data = r.bands.get(band).ok_or("a zonal statistics band is missing")?;
+        for (i, kept) in mask.chunks_exact(w.max(1)).enumerate() {
+            crate::control::check()?;
+            let start = (top + i) * stride + left;
+            let values = data.data.get(start..start + w).ok_or("zone row is missing from its raster block")?;
+            for (&inside, &v) in kept.iter().zip(values) {
+                if inside && r.is_valid(v) {
                     acc.add(f64::from(v));
                 }
             }
         }
     }
 
-    Ok(accs.into_iter().map(|acc| acc.stats()).collect())
+    Ok(())
 }
 
 const KNOWN_BAND_MATH_FUNCTIONS: &str = "sqrt, pow, abs, exp, ln, log10, round, floor, ceil, int, min, max, con, setnull, isnull";
@@ -5164,8 +5459,8 @@ mod tests {
         let images = [(&a, (0, 100)), (&b, (401, 0)), (&c, (380, 200))];
         assert!(cols * rows > 4 * ALIGNED_PIECE && !ALIGNED_PIECE.is_multiple_of(cols));
         for overlap in [Overlap::Last, Overlap::Mean, Overlap::Min, Overlap::Max] {
-            let Aligned { bands: out, rounded, lost } = mosaic_aligned(&images, (cols, rows), 2, overlap, -1.0).unwrap();
-            assert_eq!((rounded, lost), (0, 0));
+            let Aligned { bands: out, rounded } = mosaic_aligned(&images, (cols, rows), 2, overlap).unwrap();
+            assert_eq!(rounded, 0);
             for (band, i) in (0..2).flat_map(|b| (0..cols * rows).map(move |i| (b, i))) {
                 let (col, row) = ((i % cols) as i64, (i / cols) as i64);
                 let v: Vec<f32> = images
@@ -5175,7 +5470,10 @@ mod tests {
                     .filter_map(|(r, c, rr)| r.value(band, c, rr))
                     .collect();
                 let want = match overlap {
-                    _ if v.is_empty() => -1.0,
+                    _ if v.is_empty() => {
+                        assert!(out[band][i].is_nan(), "{overlap:?}: band {band} at {col}, {row}");
+                        continue;
+                    }
                     Overlap::Last => v[v.len() - 1],
                     Overlap::Mean => (v.iter().map(|v| f64::from(*v)).sum::<f64>() / v.len() as f64) as f32,
                     Overlap::Min => v.iter().copied().fold(f32::INFINITY, f32::min),
@@ -5184,7 +5482,7 @@ mod tests {
                 assert_eq!(out[band][i], want, "{overlap:?}: band {band} at {col}, {row}");
             }
         }
-        assert_eq!(mosaic_aligned(&[], (0, 5), 1, Overlap::Min, 0.0).unwrap().bands, [Vec::<f32>::new()]);
+        assert_eq!(mosaic_aligned(&[], (0, 5), 1, Overlap::Min).unwrap().bands, [Vec::<f32>::new()]);
     }
 
     /// Many images on one piece are stopped among them, not once they are all read.
@@ -5194,7 +5492,7 @@ mod tests {
         let r = Raster::new("i", 256, 256, vec![vec![1.0; 1 << 16]], gt, Crs::Epsg(32633), None, ColorHint::Gray, "Float32").unwrap();
         let images = vec![(&r, (0, 0)); 200];
         let run = |control: &std::sync::Arc<crate::control::Control>| {
-            crate::run_under("Mosaic", control, || mosaic_aligned(&images, (256, 256), 1, Overlap::Last, -1.0).map(drop))
+            crate::run_under("Mosaic", control, || mosaic_aligned(&images, (256, 256), 1, Overlap::Last).map(drop))
         };
         let counting = crate::control::Control::cancelled_at_look(u64::MAX);
         run(&counting).unwrap();
@@ -6868,7 +7166,7 @@ mod tests {
                     rings
                         .iter()
                         .map(|ring| {
-                            let world = world_ring(ToWorld::LonLat(&tr), ring).unwrap();
+                            let world = world_ring(ToWorld::LonLat(&tr), ring).unwrap().unwrap();
                             pixels_ring(&t, &world, 0.0, 0.0).unwrap()
                         })
                         .collect()
@@ -7758,8 +8056,35 @@ mod tests {
         assert_eq!(mask.iter().filter(|&&b| b).count(), 100);
         // A zone at 0..1 on a 0..360 raster must not emit a redundant edge-touching +360 copy.
         let edge_zone = vec![vec![vec![Coord::new(0.0, 35.0), Coord::new(1.0, 35.0), Coord::new(1.0, 45.0), Coord::new(0.0, 45.0)]]];
-        let placed = Placed::new(ToWorld::LonLat(r.transformer()), &gt, (360, 100), &edge_zone, &mut Vec::new()).unwrap();
+        let placed = Placed::new(ToWorld::LonLat(r.transformer()), &gt, (360, 100), &edge_zone, &mut Vec::new()).unwrap().unwrap();
         assert_eq!(placed.cols, 0..1);
+        // Nor on a grid that ends past 360° by a rounding, where it would stretch the window over
+        // all of it (8.7 billion cells); one that holds a cell's centre there does.
+        let cell = 360.0 / 131_946.0;
+        let window = |origin_x: f64| {
+            let gt = GeoTransform { origin_x, origin_y: 90.0, pixel_width: cell, pixel_height: -cell };
+            let strip = vec![vec![Coord::new(0.0, -80.0), Coord::new(0.1, -80.0), Coord::new(0.1, 80.0), Coord::new(0.0, 80.0)]];
+            let size = (131_946, 65_973);
+            assert!(gt.pixel_width * f64::from(size.0) > 360.0);
+            place_polygons(&r, (&gt, size), Crs::LonLat, &[strip], &mut Vec::new()).unwrap().unwrap().window()
+        };
+        assert_eq!(window(0.0), (0..37, 3665..62_308));
+        assert_eq!(window(cell).0, 0..131_946);
+        // A polygon a tenth of an overview's pixel either side of 0° keeps its window there: it
+        // holds centres of the file's own cells at both edges.
+        let narrow = vec![vec![Coord::new(-0.008, 10.0), Coord::new(0.008, 10.0), Coord::new(0.008, 10.1), Coord::new(-0.008, 10.1)]];
+        let on = |cell: f64, size| {
+            let gt = GeoTransform { origin_x: 0.0, origin_y: 90.0, pixel_width: cell, pixel_height: -cell };
+            place_polygons(&r, (&gt, size), Crs::LonLat, std::slice::from_ref(&narrow), &mut Vec::new()).unwrap()
+        };
+        assert_eq!(on(0.08, (4500, 2250)).map(|p| p.window()), Some((0..4500, 998..1000)));
+        let (cols, _, mask) = on(0.01, (36_000, 18_000)).unwrap().mask().unwrap().unwrap();
+        assert_eq!((cols, mask.iter().filter(|&&b| b).count()), (0..36_000, 20));
+        // Cancel stops it within a long ring.
+        let ring = (0..10_000).map(|i| Coord::new(f64::from(i) / 1000.0, f64::from(i % 2))).collect();
+        let control = crate::control::Control::cancelled_at_look(3);
+        let long = || place_polygons(&r, (&gt, (360, 100)), Crs::LonLat, &[vec![ring]], &mut Vec::new()).map(|_| ());
+        assert!(crate::run_under("Clip", &control, long).unwrap_err().contains("cancelled"));
         // Arbitrary integer full-turn offsets (e.g. 720..730 raster with 0..10 zone) also wrap.
         let gt720 = GeoTransform { origin_x: 720.0, origin_y: 50.0, pixel_width: 1.0, pixel_height: -1.0 };
         let r720 = Raster::new("g720", 10, 20, vec![vec![1.0; 200]], gt720, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();

@@ -208,7 +208,7 @@ impl Job {
 const MOST_LAYERS: usize = 10_000;
 
 /// The layers of `map` that `layer` gives: one by name or id, or a list of them.
-fn named(map: &Map, layer: &Value) -> Result<Vec<u32>, String> {
+pub(super) fn named(map: &Map, layer: &Value) -> Result<Vec<u32>, String> {
     let one = |v: &Value| -> Result<u32, String> {
         if !(v.is_number() || v.is_string()) {
             return Err("each layer is a name or an id".into());

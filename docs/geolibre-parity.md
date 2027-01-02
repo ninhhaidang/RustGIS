@@ -234,8 +234,9 @@ storymaps.md_
 - [ ] **Embed API**: a `postMessage` protocol, an npm client, viewer-only and map-only modes, deep
   links. Partial: the web app embeddable with `?embed`, exchanging the project through
   `postMessage` (`apps/rustgis-web/src/embed.rs`); no npm client.
-- [ ] **Import QGIS (`.qgs/.qgz`) and ArcGIS Pro (`.aprx/.mapx`) projects**. Partial: supported
-  QGIS projects open as maps (`project.importQgis`). Missing: ArcGIS Pro (_Exploratory_).
+- [ ] **Import QGIS and ArcGIS Pro projects**. Supported QGIS projects open as maps
+  (`project.importQgis`). `project.importArcgisPro` opens feature layers and groups in
+  `.lyrx` and `.mapx` files. ArcGIS Pro project files (`.aprx`) remain exploratory.
 - [ ] **Autosave, project history, crash recovery, snapshot compare**. Partial: undo, per-layer
   archive restore, and autosave with crash recovery in the desktop app
   ([#873](https://github.com/opengeos/RustGIS/issues/873)); the browser has neither yet.

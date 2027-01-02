@@ -612,7 +612,7 @@ pub(crate) struct Landed {
 /// answer [`Pages`] asks for is fetched in the background and handed to it, until the collection
 /// is read; then it is added as the download it began as.
 pub struct PageRead {
-    landed: Landed,
+    pub(crate) landed: Landed,
     pages: Box<Pages>,
     /// The bytes the answers still to come may take (the download's budget, less the features
     /// read).
@@ -623,6 +623,11 @@ pub struct PageRead {
     slot: Slot<Result<(Vec<u8>, Reach), String>>,
     /// When the answer was asked for: a layer's description that hangs is given up on.
     asked: web_time::Instant,
+    /// Whether this asks a second time for an answer a busy server refused: a second refusal
+    /// stands.
+    again: bool,
+    /// When to ask again, while the wait a refusal named runs.
+    ask_at: Option<web_time::Instant>,
 }
 
 /// Starts reading a service's features (`landed`, its download started but nothing fetched yet)
@@ -661,7 +666,7 @@ pub fn poll_pages(app: &mut RustGisApp, ctx: &egui::Context) {
     if app.ui.service_pages.is_empty() {
         return;
     }
-    for read in std::mem::take(&mut app.ui.service_pages) {
+    for mut read in std::mem::take(&mut app.ui.service_pages) {
         if !app.session.download_is_pending(read.landed.id) {
             let url = rustgis_engine::sources::address_in_message(&read.landed.url);
             let why = i18n::fmt("{url}: downloaded after its project was closed, so it wasn't added", &[("url", &url)]);
@@ -670,7 +675,26 @@ pub fn poll_pages(app: &mut RustGisApp, ctx: &egui::Context) {
             app.session.notify(why, false);
             continue;
         }
+        // Waiting as its server asked: no answer is due, so none is given up on. One cancelled goes
+        // on at once, to say so.
+        if let Some(at) = read.ask_at {
+            if web_time::Instant::now() < at && cache::check_still(&app.session.download_still(read.landed.id)).is_ok() {
+                app.ui.service_pages.push(read);
+            } else {
+                take_step(app, read.landed, read.left, read.reach, Step::Fetch(read.pages), true);
+            }
+            continue;
+        }
         let answer = read.slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+        // Refused by a busy server that said when to come back: asked once more then.
+        if let Some(Err(refused)) = &answer
+            && !read.again
+            && let Some(wait) = rustgis_engine::cmd::server_wait::short_wait(refused)
+        {
+            read.ask_at = Some(web_time::Instant::now() + wait);
+            app.ui.service_pages.push(read);
+            continue;
+        }
         // A description that takes too long is given up on; a feature page can be retried at a
         // smaller size. Native downloads end then too; a browser's late answer is dropped.
         let describing = read.pages.describing();
@@ -711,7 +735,12 @@ fn next_request(app: &mut RustGisApp, params: &Value, pages: &Pages, reach: Reac
 /// unread), or why it couldn't be fetched said. Each answer is fetched within `reach`, where the
 /// one before it was read (the first within the user's own reach), and within the layer's record:
 /// a page read from the internet leads only there, as the engine's paging does.
-pub(crate) fn go_on(app: &mut RustGisApp, mut landed: Landed, left: usize, reach: Reach, mut step: Step) {
+pub(crate) fn go_on(app: &mut RustGisApp, landed: Landed, left: usize, reach: Reach, step: Step) {
+    take_step(app, landed, left, reach, step, false);
+}
+
+/// [`go_on`]; with `again`, `step` asks a second time for the answer a busy server refused.
+fn take_step(app: &mut RustGisApp, mut landed: Landed, left: usize, reach: Reach, mut step: Step, again: bool) {
     if let Err(e) = app.session.download_continues(landed.id) {
         app.session.request_failed(&landed.params, &e);
         app.landed_in_dialog(&landed.params, Err(&e));
@@ -746,7 +775,16 @@ pub(crate) fn go_on(app: &mut RustGisApp, mut landed: Landed, left: usize, reach
                     Ok(url) => crate::fetch_within(&url, left, pages.page_timeout(), reach),
                     Err(e) => Slot::new(std::sync::Mutex::new(Some(Err(e)))),
                 };
-                app.ui.service_pages.push(PageRead { landed, pages, left, reach, slot, asked: web_time::Instant::now() });
+                app.ui.service_pages.push(PageRead {
+                    landed,
+                    pages,
+                    left,
+                    reach,
+                    slot,
+                    asked: web_time::Instant::now(),
+                    again,
+                    ask_at: None,
+                });
             }
             Step::Done(bytes, notes) => {
                 noted(app, &landed, notes);
@@ -1090,6 +1128,86 @@ mod tests {
             assert_eq!(asked[1].1, observed, "the next page, the first observed {observed:?}");
             let layer = app.session.map().layers.iter().find(|l| l.name == "Parcels");
             assert_eq!(layer.map(|l| l.dataset.features.len()), Some(2), "{:?}", app.dialogs.error);
+        }
+    }
+
+    /// A page a busy server refuses is asked for once more when it said, off the frame: neither the
+    /// wait nor a page's own time limit gives it up meanwhile. Refused again, for the wait or as a
+    /// query it doesn't take, what was read is kept. The status bar's Cancel ends the wait, and
+    /// nothing is added.
+    #[test]
+    fn a_refused_feature_page_is_asked_for_again_when_its_server_says() {
+        use egui_kittest::kittest::Queryable;
+        use rustgis_engine::render::rustgis_tiles::address::Origin;
+        const LAYER: &str = "https://pages-busy.example/arcgis/rest/services/P/FeatureServer/0";
+        for (refusals, wait, asked, features) in [(1, 1, 2, 2), (2, 1, 2, 1), (3, 1, 2, 1), (1, 31, 1, 1), (1, 30, 1, 0)] {
+            let _turn = crate::fetching::turn();
+            let log = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let hits = log.clone();
+            cache::set_fetcher_with_origin(move |url, ceiling, done, _| {
+                let clean = cache::split_download_limit(&url).0.to_string();
+                let offset = usize::from(clean.contains("resultOffset=1"));
+                // How often the second page was asked for before.
+                let before = if offset == 1 { hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst) } else { refusals };
+                if before == 1 && refusals == 3 {
+                    return done(Err("http status: 400".into()));
+                }
+                if before < refusals {
+                    return done(Err(format!("http status: 429 (retry after {wait} s)")));
+                }
+                let body = if clean.contains("/query") {
+                    json!({"type": "FeatureCollection", "exceededTransferLimit": offset == 0, "features": [{"type": "Feature", "id": offset + 1,
+                        "geometry": {"type": "Point", "coordinates": [offset, 0]}, "properties": {"OBJECTID": offset + 1}}]})
+                } else {
+                    json!({"id": 0, "name": "P", "type": "Feature Layer", "geometryType": "esriGeometryPoint", "maxRecordCount": 2,
+                        "objectIdField": "OBJECTID", "advancedQueryCapabilities": {"supportsPagination": true},
+                        "fields": [{"name": "OBJECTID", "type": "esriFieldTypeOID"}]})
+                };
+                let origin = Origin::named(&clean).narrow_reach(ceiling);
+                done(Ok(cache::Fetched { validators: Default::default(), bytes: body.to_string().into_bytes(), origin }));
+            });
+            let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+            app.run(
+                "ui.addUrl",
+                json!({"url": format!("{LAYER}/query?where=OBJECTID%3E0&outFields=*&f=geojson"), "name": "Busy", "service": true}),
+            )
+            .unwrap();
+            let until = web_time::Instant::now() + std::time::Duration::from_secs(20);
+            let mut cancelled = false;
+            while !app.ui.service_pages.is_empty() && web_time::Instant::now() < until {
+                poll_pages(&mut app, &egui::Context::default());
+                if features == 0 && app.ui.service_pages.first().is_some_and(|read| read.ask_at.is_some()) {
+                    let id = app.ui.service_pages[0].landed.id;
+                    let mut h =
+                        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(egui::vec2(1400.0, 800.0)).build_ui_state(
+                            |ui, app: &mut RustGisApp| {
+                                let ctx = ui.ctx().clone();
+                                app.logic(&ctx);
+                                app.ui(ui);
+                            },
+                            app,
+                        );
+                    h.run_steps(3);
+                    h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").click();
+                    h.run_steps(2);
+                    assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, "Cancel").is_none());
+                    app = h.into_state();
+                    assert!(app.ui.service_pages.is_empty() && !app.session.download_is_pending(id));
+                    assert!(app.session.notices.iter().any(|n| n.text.ends_with("cancelled")), "{:?}", app.session.notices);
+                    cancelled = true;
+                }
+                // As if asked long ago, past a page's own 10 seconds.
+                for read in app.ui.service_pages.iter_mut().filter(|read| read.ask_at.is_some()) {
+                    read.asked = read.asked.checked_sub(std::time::Duration::from_secs(1)).unwrap_or(read.asked);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: the server's own wait is the case under test
+            }
+            assert_eq!(cancelled, features == 0, "cancelled while it waited");
+            assert_eq!(log.load(std::sync::atomic::Ordering::SeqCst), asked, "refused {refusals} times, {wait} s");
+            let layer = app.session.map().layers.iter().find(|l| l.name == "Busy");
+            assert_eq!(layer.map_or(0, |l| l.dataset.features.len()), features, "{:?}", app.dialogs.error);
+            let lost = app.session.notices_since(0).iter().filter(|n| n.loss().is_some()).count();
+            assert_eq!(lost, usize::from(features == 1), "refused {refusals} times, {wait} s");
         }
     }
 

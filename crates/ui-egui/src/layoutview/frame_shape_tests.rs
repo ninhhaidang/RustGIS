@@ -65,7 +65,7 @@ fn a_frame_is_shaped_by_a_layer_from_its_format_pane() {
     assert!(h.query_by_role_and_label(Role::TextInput, "Filter").is_none(), "no filter for a rectangle");
     let depth = h.state().session.undo_depth();
     pick(&mut h, "Polygons of Countries");
-    assert_eq!(shape(&h, li, id), FrameShape::Layer { layer: "Countries".into(), filter: None, buffer: 0.0 });
+    assert_eq!(shape(&h, li, id), FrameShape::Layer { layer: "Countries".into(), filter: None, buffer: 0.0, selected_only: false });
     assert_eq!(h.state().session.undo_depth(), depth + 1);
     assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Shape").value().as_deref(), Some("Polygons of Countries"));
     // Picking the shape it has changes nothing.
@@ -77,7 +77,7 @@ fn a_frame_is_shaped_by_a_layer_from_its_format_pane() {
     h.run_steps(2);
     h.key_press(Key::Enter);
     h.run_steps(3);
-    let brazil = FrameShape::Layer { layer: "Countries".into(), filter: Some("NAME = 'Brazil'".into()), buffer: 0.0 };
+    let brazil = FrameShape::Layer { layer: "Countries".into(), filter: Some("NAME = 'Brazil'".into()), buffer: 0.0, selected_only: false };
     assert_eq!(shape(&h, li, id), brazil);
     // Picking its layer again keeps the filter.
     pick(&mut h, "Polygons of Countries");
@@ -141,7 +141,10 @@ fn a_typed_filter_is_saved_with_the_drafts() {
     h.get_by_label("Filter").type_text("NAME = 'Chile'");
     h.run_steps(2);
     super::commit_drafts(h.state_mut());
-    assert_eq!(shape(&h, li, id), FrameShape::Layer { layer: "Countries".into(), filter: Some("NAME = 'Chile'".into()), buffer: 0.0 });
+    assert_eq!(
+        shape(&h, li, id),
+        FrameShape::Layer { layer: "Countries".into(), filter: Some("NAME = 'Chile'".into()), buffer: 0.0, selected_only: false }
+    );
 }
 
 /// Sets the Buffer box to `mm`, as a screen reader does.
@@ -176,6 +179,7 @@ fn a_frames_buffer_is_set_from_its_format_pane_and_kept() {
         layer: layer.into(),
         filter: filter.map(str::to_string),
         buffer,
+        selected_only: false,
     };
     set_buffer(&mut h, 3.0);
     assert_eq!(shape(&h, li, id), shaped("Countries", None, 3.0));
@@ -200,6 +204,43 @@ fn a_frames_buffer_is_set_from_its_format_pane_and_kept() {
     assert_eq!(shape(&h, li, id), shaped("Lakes", None, 100.0));
 }
 
+/// **Selected only** keeps the frame to the layer's selected features (#5083), one undo step, and
+/// the filter and the buffer, set or saved with the drafts, keep it; another layer starts without it.
+#[test]
+fn a_frame_takes_only_the_selected_features_from_its_format_pane() {
+    let (mut h, li, id) = pane();
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Selected only").is_none(), "not for a rectangle");
+    pick(&mut h, "Polygons of Countries");
+    let shaped = |layer: &str, filter: Option<&str>, buffer: f64, selected_only: bool| FrameShape::Layer {
+        layer: layer.into(),
+        filter: filter.map(str::to_string),
+        buffer,
+        selected_only,
+    };
+    type_filter(&mut h, "NAME = 'Brazil'");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    set_buffer(&mut h, 3.0);
+    let depth = h.state().session.undo_depth();
+    h.get_by_role_and_label(Role::CheckBox, "Selected only").click();
+    h.run_steps(3);
+    assert_eq!(shape(&h, li, id), shaped("Countries", Some("NAME = 'Brazil'"), 3.0, true));
+    assert_eq!(h.state().session.undo_depth(), depth + 1);
+    set_buffer(&mut h, -1.5);
+    assert_eq!(shape(&h, li, id), shaped("Countries", Some("NAME = 'Brazil'"), -1.5, true), "the buffer keeps it");
+    h.get_by_label("Filter").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    h.get_by_label("Filter").type_text("NAME = 'Chile'");
+    h.run_steps(2);
+    super::commit_drafts(h.state_mut());
+    assert_eq!(shape(&h, li, id), shaped("Countries", Some("NAME = 'Chile'"), -1.5, true), "the saved draft keeps it");
+    h.run_steps(3);
+    pick(&mut h, "Polygons of Lakes");
+    assert_eq!(shape(&h, li, id), shaped("Lakes", None, -1.5, false));
+}
+
 /// A screen reader can focus Buffer and set it in one frame, while a filter is typed but not sent:
 /// the filter is sent as its box loses the focus, and the buffer is set with it.
 #[test]
@@ -214,7 +255,7 @@ fn a_buffer_set_as_the_filter_loses_the_focus_keeps_the_filter_typed() {
     h.run_steps(1);
     h.get_by_label("Filter").type_text("NAME = 'Chile'");
     h.run_steps(2);
-    let brazil = FrameShape::Layer { layer: "Countries".into(), filter: Some("NAME = 'Brazil'".into()), buffer: 0.0 };
+    let brazil = FrameShape::Layer { layer: "Countries".into(), filter: Some("NAME = 'Brazil'".into()), buffer: 0.0, selected_only: false };
     assert_eq!(shape(&h, li, id), brazil, "the typed filter isn't sent yet");
     // Put in one frame's input: the harness gives each event it queues a frame of its own.
     let (target_node, target_tree) = h.get_by_role_and_label(Role::SpinButton, "Buffer").accesskit_node().locate();
@@ -223,6 +264,6 @@ fn a_buffer_set_as_the_filter_loses_the_focus_keeps_the_filter_typed() {
         h.input_mut().events.push(egui::Event::AccessKitActionRequest(request));
     }
     h.run_steps(3);
-    let chile = FrameShape::Layer { layer: "Countries".into(), filter: Some("NAME = 'Chile'".into()), buffer: 3.0 };
+    let chile = FrameShape::Layer { layer: "Countries".into(), filter: Some("NAME = 'Chile'".into()), buffer: 3.0, selected_only: false };
     assert_eq!(shape(&h, li, id), chile);
 }

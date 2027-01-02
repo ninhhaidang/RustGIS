@@ -16,11 +16,17 @@ use serde_json::{Value, json};
 use super::ps;
 #[cfg(target_arch = "wasm32")]
 use super::reads::{no_read as prepare_listing, no_read as prepare_add};
+#[cfg(not(target_arch = "wasm32"))]
+use super::server_wait;
 use crate::render::rustgis_tiles::{address::Reach, cache};
 use crate::{CmdResult, CommandSpec as C, Session};
 
 #[path = "service_group.rs"]
 pub(crate) mod group;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "service_wait_tests.rs"]
+mod wait_tests;
 
 /// The total feature response bytes accepted by a grouped import or refresh.
 pub const MAX_GROUP_BYTES: usize = 64 << 20;
@@ -679,7 +685,8 @@ pub(crate) fn bounds_of(v: Option<&Value>) -> Result<Option<[f64; 4]>, String> {
 /// [`DESCRIPTION_TIMEOUT`](rustgis_data::ogc::DESCRIPTION_TIMEOUT) and takes at most
 /// [`DESCRIPTION_MAX`](rustgis_data::ogc::DESCRIPTION_MAX) bytes. Feature requests share
 /// [`BLOCKING_TIMEOUT`](crate::render::rustgis_tiles::cache::BLOCKING_TIMEOUT). An ArcGIS
-/// description before the features has its own deadline (75 s at most in total). A WFS description
+/// description before the features has its own deadline (75 s at most in total, or 2 minutes when
+/// a busy server had it wait for the description). A WFS description
 /// after a rejected offset shares the running feature deadline. A page is fetched only where
 /// the page before it may point. With `public`, only internet addresses are fetched.
 #[cfg(not(target_arch = "wasm32"))]
@@ -894,6 +901,8 @@ pub(crate) fn download_layer(
 }
 
 /// Drives pagination with an origin-aware transport; kept separate to test DNS provenance.
+/// A page or description refused with a 429 or 503 that says when to come back is asked for once
+/// more then, when the wait is short and fits in what the command has left of its own.
 #[cfg(not(target_arch = "wasm32"))]
 fn download_layer_with(
     s: &mut Session,
@@ -923,6 +932,12 @@ fn download_layer_with(
     // The features read when a fetch made after the layer's description ran out of the command's
     // wait (#4169): a read that ends there was cut short by it.
     let mut timed_out = None;
+    // Run on the window's own thread, which draws nothing meanwhile, a refusal stands as it is.
+    let may_wait = !s.on_window_thread;
+    // Whether a wait a busy server asked for used some of the command's: a read that then runs out
+    // of it, at that page or any later one, keeps what was read, with the notice, as one ended by
+    // that refusal does.
+    let mut waited = false;
     let (downloaded, notes) = loop {
         let pages = match step {
             Step::Done(bytes, notes) => break (Downloaded::Bytes(bytes), notes),
@@ -941,24 +956,36 @@ fn download_layer_with(
         // any fetch, whatever its text says.
         let mut whole_wait = false;
         let answer = allowed.and_then(|()| {
-            let left_to_wait = until.saturating_duration_since(std::time::Instant::now());
-            // A description gets a short wait. When that wait ends first, WFS keeps the rows
-            // already read and other services proceed without the schema; when the command's
-            // does, the read is refused below.
-            let wait = if describing {
-                left_to_wait.min(DESCRIPTION_TIMEOUT)
-            } else {
-                pages.page_timeout().map_or(left_to_wait, |timeout| left_to_wait.min(timeout))
-            };
-            whole_wait = wait == left_to_wait;
-            // Said as a timeout, so its error says how to add the layer instead.
-            if wait.is_zero() {
-                return Err(rustgis_data::diagnostics::fetch_reason::PAGES_TIMED_OUT.into());
-            }
             // A description has a small budget of its own.
             let budget = if describing { left.min(DESCRIPTION_MAX) } else { left };
             let ceiling = previous.as_ref().map_or(address::Reach::Local, |origin| origin.reach()).narrow(cache::ceiling_for(url));
-            let fetched = fetch(pages.next_url(), budget, wait, ceiling)?;
+            let mut ask = || {
+                let left_to_wait = until.saturating_duration_since(std::time::Instant::now());
+                // A description gets a short wait. When that wait ends first, WFS keeps the rows
+                // already read and other services proceed without the schema; when the command's
+                // does, the read is refused below.
+                let wait = if describing {
+                    left_to_wait.min(DESCRIPTION_TIMEOUT)
+                } else {
+                    pages.page_timeout().map_or(left_to_wait, |timeout| left_to_wait.min(timeout))
+                };
+                whole_wait = wait == left_to_wait;
+                // Said as a timeout, so its error says how to add the layer instead.
+                if wait.is_zero() {
+                    return Err(rustgis_data::diagnostics::fetch_reason::PAGES_TIMED_OUT.into());
+                }
+                fetch(pages.next_url(), budget, wait, ceiling)
+            };
+            let mut fetched = ask();
+            if let Err(refused) = &fetched
+                && let Some(pause) = server_wait::short_wait(refused).filter(|_| may_wait)
+                && pause < until.saturating_duration_since(std::time::Instant::now())
+            {
+                server_wait::wait_out(pause)?;
+                waited = true;
+                fetched = ask();
+            }
+            let fetched = fetched?;
             previous = Some(fetched.origin);
             let page = fetched.bytes;
             if page.len() > left {
@@ -970,16 +997,19 @@ fn download_layer_with(
             }
             Ok(page)
         });
+        // Cancelled, during a wait above or not: the pages read so far aren't landed as a layer.
+        server_wait::stopped()?;
         // A WFS's request for its total (`RESULTTYPE=hits`) included: it is what tells a read the
         // server capped from a whole one.
         if !before_features {
-            timed_out = answer.as_ref().err().filter(|e| whole_wait && timed_out_error(e)).map(|_| pages.read());
+            timed_out = answer.as_ref().err().filter(|e| whole_wait && !waited && timed_out_error(e)).map(|_| pages.read());
         }
         step = (*pages).land(answer);
         // A description before the features leaves their full budget. A WFS description
         // fetched after a rejected offset shares the existing deadline.
         if before_features {
             until = std::time::Instant::now() + command_wait();
+            waited = false;
             if let Step::Fetch(pages) = &mut step {
                 drawing = pages.take_drawing_info();
             }

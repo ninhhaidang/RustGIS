@@ -1223,6 +1223,45 @@ fn heights_read_again_have_the_vertical_system_of_their_file() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Discarding a flip of a GeoPackage's line turns the label moved along it back with it: on the side of
+/// the line it was on, whatever else of the line was edited. A line not flipped keeps its label's side.
+#[test]
+fn discarded_flips_leave_labels_on_their_side() {
+    let dir = dir("flipped-label");
+    let path = dir.join("t.gpkg");
+    let mut ds = Dataset::new("t", GeometryType::Polyline, vec![rustgis_data::Field::new("name", rustgis_data::FieldType::Text)]);
+    for y in [0.0, 5.0] {
+        let line = vec![Coord::new(0.0, y), Coord::new(4.0, y), Coord::new(10.0, y)];
+        ds.push(Some(Geometry::Line(vec![line])), vec![rustgis_data::Value::Text("Ridge".into())]);
+    }
+    rustgis_data::io::write_path(&ds, &path).unwrap();
+    let mut s = Session::new(Project::default());
+    s.run("gpkg.addLayer", &json!({"path": path, "table": "t", "name": "T"})).unwrap();
+    s.map_mut().editing.settings.enabled = true;
+    s.run("labels.placement", &json!({"layer": "T", "position": "curved"})).unwrap();
+    for row in 0..2 {
+        s.run("labels.move", &json!({"layer": "T", "row": row, "along": 0.25, "side": "left"})).unwrap();
+    }
+    let lines = |s: &Session| s.map().layers[0].labels.default.moved.iter().map(|m| json!(m.line)).collect::<Vec<_>>();
+    let was = lines(&s);
+    assert_eq!(was.len(), 2);
+    s.run("select.rows", &json!({"layer": "T", "rows": [0]})).unwrap();
+    s.run("edit.flip", &Value::Null).unwrap();
+    assert_ne!(lines(&s), was);
+    // Edited too, before it is all discarded.
+    let id = s.map().layers[0].id;
+    let bent = Geometry::Line(vec![vec![Coord::new(10.0, 1.0), Coord::new(4.0, 0.0), Coord::new(0.0, 0.0)]]);
+    s.map_mut().layer_mut(id).unwrap().dataset.features.set_geometry(0, Some(bent), &mut ZmDrops::default());
+    s.run("gpkg.discardEdits", &json!({"layer": "T"})).unwrap();
+    let now = lines(&s);
+    assert_eq!(now.len(), was.len());
+    for (now, was) in now.iter().zip(&was) {
+        assert_eq!(now["side"], was["side"]);
+        assert!((now["along"].as_f64().unwrap() - was["along"].as_f64().unwrap()).abs() < 1e-9, "{now} {was}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Heights loaded from a GeoPackage to edit are saved back: a height alone corrected, and a row
 /// whose name alone changed left as it was. Read again, both have theirs.
 #[test]

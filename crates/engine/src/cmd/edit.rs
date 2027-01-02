@@ -5694,6 +5694,7 @@ mod point_tests {
             min_size: 4.0,
             max_size: 16.0,
             scaling: Default::default(),
+            legend_values: Vec::new(),
         });
         l.marker_rotation = Some(rustgis_map::MarkerRotation { field: "when".into(), counterclockwise: false });
 

@@ -48,6 +48,7 @@ mod desktop {
     use sha2::{Digest, Sha256};
 
     use super::super::exports::Wrote;
+    use super::super::server_wait;
     use super::super::stac::public_web;
     use super::*;
     use crate::cmd::{b, ps};
@@ -351,9 +352,6 @@ mod desktop {
     /// enough for a catalog that limits one client's connections. The user's thread setting lowers it.
     const CONNECTIONS: usize = 4;
 
-    /// The longest a server's own "try again in" (a 429 or 503 with a wait) is waited for, once.
-    const MOST_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
-
     #[cfg(test)]
     thread_local! {
         /// For tests: the connections to use in place of [`CONNECTIONS`], set on the test's thread.
@@ -471,8 +469,7 @@ mod desktop {
     }
 
     /// [`one`], and once more after the wait a server asked for (a 429 or 503 saying how long), when it
-    /// is short: several connections at once are likelier to meet one. The wait looks at Cancel and
-    /// request liveness.
+    /// is short: several connections at once are likelier to meet one.
     fn one_waiting(
         given: &Value,
         asset: Option<&str>,
@@ -483,19 +480,8 @@ mod desktop {
     ) -> Fetched {
         let got = one(given, asset, folder, anonymous, login, buckets);
         let Err((_, why)) = &got else { return got };
-        let Some(wait) = crate::render::rustgis_tiles::cache::retry_after(why).filter(|w| *w <= MOST_WAIT) else { return got };
-        let until = web_time::Instant::now() + wait;
-        loop {
-            let now = web_time::Instant::now();
-            if now >= until {
-                break;
-            }
-            if rustgis_data::progress::check().is_err() || cache::check_still(&cache::current_still()).is_err() {
-                return got;
-            }
-            std::thread::sleep(until.saturating_duration_since(now).min(Duration::from_millis(100)));
-        }
-        if rustgis_data::progress::check().is_err() || cache::check_still(&cache::current_still()).is_err() {
+        let Some(wait) = server_wait::short_wait(why) else { return got };
+        if server_wait::wait_out(wait).is_err() {
             return got;
         }
         one(given, asset, folder, anonymous, login, buckets)
@@ -1711,7 +1697,7 @@ mod desktop {
         }
 
         /// A 429 with a short `Retry-After` is waited for once and retried; a wait past
-        /// `MOST_WAIT` fails at once without a second request; Cancel stops the wait promptly.
+        /// the 30 s limit fails at once without a second request; Cancel stops the wait promptly.
         #[test]
         fn retry_after_waits_once_skips_long_waits_and_honors_cancel() {
             use std::sync::atomic::AtomicUsize;
@@ -1779,7 +1765,7 @@ mod desktop {
             assert_eq!(short_hits.load(Ordering::SeqCst), 2);
             assert_eq!(ok.answer["downloaded"], 1);
 
-            // 2) Wait longer than MOST_WAIT (60 s > 30 s): fails immediately with no retry.
+            // 2) Wait longer than the limit (60 s > 30 s): fails immediately with no retry.
             let started = std::time::Instant::now();
             let err = download_on(&server, &["long"], &base.join("long"), 1);
             assert!(err.is_err());

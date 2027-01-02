@@ -1201,7 +1201,7 @@ mod tests {
         // Two to four slices of uneven shares, one of them now and then alone, at any start angle.
         let values = move |i: usize| -> Vec<(f64, Rgba)> {
             let n = 1 + i % 4;
-            (0..n).map(|k| (if i % 7 == 0 && k > 0 { 0.0 } else { 1.0 + ((i * 31 + k * 17) % 97) as f64 }, colours[k])).collect()
+            (0..n).map(|k| (if i.is_multiple_of(7) && k > 0 { 0.0 } else { 1.0 + ((i * 31 + k * 17) % 97) as f64 }, colours[k])).collect()
         };
         for (w, h) in [(1024, 1024), (300, 200)] {
             let rows = (w * h / 40) as usize;

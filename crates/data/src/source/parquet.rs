@@ -1609,7 +1609,7 @@ impl ParquetSource {
                     }
                     let before = sample.items.len();
                     let mut own = Lost { unread_dates: unread, rounded_dates: rounded, ..Lost::default() };
-                    own.geometry(GeometryLost { part: drops(k, &feature), infinite });
+                    own.geometry(GeometryLost { part: drops(k, &feature), infinite, ..GeometryLost::default() });
                     sample.keep(feature);
                     let thins = sample.items.len() <= before;
                     note_lost(own, id, &sample.items, thins);
@@ -1710,7 +1710,7 @@ impl ParquetSource {
                     .collect();
                 let feature = Feature::with_shape(base.saturating_add(r as u64 + 1), geometry, values);
                 let (added, before) = (super::memory::feature_bytes(&feature) as u64, sample.items.len());
-                own.geometry(GeometryLost { part: drops(k, &feature), infinite });
+                own.geometry(GeometryLost { part: drops(k, &feature), infinite, ..GeometryLost::default() });
                 note_lost(own, feature.id, &[], false);
                 sample.keep(feature);
                 charge(&sample.items, added, sample.items.len() <= before, g)?;
@@ -4614,7 +4614,7 @@ pub(crate) fn projjson_refusal(crs: Crs) -> String {
 
 /// An Integer column's value, `None` for one it can't hold: a whole float fits; a fraction, a
 /// float out of range or text that isn't a whole number would lose its value.
-fn int_cell(value: ValueRef<'_>) -> Option<i64> {
+pub(super) fn int_cell(value: ValueRef<'_>) -> Option<i64> {
     match value {
         ValueRef::Int(x) => Some(x),
         ValueRef::Bool(b) => Some(i64::from(b)),
@@ -4625,7 +4625,7 @@ fn int_cell(value: ValueRef<'_>) -> Option<i64> {
 }
 
 /// A Boolean column's value, `None` for one it can't hold (text, a float).
-fn bool_cell(value: ValueRef<'_>) -> Option<bool> {
+pub(super) fn bool_cell(value: ValueRef<'_>) -> Option<bool> {
     match value {
         ValueRef::Bool(b) => Some(b),
         ValueRef::Int(x) => Some(x != 0),

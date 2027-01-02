@@ -1359,6 +1359,7 @@ pub(crate) struct RanAheads {
     pub(crate) selection_admission: Option<(u64, std::sync::Arc<std::sync::atomic::AtomicU64>)>,
     grids: Vec<crate::image_grid::Prepared>,
     geocodes: Vec<super::geocode::Answered>,
+    searches: Vec<super::stac::Answered>,
     /// `layer.addSql` queries by script line or task step: those prepared past the copy-ahead
     /// prefix (#4846), and a task's own that the copy ran (#5670).
     pub(crate) sql_steps: std::collections::VecDeque<(usize, super::layer::PreparedSql)>,
@@ -1383,6 +1384,7 @@ impl RanAheads {
             selection_admission: None,
             grids: Vec::new(),
             geocodes: Vec::new(),
+            searches: Vec::new(),
             sql_steps,
             item: None,
         }
@@ -1415,6 +1417,7 @@ pub(crate) fn taking<T>(s: &mut Session, ran: RanAheads, run: impl FnOnce(&mut S
     s.models_ahead = Some(super::workflows::ModelsAhead::Taking(ran.models.into()));
     s.sql_ahead = ran.sql_steps;
     s.geocodes_ahead = Some(super::geocode::Ahead::Taking(ran.geocodes.into()));
+    s.searches_ahead = Some(super::stac::Ahead::Taking(ran.searches.into()));
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(s)));
     s.tools_ahead = None;
     s.files_ahead = None;
@@ -1425,6 +1428,7 @@ pub(crate) fn taking<T>(s: &mut Session, ran: RanAheads, run: impl FnOnce(&mut S
     s.selection_admission = previous_admission;
     s.grids_ahead = None;
     s.geocodes_ahead = None;
+    s.searches_ahead = None;
     r.unwrap_or_else(|p| std::panic::resume_unwind(p))
 }
 
@@ -1471,6 +1475,10 @@ pub(crate) fn ran_ahead(s: &mut Session) -> RanAheads {
         Some(super::geocode::Ahead::Recording(answers)) => answers,
         _ => Vec::new(),
     };
+    let searches = match s.searches_ahead.take() {
+        Some(super::stac::Ahead::Recording { answers, .. }) => answers,
+        _ => Vec::new(),
+    };
     let mut sql_steps = std::collections::VecDeque::new();
     let tools = tools
         .into_iter()
@@ -1491,6 +1499,7 @@ pub(crate) fn ran_ahead(s: &mut Session) -> RanAheads {
         models,
         grids,
         geocodes,
+        searches,
         retained: None,
         selection_admission: s.selection_admission.clone(),
         sql_steps,
@@ -2020,6 +2029,10 @@ impl<'a> Snapshot<'a> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "zonal_blocks.rs"]
+mod zonal_blocks;
+
 /// A tool's inputs on the active map.
 struct MapInputs<'a> {
     /// The session as the tool started: its active map and its standalone tables.
@@ -2062,6 +2075,8 @@ struct MapInputs<'a> {
     /// on the desktop's window thread, where a tool run by `gp.run` (the Assistant, MCP, a
     /// plugin, a shortcut) is refused instead (Never hold the window).
     waits: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    zonal: Option<zonal_blocks::Source>,
     /// Raster layers read in place from a file on this computer, read again from it for the run
     /// ([`tiled_inputs`]), by lowercase name.
     rasters: std::collections::HashMap<String, std::sync::Arc<rustgis_data::raster::Raster>>,
@@ -2143,6 +2158,12 @@ impl MapInputs<'_> {
             let (m, l) = ((*m).min(messages.len()), (*l).min(losses.len()));
             messages.splice(m..m, more);
             losses.splice(l..l, lost);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(source) = &self.zonal {
+            let (plain, lost) = tiled_read_said(&[source.note()], "the tool's");
+            messages.extend(plain);
+            losses.extend(lost);
         }
         (messages, losses)
     }
@@ -2408,6 +2429,17 @@ fn map_inputs<'a>(
         };
         refuse_bad_saves(s, named(FileMode::Save), &named(FileMode::Path).collect::<Vec<_>>())?;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if s.on_window_thread
+        && s.steps_running > 0
+        && tiled == Tiled::File
+        && spec.is_some_and(|t| t.id == "zonalStats")
+        && let Some(layer) = params.get("raster").and_then(Value::as_str).and_then(|name| s.map().layer_by_name(name))
+        && let Ok(input) = super::workflows::Input::of_layer(layer)
+        && let Some(reading) = super::in_blocks::project_candidate(&input)
+    {
+        reading.refused_in_script(s)?;
+    }
     inputs_of(Snapshot::of(s), spec, params, tiled).map(|inputs| MapInputs { waits: s.in_place_wait, ..inputs })
 }
 
@@ -2574,7 +2606,15 @@ fn inputs_of<'a>(
     #[cfg(not(target_arch = "wasm32"))]
     let mut held = Vec::new();
     #[cfg(not(target_arch = "wasm32"))]
-    let rasters = tiled_inputs(&snap.map, spec, params, tiled, &mut messages, &mut losses, &mut held)?;
+    let zonal_input = if tiled == Tiled::File && spec.is_some_and(|t| t.id == "zonalStats") {
+        params.get("raster").and_then(Value::as_str).and_then(|name| snap.map.layer_by_name(name))
+    } else {
+        None
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let (zonal, zonal_handled) = zonal_blocks::prepare(zonal_input, &mut messages, &mut losses)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let rasters = tiled_inputs(&snap.map, spec.filter(|_| !zonal_handled), params, tiled, &mut messages, &mut losses, &mut held)?;
     #[cfg(target_arch = "wasm32")]
     let (rasters, held) = (std::collections::HashMap::new(), Vec::new());
     Ok(MapInputs {
@@ -2593,6 +2633,8 @@ fn inputs_of<'a>(
         messages,
         losses,
         rasters,
+        #[cfg(not(target_arch = "wasm32"))]
+        zonal,
         _held: held,
         flat: std::cell::OnceCell::new(),
         view: std::cell::OnceCell::new(),
@@ -3327,6 +3369,18 @@ fn narrow_to_queries(
 /// The layer parameter a Select tool replaces the selection of: read whole, as the tool reads it.
 fn selects_in(tool: &str, param: &str) -> bool {
     matches!((tool, param), ("selectByAttributes" | "selectByLocation", "input"))
+}
+
+/// The layer parameter whose layer a tool changes in the map, rather than making a new one: the
+/// tools whose output is a selection or [`rustgis_analysis::Output::Update`].
+pub(crate) fn changed_input(tool: &str, params: &Value) -> Option<&'static str> {
+    match tool {
+        "selectByAttributes" | "selectByLocation" | "calculateGeometry" => Some("input"),
+        "traceNetwork" => {
+            params.get("result").and_then(Value::as_str).is_some_and(|r| r.trim().eq_ignore_ascii_case("selection")).then_some("network")
+        }
+        _ => None,
+    }
 }
 
 /// The layer parameters a tool reads whole whatever the layer's selection or definition query:
@@ -4804,6 +4858,12 @@ fn env_rows(
 }
 
 impl Inputs for MapInputs<'_> {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn zone_raster(&self, layer: &str) -> Option<&dyn rustgis_analysis::rasterops::ZoneRaster> {
+        let name = &self.snap.map.layer_by_name(layer)?.name;
+        self.zonal.as_ref().filter(|reader| reader.layer() == name).map(|reader| reader as &dyn rustgis_analysis::rasterops::ZoneRaster)
+    }
+
     fn table_names(&self) -> Vec<String> {
         self.snap.tables.iter().map(|t| t.dataset.name.clone()).collect()
     }

@@ -1,4 +1,4 @@
-//! `cargo xtask ci | changed [--list] [base] | layers | attribution | memory [--cli <path>] [--update] | rows [--update] [--list] | commands | loss-guide [--check] | test-hygiene | notices [--check] | schema [--check] | web-pwa <dir>`
+//! `cargo xtask ci | changed [--list] [base] | layers | attribution | memory [--cli <path>] [--update] | rows [--update] [--list] | commands | capabilities | loss-guide [--check] | test-hygiene | notices [--check] | schema [--check] | web-pwa <dir>`
 //!
 //! - `layers`: enforces the crate layering (nothing below L6 may depend on egui/eframe/rfd, a
 //!   crate may only depend on lower layers, and every crate under `crates/` has a layer).
@@ -13,6 +13,8 @@
 //!   (`crates/engine/command-surface.txt`) from the registry; an engine test fails when the
 //!   committed file and the registry disagree.
 //! - `loss-guide [--check]`: write or verify the guide to data loss codes.
+//! - `capabilities`: writes the page of saved-file capabilities (`docs/saved-file-capabilities.md`)
+//!   from their registry in the engine; an engine test fails when the two disagree.
 //! - `test-hygiene`: timer waits in tests need same-line reasons; ignored tests need reasons.
 //! - `ci`: test hygiene, fmt, clippy -D warnings, tests, layering, direct row uses and the
 //!   project schema check.
@@ -280,6 +282,12 @@ fn loss_guide() -> Result<(), String> {
     }
 }
 
+/// Writes the page of saved-file capabilities (`docs/saved-file-capabilities.md`). The engine's
+/// `the_page_matches_the_registry` test, which `cargo xtask ci` runs, is the check.
+fn capabilities() -> Result<(), String> {
+    cargo(&["run", "-q", "--locked", "-p", "rustgis-engine", "--example", "saved_file_capabilities"])
+}
+
 fn main() -> ExitCode {
     let task = std::env::args().nth(1).unwrap_or_default();
     let r = match task.as_str() {
@@ -290,6 +298,7 @@ fn main() -> ExitCode {
         "memory" => memory::run(&root(), &std::env::args().skip(2).collect::<Vec<_>>()),
         "commands" => commands(),
         "loss-guide" => loss_guide(),
+        "capabilities" => capabilities(),
         "ci" => ci(),
         "changed" => changed::run(&root(), &std::env::args().skip(2).collect::<Vec<_>>()),
         "notices" => {
@@ -315,7 +324,7 @@ fn main() -> ExitCode {
             Some(other) => Err(format!("unknown argument {other}: usage: cargo xtask schema [--check]")),
         },
         "web-pwa" => web_pwa(std::env::args().nth(2)),
-        _ => Err("usage: cargo xtask ci | changed [--list] [base] | layers | attribution | memory [--cli <path>] [--update] | rows [--update] [--list] | commands | loss-guide [--check] | test-hygiene | notices [--check] | schema [--check] | web-pwa <dir>".into()),
+        _ => Err("usage: cargo xtask ci | changed [--list] [base] | layers | attribution | memory [--cli <path>] [--update] | rows [--update] [--list] | commands | capabilities | loss-guide [--check] | test-hygiene | notices [--check] | schema [--check] | web-pwa <dir>".into()),
     };
     match r {
         Ok(()) => ExitCode::SUCCESS,

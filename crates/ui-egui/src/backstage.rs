@@ -137,6 +137,10 @@ fn start(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             let _ = app.run("ui.openItem", json!({"kind": "geolibreProject"}));
             app.ui.backstage = false;
         }
+        if card(ui, t, "ArcGIS Pro Layers…", "A .lyrx or .mapx file as a map", "project_layers") {
+            let _ = app.run("ui.openItem", json!({"kind": "arcgisProject"}));
+            app.ui.backstage = false;
+        }
         if card(ui, t, "QGIS Project…", "A .qgs or .qgz project as a map", "project_layers") {
             let _ = app.run("ui.openItem", json!({"kind": "qgisProject"}));
             app.ui.backstage = false;
