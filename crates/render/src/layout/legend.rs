@@ -1819,11 +1819,22 @@ fn every_class(l: &rustgis_map::Layer) -> Vec<LegendEntry> {
 /// diagram's categories. Empty for a layer with none of these, whose row bears its name.
 pub fn class_row_labels(l: &rustgis_map::Layer) -> Vec<String> {
     // A heat map or bins are listed by their colour bar, which has no classes.
-    if !legend_lists(l) || ColourBar::of(l).is_some() {
+    if ColourBar::of(l).is_some() { Vec::new() } else { class_row_labels_of_points(l, false, true) }
+}
+
+/// [`class_row_labels`] of a layer whose points are drawn, also where the colour bar of a heat map or bins
+/// takes the place of these rows now: those a legend with these two settings lists.
+pub fn class_row_labels_of_points(l: &rustgis_map::Layer, hide_other: bool, show_no_data: bool) -> Vec<String> {
+    if !legend_lists(l) {
         return Vec::new();
     }
-    let mut entries = every_class(l);
-    entries.extend(l.renderer.no_data_legend(&l.dataset, None));
+    let mut entries = if l.is_raster() { every_class(l) } else { l.with_points_size_legend(l.renderer.legend()) };
+    if hide_other {
+        entries.retain(|e| !e.fallback);
+    }
+    if show_no_data {
+        entries.extend(l.renderer.no_data_legend(&l.dataset, None));
+    }
     if let Some(d) = &l.diagram {
         entries.extend(d.legend(l.geometry_type()));
     }

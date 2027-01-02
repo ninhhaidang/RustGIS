@@ -61,8 +61,8 @@ pub(crate) use inputs::*;
 mod legend;
 #[cfg(test)]
 pub(crate) use legend::LEGEND_LEVEL_KEYS;
-pub(in crate::cmd) use legend::say_unfitted_legends_in;
 use legend::*;
+pub(in crate::cmd) use legend::{bar_settings_notice, say_unfitted_legends_in};
 pub(crate) use legend::{
     legend_columns_param, legend_counts_param, legend_fit_param, legend_line_patch_param, legend_names_param, legend_one_row_param,
     legend_patch_height_param, legend_patch_shape_param, legend_patch_width_param, legend_scaling_param, legend_sizes_param,

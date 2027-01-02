@@ -3421,14 +3421,17 @@ impl Layer {
     /// its points are aggregated (bins or a heat map), drawn instead of them. Proportional Symbols'
     /// own rows carry the layer's marks at each size. A line layer's rows show its widths (none
     /// under a Width expression): after its classes, or in place of its single symbol's row.
-    pub fn with_size_legend(&self, mut entries: Vec<symbology::LegendEntry>) -> Vec<symbology::LegendEntry> {
+    pub fn with_size_legend(&self, entries: Vec<symbology::LegendEntry>) -> Vec<symbology::LegendEntry> {
+        if self.bins_points() { self.with_row_marks(entries) } else { self.with_points_size_legend(entries) }
+    }
+
+    /// [`Layer::with_size_legend`] as it is while the layer's points aren't aggregated.
+    pub fn with_points_size_legend(&self, mut entries: Vec<symbology::LegendEntry>) -> Vec<symbology::LegendEntry> {
         let widths = symbol_by::SizeBy::sets_widths(self);
         // Not under a Size expression either: where it gives a value it wins, so the rows would
         // show sizes the map doesn't draw.
         let sized = self.size_by.as_ref().filter(|s| {
             symbol_by::SizeBy::applies_to(self)
-                // Only points are binned: lines keep their widths under an aggregation setting.
-                && !self.bins_points()
                 && self.dataset.field_index(&s.field).is_some()
                 // Only one that draws: an expression that doesn't parse is ignored on the map.
                 && if widths { !self.symbol_by.draws_stroke_width(&self.dataset) } else { !self.symbol_by.draws_size(&self.dataset) }
