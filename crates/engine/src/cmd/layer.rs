@@ -657,6 +657,7 @@ pub fn commands() -> Vec<C> {
                 l.credit_sources.clear();
             }
             l.credit = credit;
+            l.drop_stale_credit_sources();
             Ok(json!({"credit": l.credit_shown()}))
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .when(need_layer)

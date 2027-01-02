@@ -142,8 +142,13 @@ fn colours(l: Node, p: &Props, layer: &str, report: &mut Report) -> Option<LineG
 
 /// Converts a finite width `v` in `unit` to points, keeping positive overflow above
 /// [`MAX_STROKE_WIDTH`] so [`interpolated_line`] clamps and reports it instead of turning it to 0.
+/// One below 0, which a stroke can't be, is 0, noted.
 fn width_points(v: f64, unit: Option<&str>, reference: Option<f64>, layer: &str, report: &mut Report) -> f32 {
     let pt = in_points(v, unit, reference, layer, report);
+    if pt < 0.0 {
+        let text = "interpolated lines of a width below 0, taken as 0";
+        report.lost(layer, NoteKind::Approximated, LossCode::ApproximatedQgisImport, text);
+    }
     if pt.is_nan() { 0.0 } else { pt.clamp(0.0, 1000.0) as f32 }
 }
 
@@ -210,8 +215,11 @@ pub(super) fn interpolated_line(
         return None;
     }
     let one = fade.from == fade.to;
+    // What QGIS shows with the ramp turned off, kept under the gradient. An export writes the colour
+    // halfway along for a stroke with none of its own, so that one is read back as none.
+    let own = || prop(p, "single_color").and_then(color).filter(|c| *c != fade.from.lerp(fade.to, 0.5));
     let stroke = LineStroke {
-        color: one.then_some(fade.from),
+        color: if one { Some(fade.from) } else { own() },
         gradient: (!one).then_some(fade),
         width: Some(width(l, p, reference, layer, report)?),
         level: pass_of(l, levels, layer, report),

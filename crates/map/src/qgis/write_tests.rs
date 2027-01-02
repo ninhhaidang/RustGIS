@@ -1938,6 +1938,10 @@ fn a_gradient_along_a_line_reads_back_as_written() {
     l.line_strokes = vec![LineStroke { color: Some(Rgba::rgb(1, 2, 3)), ..line }];
     let written = write_style(&l).unwrap();
     assert!(written.text.contains("name=\"single_color\" type=\"QString\" value=\"1,2,3,255"), "{}", written.text);
+    let (back, report) = round_trip(&l);
+    assert!(report.notes.is_empty(), "{:?}", report.notes);
+    assert!(same_stroke(&back.line_strokes[0], &l.line_strokes[0]), "{:?}", back.line_strokes);
+    assert_eq!((back.line_strokes[0].color, back.line_strokes[0].gradient), (Some(Rgba::rgb(1, 2, 3)), gradient));
     l.merged = true;
     let merged = "the gradients along its merged lines: RustGIS fades each merged line on its own, which QGIS may not do";
     assert_eq!(codes(&write_style(&l).unwrap()), [(Some(LossCode::ApproximatedQgisExport), merged)]);
