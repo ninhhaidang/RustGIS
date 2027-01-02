@@ -66,6 +66,8 @@ mod tile_json_zoom;
 mod transparent_export;
 mod unplaced_read_coded;
 #[cfg(not(target_arch = "wasm32"))]
+mod web_map_page;
+#[cfg(not(target_arch = "wasm32"))]
 mod wfs_cut_answers;
 mod zip_geotiff;
 mod zm_exports;
